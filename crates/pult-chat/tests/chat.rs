@@ -115,18 +115,6 @@ impl Browser {
         let (status, headers) = (resp.status(), resp.headers().clone());
         (status, resp.into_body().collect().await.unwrap().to_bytes().to_vec(), headers)
     }
-    /// GET с If-None-Match: код ответа.
-    async fn revalidate(&mut self, uri: &str, etag: &str) -> StatusCode {
-        let c = self.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
-        let mut req = Request::builder()
-            .uri(uri)
-            .header(header::COOKIE, c)
-            .header(header::IF_NONE_MATCH, etag)
-            .body(Body::empty())
-            .unwrap();
-        req.extensions_mut().insert(ConnectInfo("10.1.1.1:5000".parse::<SocketAddr>().unwrap()));
-        self.app.clone().oneshot(req).await.unwrap().status()
-    }
     async fn upload(&mut self, chat: &str, name: &str, data: &[u8]) -> (StatusCode, Value) {
         let b = "XBOUNDARYX";
         let mut body = format!("--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
@@ -134,15 +122,6 @@ impl Browser {
         body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
         let ctype = format!("multipart/form-data; boundary={b}");
         let (code, bytes, _) = self.raw(Method::POST, &format!("/api/chat/{chat}/files"), &ctype, body).await;
-        (code, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
-    }
-    async fn upload_gif(&mut self, name: &str, data: &[u8]) -> (StatusCode, Value) {
-        let b = "XBOUNDARYX";
-        let mut body = format!("--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: image/gif\r\n\r\n").into_bytes();
-        body.extend_from_slice(data);
-        body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
-        let ctype = format!("multipart/form-data; boundary={b}");
-        let (code, bytes, _) = self.raw(Method::POST, "/api/chat/gifs", &ctype, body).await;
         (code, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
     async fn download(&mut self, file: &str) -> (StatusCode, Vec<u8>, header::HeaderMap) {
@@ -497,59 +476,6 @@ async fn chat_acceptance() {
     assert_eq!(files.as_array().map(Vec::len), Some(2), "{files}");
     assert_eq!(si.put(&format!("/api/chat/{news}/prefs"), json!({"muted": true})).await.0, StatusCode::NO_CONTENT);
     assert!(si.chats(false).await.iter().any(|c| c["id"] == news.as_str() && c["muted"] == true));
-    // «Мои GIF»: личная подборка, отправка копии в чат, сохранение из переписки.
-    const GIF: &[u8] =
-        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
-    let (code, g) = si.upload_gif("смешной.gif", GIF).await;
-    assert_eq!(code, StatusCode::OK, "{g}");
-    let (_, again) = si.upload_gif("ещё раз.gif", GIF).await;
-    assert_eq!(id(&again), id(&g), "тот же GIF второй раз не добавляется");
-    assert_eq!(si.upload_gif("картинка.gif", PNG).await.0, StatusCode::BAD_REQUEST, "не GIF");
-    let (_, mine) = si.get("/api/chat/gifs").await;
-    assert_eq!(mine.as_array().map(Vec::len), Some(1), "{mine}");
-    let gif_url = format!("/api/chat/gifs/{}", id(&g));
-    let (code, data, headers) = si.raw(Method::GET, &gif_url, "application/json", Vec::new()).await;
-    assert_eq!(
-        (code, data.as_slice(), headers[header::CONTENT_TYPE].to_str().unwrap()),
-        (StatusCode::OK, GIF, "image/gif")
-    );
-    assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
-    let etag = headers[header::ETAG].to_str().unwrap().to_string();
-    assert_eq!(si.revalidate(&gif_url, &etag).await, StatusCode::NOT_MODIFIED, "повторное открытие — без перекачки");
-    assert_eq!(pe.revalidate(&gif_url, &etag).await, StatusCode::NOT_FOUND, "метка не открывает чужую подборку");
-    assert_eq!(pe.get(&gif_url).await.0, StatusCode::NOT_FOUND, "чужая подборка не видна");
-    let send_gif = format!("/api/chat/{news}/gifs/{}", id(&g));
-    assert_eq!(pe.post(&send_gif, json!({})).await.0, StatusCode::NOT_FOUND, "чужой GIF не отправить");
-    assert_eq!(
-        si.post(&format!("/api/chat/{direct}/gifs/{}", id(&g)), json!({})).await.0,
-        StatusCode::NOT_FOUND,
-        "не участник"
-    );
-    let (code, sent) = si.post(&send_gif, json!({"reply_to": id(&q1)})).await;
-    assert_eq!(
-        (code, sent["files"][0]["mime"].as_str(), sent["body"].as_str(), sent["reply"]["id"].as_str()),
-        (StatusCode::CREATED, Some("image/gif"), Some(""), Some(id(&q1).as_str())),
-        "{sent}"
-    );
-    let sent_file = sent["files"][0]["id"].as_str().unwrap().to_string();
-    assert_eq!(pe.download(&sent_file).await.1, GIF, "копия в чате — тот же GIF");
-    let (code, saved) = pe.post("/api/chat/gifs/from-file", json!({"file": sent_file})).await;
-    assert_eq!(code, StatusCode::OK, "{saved}");
-    assert_eq!(
-        ko.post("/api/chat/gifs/from-file", json!({"file": sent_file})).await.0,
-        StatusCode::NOT_FOUND,
-        "из чужого чата"
-    );
-    assert_eq!(
-        pe.post("/api/chat/gifs/from-file", json!({"file": id(&png)})).await.0,
-        StatusCode::BAD_REQUEST,
-        "PNG — не GIF"
-    );
-    let pe_gif = format!("/api/chat/gifs/{}", id(&saved));
-    assert_eq!(pe.delete(&pe_gif).await.0, StatusCode::NO_CONTENT);
-    assert_eq!(pe.delete(&pe_gif).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(si.get("/api/chat/gifs").await.1.as_array().map(Vec::len), Some(1), "у отправителя подборка на месте");
-    assert_eq!(pe.download(&sent_file).await.0, StatusCode::OK, "отправленная копия остаётся");
     // KLIPY: поиск GIF включается ключом; в переписке — ссылка на анимацию KLIPY, копии в портале нет.
     let settings_url = "/api/admin/chats/settings";
     assert_eq!(si.get("/api/chat/klipy").await.0, StatusCode::NOT_FOUND, "без ключа поиска нет");
@@ -611,9 +537,39 @@ async fn chat_acceptance() {
     assert_eq!(answer["reply"]["gif"].as_bool(), Some(true), "{answer}");
     let (code, fwd) = pe.post(&format!("/api/chat/{news}/messages/{}/forward", id(&kg)), json!({"to": news})).await;
     assert_eq!((code, fwd["gif"]["slug"].as_str()), (StatusCode::CREATED, Some("hello-hi-662")), "{fwd}");
+    // Избранное KLIPY: только свои, новые сверху, повторное добавление поднимает наверх.
+    let favs = "/api/chat/klipy/favorites";
+    assert_eq!(si.put(favs, klipy_gif.clone()).await.0, StatusCode::NO_CONTENT);
+    let mut other = klipy_gif.clone();
+    other["slug"] = json!("cat-typing-1");
+    other["title"] = json!("Cat\u{202E}typing");
+    assert_eq!(si.put(favs, other.clone()).await.0, StatusCode::NO_CONTENT);
+    let (_, list) = si.get(favs).await;
+    assert_eq!(
+        (list[0]["slug"].as_str(), list[0]["title"].as_str(), list.as_array().map(Vec::len)),
+        (Some("cat-typing-1"), Some("Cattyping"), Some(2)),
+        "{list}"
+    );
+    assert_eq!(si.put(favs, klipy_gif.clone()).await.0, StatusCode::NO_CONTENT, "повторно — без ошибки");
+    let (_, list) = si.get(favs).await;
+    assert_eq!((list[0]["slug"].as_str(), list.as_array().map(Vec::len)), (Some("hello-hi-662"), Some(2)), "{list}");
+    assert_eq!(pe.get(favs).await.1.as_array().map(Vec::len), Some(0), "чужое избранное не видно");
+    assert_eq!(pe.delete(&format!("{favs}/hello-hi-662")).await.0, StatusCode::NOT_FOUND, "чужое не убрать");
+    let mut bad = klipy_gif.clone();
+    bad["url"] = json!("https://evil.example/a.gif");
+    assert_eq!(si.put(favs, bad).await.0, StatusCode::BAD_REQUEST, "только серверы KLIPY");
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT gif FROM chat_klipy_favorites WHERE slug = 'hello-hi-662'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&stored).contains("klipy.com"), "ссылка в избранном зашифрована");
+    assert_eq!(si.delete(&format!("{favs}/cat-typing-1")).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(si.get(favs).await.1.as_array().map(Vec::len), Some(1));
     assert_eq!(admin.put(settings_url, json!({"klipy_key": ""})).await.0, StatusCode::NO_CONTENT);
     assert_eq!(si.get("/api/chat/klipy").await.0, StatusCode::NOT_FOUND, "ключ убран — поиска нет");
     assert_eq!(si.post(&klipy, klipy_gif.clone()).await.0, StatusCode::NOT_FOUND, "и отправки");
+    assert_eq!(si.put(favs, klipy_gif.clone()).await.0, StatusCode::NOT_FOUND, "и пополнения избранного");
+    assert_eq!(si.get(favs).await.1.as_array().map(Vec::len), Some(1), "избранное сохраняется до нового ключа");
     let (_, msgs) = pe.get(&format!("/api/chat/{news}/messages")).await;
     assert!(msgs.to_string().contains("hello-hi-662"), "отправленные GIF остаются в переписке");
     // Срок хранения вложений: содержимое стирается, отметка в переписке остаётся.

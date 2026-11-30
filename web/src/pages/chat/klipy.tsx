@@ -1,9 +1,11 @@
-// Поиск GIF в KLIPY. По правилам KLIPY браузер сам ходит к их API и грузит анимации с их серверов
-// (портал не проксирует и не хранит копий); в поле поиска — подсказка «Search KLIPY» (требование KLIPY).
+// Поиск GIF в KLIPY и «Избранное». По правилам KLIPY браузер сам ходит к их API и грузит анимации с их серверов
+// (портал не проксирует и не хранит копий; в избранном — только ссылки); в поле поиска — подсказка
+// «Search KLIPY», внизу — «Powered by KLIPY» (требования KLIPY).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { type ChatKlipyConfig, type ChatKlipyGif } from "../../api/client";
-import { IconSearch } from "../../icons";
+import { IconSearch, IconStar } from "../../icons";
+import { useFavoriteToggle, useKlipyFavorites } from "./chatUtil";
 
 const API = "https://api.klipy.com/api/v1";
 const PER_PAGE = 24;
@@ -51,6 +53,33 @@ function share(cfg: ChatKlipyConfig, slug: string, q: string) {
   }).catch(() => undefined);
 }
 
+/** Ссылка на анимацию для отправки и избранного: вариант среднего размера. */
+function gifOf(x: Item): ChatKlipyGif | undefined {
+  const v = pick(x, "md");
+  return v && { slug: x.slug, title: x.title ?? "", url: v.url, width: v.width, height: v.height };
+}
+
+/** Звёздочка в углу GIF: на устройствах с мышью видна при наведении, отмеченная — всегда. */
+function Star({ on, disabled, onClick }: { on: boolean; disabled?: boolean; onClick: () => void }) {
+  const { t } = useTranslation();
+  const label = on ? t("chat.favoriteRemove") : t("chat.favoriteAdd");
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      className={`absolute top-0 right-0 flex size-9 items-center justify-center transition-opacity focus-visible:opacity-100 [@media(hover:none)]:opacity-100 ${on ? "opacity-100" : "opacity-0 group-hover/gif:opacity-100"}`}
+      onClick={onClick}
+    >
+      <span className="rounded-full bg-black/55 p-1.5 text-white">
+        <IconStar size={14} className={on ? "fill-current" : ""} />
+      </span>
+    </button>
+  );
+}
+
 /** Вкладка поиска: популярное, пока запрос пуст; выдача — в порядке KLIPY, подгрузка при прокрутке. */
 export function KlipyTab({ cfg, onKlipy, busy }: { cfg: ChatKlipyConfig; onKlipy?: (g: ChatKlipyGif) => void; busy?: boolean }) {
   const { t, i18n } = useTranslation();
@@ -61,6 +90,8 @@ export function KlipyTab({ cfg, onKlipy, busy }: { cfg: ChatKlipyConfig; onKlipy
   const end = useRef<HTMLDivElement>(null);
   const loading = useRef(false);
   const gen = useRef(0);
+  const starred = new Set((useKlipyFavorites().data ?? []).map((g) => g.slug));
+  const fav = useFavoriteToggle();
 
   // Запрос уходит, когда человек перестал печатать: у тестового ключа KLIPY 100 запросов в час.
   useEffect(() => {
@@ -112,10 +143,14 @@ export function KlipyTab({ cfg, onKlipy, busy }: { cfg: ChatKlipyConfig; onKlipy
   // Объявления KLIPY (type: "ad") портал не показывает: в Partner Panel они выключены по умолчанию.
   const items = pages.flatMap((p) => p.items).filter((x) => x.type !== "ad" && pick(x, "sm") && pick(x, "md"));
   const send = (x: Item) => {
-    const v = pick(x, "md");
-    if (!v || !onKlipy) return;
-    onKlipy({ slug: x.slug, title: x.title ?? "", url: v.url, width: v.width, height: v.height });
+    const g = gifOf(x);
+    if (!g || !onKlipy) return;
+    onKlipy(g);
     share(cfg, x.slug, q);
+  };
+  const star = (x: Item) => {
+    const g = gifOf(x);
+    if (g) fav.mutate({ gif: g, on: !starred.has(x.slug) });
   };
   return (
     <div className="flex h-full flex-col">
@@ -136,9 +171,12 @@ export function KlipyTab({ cfg, onKlipy, busy }: { cfg: ChatKlipyConfig; onKlipy
           {items.map((x, i) => {
             const v = pick(x, "sm");
             return (
-              <button key={`${x.slug}-${i}`} type="button" disabled={busy} className="group/gif relative aspect-square overflow-hidden rounded-xl bg-sunken disabled:opacity-60" aria-label={x.title || t("chat.gifSend")} title={x.title} onClick={() => send(x)}>
-                <img src={v?.url} alt="" loading="lazy" referrerPolicy="no-referrer" className="size-full object-cover transition-transform group-hover/gif:scale-105" />
-              </button>
+              <div key={`${x.slug}-${i}`} className="group/gif relative aspect-square overflow-hidden rounded-xl bg-sunken">
+                <button type="button" disabled={busy} className="block size-full disabled:opacity-60" aria-label={x.title || t("chat.gifSend")} title={x.title} onClick={() => send(x)}>
+                  <img src={v?.url} alt="" loading="lazy" referrerPolicy="no-referrer" className="size-full object-cover transition-transform group-hover/gif:scale-105" />
+                </button>
+                <Star on={starred.has(x.slug)} disabled={fav.isPending} onClick={() => star(x)} />
+              </div>
             );
           })}
         </div>
@@ -153,6 +191,47 @@ export function KlipyTab({ cfg, onKlipy, busy }: { cfg: ChatKlipyConfig; onKlipy
           </div>
         )}
         {state === "idle" && items.length === 0 && <p className="py-4 text-center text-sm text-muted">{t("chat.klipyEmpty")}</p>}
+      </div>
+      <div className="border-t border-line px-2 py-1 text-center text-[11px] text-muted">Powered by KLIPY</div>
+    </div>
+  );
+}
+
+/** Картинка из избранного; если KLIPY её убрал — подпись. */
+function Thumb({ gif }: { gif: ChatKlipyGif }) {
+  const { t } = useTranslation();
+  const [broken, setBroken] = useState(false);
+  if (broken) return <span className="flex size-full items-center justify-center p-2 text-center text-xs text-muted">{gif.title || t("chat.klipyGone")}</span>;
+  return <img src={gif.url} alt="" loading="lazy" referrerPolicy="no-referrer" className="size-full object-cover transition-transform group-hover/gif:scale-105" onError={() => setBroken(true)} />;
+}
+
+/** «Избранное»: GIF из KLIPY, отмеченные звёздочкой, новые сверху. Нажатие отправляет GIF в чат. */
+export function FavoritesTab({ cfg, onKlipy, busy }: { cfg: ChatKlipyConfig; onKlipy?: (g: ChatKlipyGif) => void; busy?: boolean }) {
+  const { t } = useTranslation();
+  const list = useKlipyFavorites();
+  const fav = useFavoriteToggle();
+  const gifs = list.data ?? [];
+  const send = (g: ChatKlipyGif) => {
+    if (!onKlipy) return;
+    onKlipy(g);
+    share(cfg, g.slug, "");
+  };
+  return (
+    <div className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        <div className="grid grid-cols-2 gap-1">
+          {gifs.map((g) => (
+            <div key={g.slug} className="group/gif relative aspect-square overflow-hidden rounded-xl bg-sunken">
+              <button type="button" disabled={busy} className="block size-full disabled:opacity-60" aria-label={g.title || t("chat.gifSend")} title={g.title} onClick={() => send(g)}>
+                <Thumb gif={g} />
+              </button>
+              <Star on disabled={fav.isPending} onClick={() => fav.mutate({ gif: g, on: false })} />
+            </div>
+          ))}
+        </div>
+        {list.isPending && <p className="py-2 text-center text-sm text-muted">{t("common.loading")}</p>}
+        {list.isError && <p className="py-3 text-center text-sm text-bad">{t("common.error")}</p>}
+        {list.isSuccess && gifs.length === 0 && <p className="px-2 pt-4 text-center text-sm text-muted">{t("chat.favoritesEmpty")}</p>}
       </div>
       <div className="border-t border-line px-2 py-1 text-center text-[11px] text-muted">Powered by KLIPY</div>
     </div>

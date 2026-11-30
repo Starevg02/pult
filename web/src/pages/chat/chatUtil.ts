@@ -1,12 +1,14 @@
 // Коммуникации: общие запросы (список переписок, непрочитанное для меню), черновики поля ввода,
 // «печатает…», уведомления на рабочем столе и разбор текста сообщения (ссылки, код, жирный).
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { ApiError, api, ok, type ChatFile, type ChatItem, type ChatKlipyConfig, type ChatQuote } from "../../api/client";
+import { useTranslation } from "react-i18next";
+import { ApiError, api, ok, type ChatFile, type ChatItem, type ChatKlipyConfig, type ChatKlipyGif, type ChatQuote } from "../../api/client";
 import { csrfToken } from "../../api/client";
 import { postFile } from "../helpdesk/helpdeskUtil";
 import { useOrg } from "../../session";
+import { toast } from "../../toast";
 
 /** Мои переписки (`hidden` — скрытые бывшие чаты). Обновляются по событию сервера `chat`. */
 export function useChats(hidden = false) {
@@ -39,6 +41,37 @@ export function useKlipy() {
       if (!r.response.ok || !r.data) throw new Error(r.response.statusText);
       return r.data;
     },
+  });
+}
+
+/** Избранное KLIPY сотрудника (только ссылки на анимации), новые сверху. */
+export function useKlipyFavorites(enabled = true) {
+  return useQuery({
+    queryKey: ["chat-klipy-favorites"],
+    enabled,
+    staleTime: 60_000,
+    queryFn: () => ok<ChatKlipyGif[]>(api.GET("/api/chat/klipy/favorites")),
+  });
+}
+
+/** Звёздочка: добавить GIF в избранное (`on`) или убрать. Уже убранный в другой вкладке — не ошибка. */
+export function useFavoriteToggle() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ gif, on }: { gif: ChatKlipyGif; on: boolean }) => {
+      if (on) {
+        await ok(api.PUT("/api/chat/klipy/favorites", { body: gif }));
+        return;
+      }
+      try {
+        await ok(api.DELETE("/api/chat/klipy/favorites/{slug}", { params: { path: { slug: gif.slug } } }));
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      }
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["chat-klipy-favorites"] }),
+    onError: (e) => toast((e instanceof Error && e.message) || t("common.error"), "bad"),
   });
 }
 

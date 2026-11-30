@@ -1,15 +1,13 @@
 // Части переписки: текст сообщения с разметкой, вложения (картинки мозаикой, документы карточками,
 // просмотр во весь экран), реакции, панель «Эмодзи / GIF» и цитата (ответ, закреплённое).
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { api, ok, type ChatFile, type ChatGif, type ChatKlipyGif, type ChatQuote, type ChatReaction } from "../../api/client";
-import { IconFileText, IconPlus, IconSearch, IconX } from "../../icons";
+import { type ChatFile, type ChatKlipyGif, type ChatQuote, type ChatReaction } from "../../api/client";
+import { IconFileText, IconSearch, IconX } from "../../icons";
 import { Lightbox } from "../../lightbox";
-import { toast } from "../../toast";
-import { formatSize, postFile } from "../helpdesk/helpdeskUtil";
+import { formatSize } from "../helpdesk/helpdeskUtil";
 import { chatFileUrl, REACTIONS, tokenize, useKlipy } from "./chatUtil";
-import { KlipyTab } from "./klipy";
+import { FavoritesTab, KlipyTab } from "./klipy";
 import { EMOJI_GROUPS, recentEmoji, rememberEmoji, searchEmoji } from "./emoji";
 
 /** Текст сообщения: ссылки, `код`, блоки кода, **жирный**, _курсив_, ~~зачёркнутый~~. */
@@ -189,36 +187,41 @@ export function ReactionPicker({ onPick, onClose, toggle }: PickerProps) {
   );
 }
 
-type PanelProps = PickerProps & { onGif?: (gif: string) => void; onKlipy?: (gif: ChatKlipyGif) => void; gifBusy?: boolean };
+type PanelProps = PickerProps & { onKlipy?: (gif: ChatKlipyGif) => void; gifBusy?: boolean };
 
-/** Панель поля ввода: эмодзи (поиск, недавние, разделы), «Мои GIF» и поиск KLIPY (если включён). */
-export function EmojiPanel({ onPick, onClose, toggle, onGif, onKlipy, gifBusy }: PanelProps) {
+/** Панель поля ввода: эмодзи (поиск, недавние, разделы), а если включён поиск KLIPY — «Избранное» и «GIF». */
+export function EmojiPanel({ onPick, onClose, toggle, onKlipy, gifBusy }: PanelProps) {
   const { t } = useTranslation();
   const box = useRef<HTMLDivElement>(null);
-  const [tab, setTab] = useState<"emoji" | "gif" | "klipy">("emoji");
+  const [tab, setTab] = useState<"emoji" | "favorites" | "gif">("emoji");
   const klipy = useKlipy().data;
-  // Поиск выключили, пока панель открыта, — вкладки KLIPY больше нет.
-  const shown = tab === "klipy" && !(klipy && onKlipy) ? "emoji" : tab;
+  // Поиск выключили, пока панель открыта (или это правка сообщения), — остаются только эмодзи.
+  const gifs = !!klipy && !!onKlipy;
+  const shown = gifs ? tab : "emoji";
   usePopover(box, toggle, onClose, false);
   const tabClass = (on: boolean) => `flex-1 rounded-full py-1.5 text-sm font-medium transition-colors ${on ? "bg-accent text-paper" : "text-muted hover:bg-hover hover:text-ink"}`;
   return (
     <div ref={box} role="dialog" aria-label={t("chat.emoji")} className="absolute bottom-full left-0 z-20 mb-2 flex h-[clamp(14rem,calc(100dvh-16rem),25rem)] w-[22rem] max-w-[calc(100vw-1.5rem)] animate-pop-in flex-col overflow-hidden rounded-2xl border border-line bg-paper shadow-2xl">
       <div className="min-h-0 flex-1">
-        {shown === "klipy" && klipy ? <KlipyTab cfg={klipy} onKlipy={onKlipy} busy={gifBusy} /> : shown === "emoji" ? <EmojiTab onPick={onPick} /> : <GifTab onGif={onGif} busy={gifBusy} />}
+        {klipy && shown === "gif" ? (
+          <KlipyTab cfg={klipy} onKlipy={onKlipy} busy={gifBusy} />
+        ) : klipy && shown === "favorites" ? (
+          <FavoritesTab cfg={klipy} onKlipy={onKlipy} busy={gifBusy} />
+        ) : (
+          <EmojiTab onPick={onPick} />
+        )}
       </div>
-      {onGif && (
+      {gifs && (
         <div className="flex gap-1 border-t border-line p-1.5">
           <button type="button" aria-pressed={shown === "emoji"} className={tabClass(shown === "emoji")} onClick={() => setTab("emoji")}>
             {t("chat.emojiTab")}
           </button>
+          <button type="button" aria-pressed={shown === "favorites"} className={tabClass(shown === "favorites")} onClick={() => setTab("favorites")}>
+            {t("chat.favoritesTab")}
+          </button>
           <button type="button" aria-pressed={shown === "gif"} className={tabClass(shown === "gif")} onClick={() => setTab("gif")}>
             GIF
           </button>
-          {klipy && onKlipy && (
-            <button type="button" aria-pressed={shown === "klipy"} className={tabClass(shown === "klipy")} onClick={() => setTab("klipy")}>
-              KLIPY
-            </button>
-          )}
         </div>
       )}
     </div>
@@ -295,79 +298,6 @@ function EmojiTab({ onPick }: { onPick: (emoji: string) => void }) {
           </>
         )}
       </div>
-    </div>
-  );
-}
-
-/** «Мои GIF»: подборка сотрудника. Нажатие отправляет GIF в чат. */
-function GifTab({ onGif, busy: sending }: { onGif?: (gif: string) => void; busy?: boolean }) {
-  const { t } = useTranslation();
-  const qc = useQueryClient();
-  const input = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  // Удаление — в два нажатия: первое показывает «Убрать?», второе убирает.
-  const [armed, setArmed] = useState<string | null>(null);
-  const list = useQuery({ queryKey: ["chat-gifs"], queryFn: () => ok<ChatGif[]>(api.GET("/api/chat/gifs")) });
-  const upload = async (file: File) => {
-    setBusy(true);
-    try {
-      await postFile<ChatGif>("/api/chat/gifs", file);
-      void qc.invalidateQueries({ queryKey: ["chat-gifs"] });
-    } catch (e) {
-      toast((e instanceof Error && e.message) || t("common.error"), "bad");
-    } finally {
-      setBusy(false);
-    }
-  };
-  const remove = async (id: string) => {
-    try {
-      await ok(api.DELETE("/api/chat/gifs/{gif}", { params: { path: { gif: id } } }));
-      void qc.invalidateQueries({ queryKey: ["chat-gifs"] });
-    } catch (e) {
-      toast((e instanceof Error && e.message) || t("common.error"), "bad");
-    }
-  };
-  const gifs = list.data ?? [];
-  return (
-    <div className="h-full overflow-y-auto p-2">
-      <input
-        ref={input}
-        type="file"
-        accept="image/gif"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (f) void upload(f);
-        }}
-      />
-      <div className="grid grid-cols-3 gap-1">
-        <button type="button" disabled={busy} className="flex aspect-square flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-line text-xs text-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50" onClick={() => input.current?.click()}>
-          {busy ? <span className="size-5 animate-spin rounded-full border-2 border-accent border-t-transparent" aria-hidden="true" /> : <IconPlus size={20} />}
-          {t("chat.gifAdd")}
-        </button>
-        {gifs.map((g, i) => (
-          <div key={g.id} className="group/gif relative aspect-square overflow-hidden rounded-xl bg-sunken">
-            <button type="button" disabled={sending} className="block size-full disabled:opacity-60" aria-label={`${t("chat.gifSend")} ${i + 1}`} onClick={() => onGif?.(g.id)}>
-              <img src={`/api/chat/gifs/${g.id}`} alt="" loading="lazy" className="size-full object-cover transition-transform group-hover/gif:scale-105" />
-            </button>
-            {armed === g.id ? (
-              <button type="button" className="absolute inset-x-1 bottom-1 rounded-lg bg-bad px-1 py-1.5 text-xs font-semibold text-white shadow" onClick={() => void remove(g.id)} onBlur={() => setArmed(null)}>
-                {t("chat.gifRemove")}?
-              </button>
-            ) : (
-              <button type="button" className="absolute top-0 right-0 flex size-8 items-center justify-center opacity-0 transition-opacity group-hover/gif:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" aria-label={t("chat.gifRemove")} onClick={() => setArmed(g.id)}>
-                <span className="rounded-full bg-black/55 p-1 text-white">
-                  <IconX size={12} />
-                </span>
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
-      {list.isPending && <p className="px-2 pt-4 text-center text-sm text-muted">{t("common.loading")}</p>}
-      {list.isError && <p className="px-2 pt-4 text-center text-sm text-bad">{t("common.error")}</p>}
-      {list.isSuccess && gifs.length === 0 && <p className="px-2 pt-4 text-center text-sm text-muted">{t("chat.gifEmpty")}</p>}
     </div>
   );
 }

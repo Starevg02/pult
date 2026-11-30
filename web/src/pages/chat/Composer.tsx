@@ -73,17 +73,6 @@ export function Composer({ chat, editing, reply, onAddFiles, onEditLast, onJump,
       if (sent.ids.length) void qc.invalidateQueries({ queryKey: ["chat-files", chat] });
     },
   });
-  const sendGif = useMutation({
-    mutationFn: (gif: string) => ok(api.POST("/api/chat/{id}/gifs/{gif}", { params: { path: { id: chat, gif } }, body: { reply_to: reply?.id } })),
-    onSuccess: () => {
-      setEmoji(false);
-      onDone();
-      void qc.invalidateQueries({ queryKey: ["chat-messages", chat] });
-      void qc.invalidateQueries({ queryKey: ["chats"] });
-      void qc.invalidateQueries({ queryKey: ["chat-files", chat] });
-    },
-    onError: (e) => toast((e instanceof Error && e.message) || t("common.error"), "bad"),
-  });
   const sendKlipy = useMutation({
     mutationFn: (gif: ChatKlipyGif) => ok(api.POST("/api/chat/{id}/klipy", { params: { path: { id: chat } }, body: { ...gif, reply_to: reply?.id } })),
     onSuccess: () => {
@@ -232,9 +221,8 @@ export function Composer({ chat, editing, reply, onAddFiles, onEditLast, onJump,
               toggle={smile}
               onClose={closeEmoji}
               onPick={(e) => insert(e)}
-              onGif={editing ? undefined : (g) => !sendGif.isPending && sendGif.mutate(g)}
               onKlipy={editing ? undefined : (g) => !sendKlipy.isPending && sendKlipy.mutate(g)}
-              gifBusy={sendGif.isPending || sendKlipy.isPending}
+              gifBusy={sendKlipy.isPending}
             />
           )}
         </div>

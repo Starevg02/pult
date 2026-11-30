@@ -10,6 +10,68 @@ automatically.
 格式：[Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号：[SemVer](https://semver.org/lang/zh-CN/)。
 1.0 版本之前，设置和 API 可能出现不兼容的变更；数据库迁移始终自动执行。
 
+## 0.3.1 — избранные GIF из KLIPY вместо «Мои GIF» · favorite KLIPY GIFs instead of "My GIFs" · 用 KLIPY 收藏 GIF 取代“我的 GIF”
+
+### Русский
+
+**GIF в сообщениях**
+
+- Подборка загруженных GIF «Мои GIF» убрана: вместо неё вкладка «Избранное» с GIF из KLIPY. Звёздочка в углу GIF
+  во вкладке поиска добавляет его в избранное, звёздочка в «Избранном» — убирает; GIF из переписки добавляется
+  через «…» → «В избранное». Новые — сверху, до 200 GIF на сотрудника. Нажатие сразу отправляет GIF в чат.
+- Избранное видит и меняет только его владелец. Портал хранит лишь ссылки на анимации KLIPY (зашифрованными,
+  как текст сообщений) и принимает только ссылки на серверы KLIPY; сами анимации браузер берёт у KLIPY.
+- Вкладка поиска KLIPY называется «GIF»; подсказка «Search KLIPY» и подпись «Powered by KLIPY» остаются.
+- Пока поиск KLIPY выключен, в панели только эмодзи, без нижних вкладок; избранное сохраняется до его включения.
+- Избранное меняется не чаще 60 раз в минуту на сотрудника.
+
+**Обновление**
+
+- Миграция `20261201000000_chat_klipy_favorites` удаляет таблицу «Мои GIF» вместе с загруженными в неё файлами и
+  создаёт таблицу избранного. GIF, уже отправленные в переписку, остаются вложениями сообщений.
+- Адреса API `/api/chat/gifs…` и `/api/chat/{id}/gifs/{gif}` убраны; добавлены `GET`/`PUT /api/chat/klipy/favorites`
+  и `DELETE /api/chat/klipy/favorites/{slug}`.
+
+### English
+
+**GIFs in messages**
+
+- The "My GIFs" collection of uploaded GIFs is removed. It is replaced by a "Favorites" tab with KLIPY GIFs. The star in
+  the corner of a GIF in the search tab adds it to favorites; the star in "Favorites" removes it; a GIF from a chat
+  is added via "…" → "Add to favorites". The newest come first, up to 200 GIFs per employee. A tap sends the GIF.
+- Only the owner sees and changes their favorites. The portal keeps only links to KLIPY animations (encrypted, like
+  message text) and accepts only links to KLIPY servers; the browser loads the animations from KLIPY.
+- The KLIPY search tab is now called "GIF"; the "Search KLIPY" hint and the "Powered by KLIPY" credit stay.
+- While KLIPY search is off, the panel shows only emoji with no bottom tabs; favorites are kept until it is on again.
+- Favorites change at most 60 times a minute per employee.
+
+**Upgrade**
+
+- Migration `20261201000000_chat_klipy_favorites` drops the "My GIFs" table with the files uploaded to it and creates
+  the favorites table. GIFs already sent to chats stay as message attachments.
+- The `/api/chat/gifs…` and `/api/chat/{id}/gifs/{gif}` API paths are removed; `GET`/`PUT /api/chat/klipy/favorites`
+  and `DELETE /api/chat/klipy/favorites/{slug}` are added.
+
+### 中文
+
+**消息中的 GIF**
+
+- 移除了上传 GIF 的“我的 GIF”合集，改为收录 KLIPY GIF 的“收藏”标签。在搜索标签中点击 GIF 角落的星标即可收藏，
+  在“收藏”中点击星标即可移除；聊天中的 GIF 可通过“…”→“加入收藏”添加。最新的排在最前，每位员工最多 200 个。
+  点击即可发送 GIF。
+- 收藏只有本人可见、可修改。门户只保存 KLIPY 动画的链接（与消息文本一样加密），且只接受指向 KLIPY 服务器的链接；
+  动画由浏览器直接从 KLIPY 加载。
+- KLIPY 搜索标签改名为“GIF”；“Search KLIPY”提示和“Powered by KLIPY”署名保留。
+- KLIPY 搜索关闭时，面板只显示表情，没有底部标签；收藏会保留到重新开启。
+- 每位员工每分钟最多修改收藏 60 次。
+
+**升级**
+
+- 迁移 `20261201000000_chat_klipy_favorites` 删除“我的 GIF”表及其中上传的文件，并创建收藏表。已发送到聊天中的
+  GIF 仍作为消息附件保留。
+- 移除了 API 路径 `/api/chat/gifs…` 和 `/api/chat/{id}/gifs/{gif}`；新增 `GET`/`PUT /api/chat/klipy/favorites`
+  和 `DELETE /api/chat/klipy/favorites/{slug}`。
+
 ## 0.3.0 — люди и общение: профиль, стена, лента, мессенджер, GIF, база знаний · people and communication: profile, wall, feed, messenger, GIFs, knowledge base · 人与沟通：个人主页、留言墙、动态、即时消息、GIF、知识库
 
 ### Русский

@@ -1,6 +1,6 @@
 // Переписка как в привычных мессенджерах: пузыри с хвостиком на фоне с узором, картинки мозаикой,
 // разделители по дням, «Новые сообщения», ответы и пересылка, реакции, закреплённое сверху, «печатает…»,
-// ✓/✓✓ прочитано, поиск по переписке и все её файлы, «Мои GIF». Лента не прыгает вниз, пока человек
+// ✓/✓✓ прочитано, поиск по переписке и все её файлы, избранные GIF из KLIPY. Лента не прыгает вниз, пока человек
 // читает старое: внизу появляется кнопка со счётчиком. На телефоне переписка открывается во весь экран.
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -39,7 +39,7 @@ import { ChatInfo, ForwardDialog, Versions } from "./ChatDialogs";
 import { Documents, Media, MessageText, Quote, ReactionPicker, Reactions } from "./ChatParts";
 import { Composer } from "./Composer";
 import { KlipyGif } from "./klipy";
-import { chatFileUrl, dayKey, onlyEmoji, uploadPending, MAX_FILES, useTyping } from "./chatUtil";
+import { chatFileUrl, dayKey, onlyEmoji, uploadPending, MAX_FILES, useFavoriteToggle, useKlipy, useKlipyFavorites, useTyping } from "./chatUtil";
 
 /** Подряд идущие сообщения одного автора в пределах 5 минут — одной группой (имя и аватар один раз). */
 const RUN_MS = 5 * 60_000;
@@ -276,14 +276,10 @@ export function Conversation({ id }: { id: string }) {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["chat", id] }),
     onError: fail,
   });
-  const saveGif = useMutation({
-    mutationFn: (file: string) => ok(api.POST("/api/chat/gifs/from-file", { body: { file } })),
-    onSuccess: () => {
-      toast(t("chat.gifSaved"));
-      void qc.invalidateQueries({ queryKey: ["chat-gifs"] });
-    },
-    onError: fail,
-  });
+  // Звёздочка в меню GIF из KLIPY — пока поиск включён (иначе нет и вкладки «Избранное»).
+  const klipyOn = !!useKlipy().data;
+  const favorites = useKlipyFavorites(klipyOn).data;
+  const fav = useFavoriteToggle();
 
   const members = detail.data?.members ?? [];
   const typingIds = useTyping(id).filter((u) => u !== me?.user_id);
@@ -458,7 +454,8 @@ export function Conversation({ id }: { id: string }) {
                     const runStart = newDay || !prev || prev.author_id !== m.author_id || new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() > RUN_MS || m.id === firstUnread;
                     const runEnd = !next || next.author_id !== m.author_id || dayKey(next.created_at) !== dayKey(m.created_at) || new Date(next.created_at).getTime() - new Date(m.created_at).getTime() > RUN_MS || next.id === firstUnread;
                     const mine = m.author_id === me?.user_id;
-                    const gif = m.files.find((f) => f.mime === "image/gif" && !f.expired);
+                    const kg = klipyOn ? m.gif : undefined;
+                    const starred = !!kg && !!favorites?.some((f) => f.slug === kg.slug);
                     return (
                       <li key={m.id}>
                         {newDay && (
@@ -496,7 +493,8 @@ export function Conversation({ id }: { id: string }) {
                           onForward={() => setForward(m)}
                           onPin={() => pin.mutate(d.pinned_message?.id === m.id ? null : m.id)}
                           onReact={(emoji) => react.mutate({ message: m.id, emoji })}
-                          onSaveGif={gif ? () => saveGif.mutate(gif.id) : undefined}
+                          favorite={starred}
+                          onFavorite={kg ? () => fav.mutate({ gif: kg, on: !starred }, { onSuccess: () => toast(t(starred ? "chat.favoriteRemoved" : "chat.favoriteAdded")) }) : undefined}
                           onJump={jump}
                         />
                       </li>
@@ -571,7 +569,8 @@ type BubbleProps = {
   onForward: () => void;
   onPin: () => void;
   onReact: (emoji: string) => void;
-  onSaveGif?: () => void;
+  favorite: boolean;
+  onFavorite?: () => void;
   onJump: (id: string) => void;
 };
 
@@ -631,7 +630,7 @@ function Bubble(p: BubbleProps) {
     ...(p.canWrite ? [{ key: "reply", label: t("chat.reply"), icon: <IconReply size={16} />, onSelect: p.onReply }] : []),
     { key: "forward", label: t("chat.forward"), icon: <IconTransfer size={16} />, onSelect: p.onForward },
     ...(m.body ? [{ key: "copy", label: t("chat.copyText"), icon: <IconCopy size={16} />, onSelect: copy }] : []),
-    ...(p.onSaveGif ? [{ key: "gif", label: t("chat.gifSave"), icon: <IconPlus size={16} />, onSelect: p.onSaveGif }] : []),
+    ...(p.onFavorite ? [{ key: "favorite", label: p.favorite ? t("chat.favoriteRemove") : t("chat.favoriteAdd"), icon: <IconStar size={16} />, onSelect: p.onFavorite }] : []),
     ...(m.editable && m.body ? [{ key: "edit", label: t("common.edit"), onSelect: p.onEdit }] : []),
     ...(p.canPin ? [{ key: "pin", label: p.pinned ? t("chat.unpinMessage") : t("chat.pinMessage"), icon: <IconPin size={16} />, onSelect: p.onPin }] : []),
     ...(m.version > 1 && p.canVersions ? [{ key: "versions", label: t("chat.versions"), onSelect: p.onVersions, separated: true }] : []),

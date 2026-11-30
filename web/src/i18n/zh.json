@@ -2310,12 +2310,13 @@
       "objects": "物品",
       "symbols": "符号"
     },
-    "gifAdd": "添加",
     "gifSend": "发送 GIF",
-    "gifRemove": "从我的 GIF 中移除",
-    "gifEmpty": "这里会显示你的 GIF。可以添加文件，或通过消息菜单保存聊天中的 GIF。",
-    "gifSave": "保存到我的 GIF",
-    "gifSaved": "GIF 已保存到“我的 GIF”",
+    "favoritesTab": "收藏",
+    "favoriteAdd": "加入收藏",
+    "favoriteRemove": "从收藏中移除",
+    "favoriteAdded": "GIF 已加入收藏",
+    "favoriteRemoved": "GIF 已从收藏中移除",
+    "favoritesEmpty": "在 GIF 标签中为 GIF 加星标，它们就会显示在这里。",
     "klipyError": "KLIPY 暂时没有响应。如果刚刚开启搜索，请刷新页面。",
     "klipyEmpty": "没有找到。",
     "klipyGone": "GIF 已不可用"

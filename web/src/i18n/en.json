@@ -2324,12 +2324,13 @@
       "objects": "Objects",
       "symbols": "Symbols"
     },
-    "gifAdd": "Add",
     "gifSend": "Send GIF",
-    "gifRemove": "Remove from my GIFs",
-    "gifEmpty": "Your GIFs will be here. Add a file or save a GIF from a chat via the message menu.",
-    "gifSave": "Save to my GIFs",
-    "gifSaved": "GIF saved to My GIFs",
+    "favoritesTab": "Favorites",
+    "favoriteAdd": "Add to favorites",
+    "favoriteRemove": "Remove from favorites",
+    "favoriteAdded": "GIF added to favorites",
+    "favoriteRemoved": "GIF removed from favorites",
+    "favoritesEmpty": "Star GIFs in the GIF tab and they will appear here.",
     "klipyError": "KLIPY is not responding. If search was just turned on, reload the page.",
     "klipyEmpty": "Nothing found.",
     "klipyGone": "GIF is no longer available"

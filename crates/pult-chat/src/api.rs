@@ -28,9 +28,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-mod gifs;
 mod klipy;
-pub use gifs::{ChatGif, ChatGifFromFile, ChatGifSend, GIF_MAX_MB, GIFS_MAX};
 pub use klipy::{ChatKlipyConfig, ChatKlipyGif, ChatKlipySend, KLIPY_API, KLIPY_MEDIA, klipy_enabled};
 
 /// Сколько минут автор может править сообщение.
@@ -171,7 +169,6 @@ where
         .routes(routes!(chat_admin_stats))
         .routes(routes!(chat_admin_storage))
         .routes(routes!(chat_admin_get_settings, chat_admin_put_settings))
-        .merge(gifs::routes())
         .merge(klipy::routes())
 }
 
@@ -2063,7 +2060,7 @@ async fn chat_admin_storage(State(core): State<Core>, user: CurrentUser) -> ApiR
     let (chat_tables_bytes, database_bytes): (i64, i64) = sqlx::query_as(
         "SELECT (pg_total_relation_size('chat_messages') + pg_total_relation_size('chat_message_versions')
                  + pg_total_relation_size('chat_files') + pg_total_relation_size('chat_reactions')
-                 + pg_total_relation_size('chat_gifs'))::bigint,
+                 + pg_total_relation_size('chat_klipy_favorites'))::bigint,
                 pg_database_size(current_database())::bigint",
     )
     .fetch_one(&core.db)
