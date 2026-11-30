@@ -10,7 +10,7 @@ automatically.
 格式：[Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号：[SemVer](https://semver.org/lang/zh-CN/)。
 1.0 版本之前，设置和 API 可能出现不兼容的变更；数据库迁移始终自动执行。
 
-## Не выпущено · Unreleased · 未发布
+## 0.3.2 — объекты AD из заявки и исправления аудита · AD objects from a ticket and audit fixes · 工单中的 AD 对象操作与审计修复
 
 ### Русский
 

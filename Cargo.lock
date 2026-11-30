@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "pult-ad"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "futures-util",
  "ldap3",
@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "pult-agent"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2197,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "pult-api-types"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "pult-chat"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "http-body-util",
@@ -2227,7 +2227,7 @@ dependencies = [
 
 [[package]]
 name = "pult-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "pult-directory"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "pult-ad",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "pult-helpdesk"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2295,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "pult-helper"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "pult-jobs"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "metrics",
  "serde_json",
@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "pult-people"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "pult-phonebook"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2377,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "pult-remote"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "pult-server"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "pult-testkit"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "futures-util",
  "ldap3_proto",
