@@ -6,8 +6,8 @@ import { useTranslation } from "react-i18next";
 import { api, ok, type AccessRequestView, type AccountView, type OperationKind, type OperationView, type TicketDetail } from "../../api/client";
 import { formatDate } from "../../format";
 import { can, useMe } from "../../session";
-import { Badge, Button, CopyButton, Dialog, ErrorBox, Field, Input } from "../../ui";
-import { accessTone, KIND_KEY, KIND_PERM } from "./directoryUtil";
+import { Badge, Button, CopyButton, Dialog, ErrorBox, Field, Input, Select } from "../../ui";
+import { accessTone, groupName, KIND_KEY, KIND_PERM } from "./directoryUtil";
 import { dyn, type Tone } from "./helpdeskUtil";
 
 const opTone: Record<string, Tone> = { queued: "muted", running: "accent", done: "ok", failed: "bad" };
@@ -157,6 +157,12 @@ export function AccountPanel({ d }: { d: TicketDetail }) {
             <Badge tone={a.enabled ? "ok" : "bad"}>{a.enabled ? t("directory.enabled") : t("directory.disabled")}</Badge>
             {a.locked && <Badge tone="bad">{t("directory.locked")}</Badge>}
             {a.must_change_password && <Badge tone="accent">{t("directory.mustChange")}</Badge>}
+            {a.password_never_expires && <Badge tone="accent">{t("directory.neverExpires")}</Badge>}
+            {a.account_expires_at && (
+              <Badge tone={new Date(a.account_expires_at) <= new Date() ? "bad" : "accent"}>
+                {t("directory.accountExpires", { date: formatDate(lastDay(a.account_expires_at), i18n.language) })}
+              </Badge>
+            )}
           </div>
           <dl className="mt-1 space-y-0.5 text-xs text-muted">
             {a.password_last_set_at && (
@@ -181,22 +187,66 @@ export function AccountPanel({ d }: { d: TicketDetail }) {
             {!a.enabled && allowed("user.enable") && <Button onClick={() => start("user.enable")}>{t("directory.kind.enable")}</Button>}
             {allowed("user.reset_password") && <Button onClick={() => start("user.reset_password")}>{t("directory.kind.resetPassword")}</Button>}
             {allowed("group.add_member") && <Button onClick={() => start("group.add_member")}>{t("directory.kind.addMember")}</Button>}
+            {allowed("group.remove_member") && a.removable_groups.length > 0 && (
+              <Button onClick={() => start("group.remove_member")}>{t("directory.kind.removeMember")}</Button>
+            )}
+            {allowed("user.update") && a.editable_attributes.length > 0 && <Button onClick={() => start("user.update")}>{t("directory.kind.update")}</Button>}
+            {allowed("user.set_flags") && <Button onClick={() => start("user.set_flags")}>{t("directory.kind.setFlags")}</Button>}
           </div>
         </>
       )}
-      {pending && <OperationDialog d={d} person={person} login={a?.login ?? ""} pending={pending} onClose={() => setPending(null)} />}
+      {pending && a && <OperationDialog d={d} person={person} account={a} pending={pending} onClose={() => setPending(null)} />}
     </Section>
   );
 }
 
-function OperationDialog({ d, person, login, pending, onClose }: { d: TicketDetail; person: string; login: string; pending: NonNullable<Pending>; onClose: () => void }) {
+const DAY = 24 * 60 * 60 * 1000;
+
+/** `accountExpires` — начало дня после последнего рабочего (как в ADUC «Конец дня»): показываем последний день. */
+function lastDay(expires: string): string {
+  return new Date(new Date(expires).getTime() - DAY).toISOString();
+}
+
+/** Дата `YYYY-MM-DD` для поля ввода — последний день по местному времени. */
+function lastDayInput(expires: string | null | undefined): string {
+  if (!expires) return "";
+  const d = new Date(new Date(expires).getTime() - DAY);
+  const p = (x: number) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** Последний день `YYYY-MM-DD` → момент окончания: полночь следующего дня по местному времени. */
+function expiresAt(day: string): string {
+  const [y = 0, m = 1, dd = 1] = day.split("-").map(Number);
+  return new Date(y, m - 1, dd + 1).toISOString();
+}
+
+type Flags = { password_never_expires?: boolean; must_change_password?: boolean; account_expires?: { at: string | null } };
+
+function OperationDialog({ d, person, account, pending, onClose }: { d: TicketDetail; person: string; account: AccountView; pending: NonNullable<Pending>; onClose: () => void }) {
   const { t } = useTranslation();
   const n = d.ticket.number;
   const refresh = useRefreshTicket(n);
   const [basis, setBasis] = useState(t("directory.basisDefault", { n }));
-  const [group, setGroup] = useState("");
+  const isAdd = pending.kind === "group.add_member";
+  const isGroup = isAdd || pending.kind === "group.remove_member";
+  const choices = isAdd ? account.addable_groups : account.removable_groups;
+  const [group, setGroup] = useState(choices[0] ?? "");
   const [sure, setSure] = useState(false);
-  const isGroup = pending.kind === "group.add_member";
+  // Правка карточки: что было и что ввели; отправляются только изменённые поля.
+  const initial = Object.fromEntries(account.editable_attributes.map((k) => [k, account.attributes[k] ?? ""]));
+  const [attrs, setAttrs] = useState<Record<string, string>>(initial);
+  const changedAttrs = Object.fromEntries(Object.entries(attrs).filter(([k, v]) => v.trim() !== (initial[k] ?? "").trim()));
+  // Флаги: то же — только то, что поменяли.
+  const [neverExpires, setNeverExpires] = useState(account.password_never_expires);
+  const [mustChange, setMustChange] = useState(account.must_change_password);
+  const [expiry, setExpiry] = useState(lastDayInput(account.account_expires_at));
+  const flags: Flags = {};
+  if (neverExpires !== account.password_never_expires) flags.password_never_expires = neverExpires;
+  if (mustChange !== account.must_change_password) flags.must_change_password = mustChange;
+  if (expiry !== lastDayInput(account.account_expires_at)) flags.account_expires = { at: expiry ? expiresAt(expiry) : null };
+  const nothing =
+    (pending.kind === "user.update" && Object.keys(changedAttrs).length === 0) || (pending.kind === "user.set_flags" && Object.keys(flags).length === 0);
   const create = useMutation({
     mutationFn: () =>
       ok<OperationView>(
@@ -205,6 +255,8 @@ function OperationDialog({ d, person, login, pending, onClose }: { d: TicketDeta
             kind: pending.kind,
             person_id: person,
             group_dn: isGroup ? group.trim() : null,
+            attributes: pending.kind === "user.update" ? changedAttrs : {},
+            flags: pending.kind === "user.set_flags" ? flags : null,
             basis: basis.trim(),
             ticket_number: n,
             idempotency_key: pending.key,
@@ -221,12 +273,57 @@ function OperationDialog({ d, person, login, pending, onClose }: { d: TicketDeta
   return (
     <Dialog open onClose={onClose} title={label}>
       <div className="space-y-3 text-sm">
-        <p>{t("directory.confirmText", { action: label, login })}</p>
+        <p>{t("directory.confirmText", { action: label, login: account.login })}</p>
         {pending.kind === "user.reset_password" && <p className="text-xs text-muted">{t("directory.resetHint")}</p>}
-        {isGroup && (
-          <Field label={t("directory.groupDn")} hint={t("directory.groupDnHint")}>
-            <Input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="CN=…,OU=…,DC=…" />
-          </Field>
+        {isGroup &&
+          (choices.length > 0 ? (
+            <Field label={t("directory.group")}>
+              <Select value={group} onChange={(e) => setGroup(e.target.value)}>
+                {choices.map((g) => (
+                  <option key={g} value={g}>
+                    {groupName(g)}
+                  </option>
+                ))}
+              </Select>
+              <div className="mt-1 truncate font-mono text-xs text-muted">{group}</div>
+            </Field>
+          ) : (
+            <Field label={t("directory.groupDn")} hint={t("directory.groupDnHint")}>
+              <Input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="CN=…,OU=…,DC=…" />
+            </Field>
+          ))}
+        {pending.kind === "user.update" && (
+          <div className="grid gap-2">
+            {account.editable_attributes.map((k) => (
+              <Field key={k} label={dyn(t, `directory.attr.${k}`)} hint={k === "manager" ? t("directory.managerHint") : undefined}>
+                <Input value={attrs[k] ?? ""} onChange={(e) => setAttrs({ ...attrs, [k]: e.target.value })} placeholder={k === "manager" ? "CN=…,OU=…,DC=…" : undefined} />
+              </Field>
+            ))}
+            <p className="text-xs text-muted">{t("directory.updateHint")}</p>
+          </div>
+        )}
+        {pending.kind === "user.set_flags" && (
+          <div className="grid gap-2">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={neverExpires} onChange={(e) => setNeverExpires(e.target.checked)} />
+              {t("directory.neverExpires")}
+            </label>
+            {neverExpires && !account.password_never_expires && <p className="text-xs text-bad">{t("directory.neverExpiresWarn")}</p>}
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={mustChange} onChange={(e) => setMustChange(e.target.checked)} />
+              {t("directory.mustChange")}
+            </label>
+            <Field label={t("directory.expiresField")} hint={t("directory.expiresHint")}>
+              <div className="flex items-center gap-2">
+                <Input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
+                {expiry && (
+                  <Button variant="ghost" onClick={() => setExpiry("")}>
+                    {t("directory.noExpiry")}
+                  </Button>
+                )}
+              </div>
+            </Field>
+          </div>
         )}
         <Field label={t("directory.basis")}>
           <Input value={basis} maxLength={2000} onChange={(e) => setBasis(e.target.value)} />
@@ -238,13 +335,28 @@ function OperationDialog({ d, person, login, pending, onClose }: { d: TicketDeta
         {create.error && <ErrorBox error={create.error} />}
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" disabled={!sure || !basis.trim() || (isGroup && !group.trim()) || create.isPending} onClick={() => create.mutate()}>
+          <Button variant="primary" disabled={!sure || !basis.trim() || (isGroup && !group.trim()) || nothing || create.isPending} onClick={() => create.mutate()}>
             {t("directory.confirm")}
           </Button>
         </div>
       </div>
     </Dialog>
   );
+}
+
+/** Что меняла операция: атрибуты или флаги — коротко, для списка операций заявки. */
+function ParamsLine({ o }: { o: OperationView }) {
+  const { t, i18n } = useTranslation();
+  const p = o.params as { attributes?: Record<string, string>; flags?: Flags } | null | undefined;
+  if (!p) return null;
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(p.attributes ?? {})) parts.push(`${dyn(t, `directory.attr.${k}`)}: ${v || "—"}`);
+  const f = p.flags;
+  if (f?.password_never_expires !== undefined) parts.push(`${t("directory.neverExpires")}: ${f.password_never_expires ? t("directory.yes") : t("directory.no")}`);
+  if (f?.must_change_password !== undefined) parts.push(`${t("directory.mustChange")}: ${f.must_change_password ? t("directory.yes") : t("directory.no")}`);
+  if (f?.account_expires) parts.push(`${t("directory.expiresField")}: ${f.account_expires.at ? formatDate(lastDay(f.account_expires.at), i18n.language) : t("directory.noExpiry")}`);
+  if (parts.length === 0) return null;
+  return <div className="text-xs text-muted">{parts.join(" · ")}</div>;
 }
 
 // ------------------------------------------------------------------ Пункт чек-листа с действием каталога
@@ -336,6 +448,7 @@ export function Operations({ d }: { d: TicketDetail }) {
               <Badge tone={opTone[o.status] ?? "muted"}>{dyn(t, `directory.status.${o.status}`)}</Badge>
             </div>
             {o.group_dn && <div className="truncate font-mono text-xs text-muted">{o.group_dn}</div>}
+            <ParamsLine o={o} />
             <div className="text-xs text-muted">
               {o.requested_by_name ?? ""} {formatDate(o.created_at, i18n.language)}
               {o.changed === false && ` · ${t("directory.unchanged")}`}

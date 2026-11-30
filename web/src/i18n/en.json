@@ -663,7 +663,9 @@
       "ousHint": "One per line; nested OUs are allowed too.",
       "groups": "Groups that accounts may be added to",
       "groupsHint": "One per line, full DN.",
-      "requireTicket": "Operations require a request"
+      "requireTicket": "Operations require a request",
+      "attributes": "Attributes that can be edited",
+      "attributesHint": "The \"Edit AD account details\" operation. Logon name, e-mail, groups and security attributes are never edited through Pult. The writer account needs write permission on the selected attributes."
     },
     "access": {
       "intro": "Each resource has one owner who approves requests. Changing the owner hands pending approvals over.",
@@ -1573,6 +1575,9 @@
       "enable": "Enable account",
       "disable": "Disable account",
       "resetPassword": "Reset password",
+      "removeMember": "Remove from group",
+      "update": "Edit AD account details",
+      "setFlags": "Account flags",
       "unknown": "Operation"
     },
     "basisDefault": "Request #{{n}}",
@@ -1595,7 +1600,32 @@
     "showPassword": "Show temporary password",
     "tempPassword": "Temporary password",
     "onceHint": "The password is shown only once. Give it to the employee; they will set their own at sign-in.",
-    "run": "Run"
+    "run": "Run",
+    "neverExpires": "Password never expires",
+    "neverExpiresWarn": "A password without expiry weakens the domain password policy. Use it only for service accounts and with a reason.",
+    "accountExpires": "Valid until {{date}}",
+    "group": "Group",
+    "managerHint": "DN of the manager's account from the AD directory. Empty clears it.",
+    "updateHint": "Only changed fields are written; an empty field clears the attribute in AD.",
+    "expiresField": "Last day the account is valid",
+    "expiresHint": "The account stops working at the start of the next day. Empty means no expiry.",
+    "noExpiry": "No expiry",
+    "yes": "yes",
+    "no": "no",
+    "attr": {
+      "displayName": "Display name",
+      "givenName": "First name",
+      "sn": "Last name",
+      "initials": "Initials",
+      "title": "Job title",
+      "department": "Department",
+      "company": "Company",
+      "telephoneNumber": "Phone",
+      "mobile": "Mobile",
+      "physicalDeliveryOfficeName": "Office",
+      "description": "Description",
+      "manager": "Manager"
+    }
   },
   "remote": {
     "title": "Computers",

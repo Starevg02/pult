@@ -667,6 +667,7 @@ async fn execute_access(
             kind: Kind::AddMember,
             target: Target::Person(person),
             group_dn: Some(group),
+            params: Default::default(),
             basis: format!("Заявка #{number}: доступ к «{resource}», согласован владельцем ресурса."),
             ticket_id: Some(t.id),
             checklist_item_id: None,
@@ -745,6 +746,7 @@ async fn run_checklist_item(
             kind,
             target: Target::Account(account),
             group_dn: group,
+            params: Default::default(),
             basis: format!("Заявка #{number}, пункт чек-листа «{title}»."),
             ticket_id: Some(t.id),
             checklist_item_id: Some(item),
@@ -772,6 +774,9 @@ fn outcome(v: &OperationView) -> String {
     if v.status != "done" {
         let kind = match v.kind.as_str() {
             "group.add_member" => "добавление в группу",
+            "group.remove_member" => "исключение из группы",
+            "user.update" => "изменение карточки учётки",
+            "user.set_flags" => "изменение флагов учётки",
             "user.unlock" => "разблокировка",
             "user.enable" => "включение учётки",
             "user.disable" => "отключение учётки",
@@ -785,6 +790,12 @@ fn outcome(v: &OperationView) -> String {
     let text = match (v.kind.as_str(), changed) {
         ("group.add_member", true) => format!("Учётка {login} добавлена в группу {group}."),
         ("group.add_member", false) => format!("Учётка {login} уже была в группе {group}, AD не меняли."),
+        ("group.remove_member", true) => format!("Учётка {login} убрана из группы {group}."),
+        ("group.remove_member", false) => format!("Учётки {login} не было в группе {group}, AD не меняли."),
+        ("user.update", true) => format!("Карточка учётки {login} в AD изменена."),
+        ("user.update", false) => format!("Карточка учётки {login} уже была такой, AD не меняли."),
+        ("user.set_flags", true) => format!("Флаги учётки {login} изменены."),
+        ("user.set_flags", false) => format!("Флаги учётки {login} уже были такими, AD не меняли."),
         ("user.unlock", true) => format!("Учётка {login} разблокирована."),
         ("user.unlock", false) => format!("Учётка {login} не была заблокирована, AD не меняли."),
         ("user.enable", true) => format!("Учётка {login} включена."),
@@ -867,6 +878,7 @@ mod tests {
             login: "ivanov".into(),
             target_dn: String::new(),
             group_dn: Some("CN=Buh,DC=x".into()),
+            params: None,
             ticket_number: None,
             basis: String::new(),
             requested_by: Uuid::nil(),
@@ -888,6 +900,9 @@ mod tests {
         assert!(outcome(&op("group.add_member", "done", false)).contains("уже была в группе"));
         assert!(outcome(&op("user.unlock", "done", true)).contains("разблокирована"));
         assert!(outcome(&op("user.unlock", "failed", false)).contains("не выполнена: нет прав"));
+        assert!(outcome(&op("group.remove_member", "done", true)).contains("убрана из группы CN=Buh,DC=x"));
+        assert!(outcome(&op("user.update", "done", false)).contains("уже была такой"));
+        assert!(outcome(&op("user.set_flags", "failed", false)).contains("«изменение флагов учётки»"));
     }
 
     #[test]

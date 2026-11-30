@@ -8,18 +8,50 @@
 use crate::{config::TlsMode, errors::AdError, pool::DcPool};
 use ldap3::{Ldap, Mod, Scope, SearchEntry};
 use pult_core::Secret;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// `ACCOUNTDISABLE` в `userAccountControl`.
 pub const UAC_ACCOUNT_DISABLE: u32 = 0x2;
 /// `DONT_EXPIRE_PASSWORD`.
 pub const UAC_DONT_EXPIRE_PASSWORD: u32 = 0x1_0000;
+/// `accountExpires` «никогда» — так пишет ADUC (0 значит то же самое).
+pub const NEVER_EXPIRES: u64 = 0x7FFF_FFFF_FFFF_FFFF;
 
 /// Код LDAP `entryAlreadyExists`: AD так отвечает на добавление участника, который уже в группе.
 const RC_ALREADY_EXISTS: u32 = 68;
 
-const STATE_ATTRS: &[&str] =
-    &["userAccountControl", "lockoutTime", "pwdLastSet", "lastLogonTimestamp", "memberOf", "adminCount"];
+/// Атрибуты, которые можно править операцией `user.update` (ADR-0007), и их `rangeUpper` в схеме AD.
+/// Больше ничего этой операцией не пишется, что бы ни было в настройках: ни логин, ни почта, ни группы,
+/// ни атрибуты безопасности.
+pub const EDITABLE_ATTRS: &[(&str, usize)] = &[
+    ("displayName", 256),
+    ("givenName", 64),
+    ("sn", 64),
+    ("initials", 6),
+    ("title", 128),
+    ("department", 64),
+    ("company", 64),
+    ("telephoneNumber", 64),
+    ("mobile", 64),
+    ("physicalDeliveryOfficeName", 128),
+    ("description", 1024),
+    ("manager", 2048),
+];
+
+/// Правится ли атрибут (без учёта регистра); имя — как в [`EDITABLE_ATTRS`].
+pub fn editable_attr(name: &str) -> Option<(&'static str, usize)> {
+    EDITABLE_ATTRS.iter().copied().find(|(a, _)| a.eq_ignore_ascii_case(name))
+}
+
+const STATE_ATTRS: &[&str] = &[
+    "userAccountControl",
+    "lockoutTime",
+    "pwdLastSet",
+    "lastLogonTimestamp",
+    "memberOf",
+    "adminCount",
+    "accountExpires",
+];
 
 /// Отказ: учётка привилегированная. Текст — в каталоге переводов (`l10n/en.tsv`).
 pub const PROTECTED: &str = "Учётка привилегированная (adminCount = 1, член административных групп) — Pult её не меняет. Это делает администратор домена.";
@@ -37,11 +69,29 @@ pub struct AccountState {
     pub member_of: Vec<String>,
     /// `adminCount = 1`: учётка состоит (или состояла) в привилегированной группе и защищена AdminSDHolder.
     pub protected: bool,
+    /// `accountExpires` (FILETIME); 0 и [`NEVER_EXPIRES`] — бессрочно.
+    pub account_expires: u64,
+    /// Заполненные атрибуты из [`EDITABLE_ATTRS`] (первое значение).
+    pub attributes: BTreeMap<String, String>,
 }
 
 impl AccountState {
     pub fn is_enabled(&self) -> bool {
         self.user_account_control & UAC_ACCOUNT_DISABLE == 0
+    }
+
+    pub fn password_never_expires(&self) -> bool {
+        self.user_account_control & UAC_DONT_EXPIRE_PASSWORD != 0
+    }
+
+    /// Срок действия учётки (FILETIME); `None` — бессрочно.
+    pub fn expires(&self) -> Option<u64> {
+        (self.account_expires != 0 && self.account_expires < NEVER_EXPIRES).then_some(self.account_expires)
+    }
+
+    /// Значение атрибута; пусто — не заполнен.
+    pub fn attr(&self, name: &str) -> &str {
+        self.attributes.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map_or("", |(_, v)| v.as_str())
     }
 
     pub fn is_locked(&self) -> bool {
@@ -58,6 +108,9 @@ pub enum Change<'a> {
     AddToGroup {
         group_dn: &'a str,
     },
+    RemoveFromGroup {
+        group_dn: &'a str,
+    },
     Unlock,
     SetEnabled(bool),
     /// Новый пароль; `must_change` — сменить при следующем входе (`pwdLastSet = 0`).
@@ -65,6 +118,68 @@ pub enum Change<'a> {
         password: &'a Secret,
         must_change: bool,
     },
+    /// Атрибуты из [`EDITABLE_ATTRS`]: значение — заменить, пустая строка — очистить.
+    SetAttributes(&'a BTreeMap<String, String>),
+    SetFlags(Flags),
+}
+
+/// Флаги учётки (`user.set_flags`); `None` — не менять.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Flags {
+    pub password_never_expires: Option<bool>,
+    /// `true` — `pwdLastSet = 0`; `false` — `pwdLastSet = -1` (AD ставит «сейчас»).
+    pub must_change_password: Option<bool>,
+    /// `Some(0)` — бессрочно, иначе FILETIME окончания.
+    pub account_expires: Option<u64>,
+}
+
+/// Что записать в AD, чтобы атрибуты стали такими (`None` — уже так). Ошибка — атрибут не из белого списка.
+fn attribute_mods(before: &AccountState, want: &BTreeMap<String, String>) -> Result<Vec<Mod<Vec<u8>>>, AdError> {
+    let mut mods = Vec::new();
+    for (name, value) in want {
+        let Some((attr, _)) = editable_attr(name) else {
+            return Err(AdError::Ldap {
+                rc: 50, text: format!("атрибут {name} этой операцией не меняется")
+            });
+        };
+        let value = value.trim();
+        let current = before.attr(attr);
+        if value == current {
+            continue;
+        }
+        if value.is_empty() {
+            mods.push(Mod::Delete(attr.as_bytes().to_vec(), HashSet::new()));
+        } else {
+            mods.push(replace(attr, value.as_bytes().to_vec()));
+        }
+    }
+    Ok(mods)
+}
+
+fn flag_mods(before: &AccountState, f: Flags) -> Vec<Mod<Vec<u8>>> {
+    let mut mods = Vec::new();
+    if let Some(on) = f.password_never_expires
+        && before.password_never_expires() != on
+    {
+        let uac = if on {
+            before.user_account_control | UAC_DONT_EXPIRE_PASSWORD
+        } else {
+            before.user_account_control & !UAC_DONT_EXPIRE_PASSWORD
+        };
+        mods.push(replace("userAccountControl", uac.to_string().into_bytes()));
+    }
+    if let Some(must) = f.must_change_password
+        && (before.pwd_last_set == 0) != must
+    {
+        mods.push(replace("pwdLastSet", if must { b"0".to_vec() } else { b"-1".to_vec() }));
+    }
+    if let Some(at) = f.account_expires {
+        let want = (at != 0 && at < NEVER_EXPIRES).then_some(at);
+        if before.expires() != want {
+            mods.push(replace("accountExpires", want.unwrap_or(NEVER_EXPIRES).to_string().into_bytes()));
+        }
+    }
+    mods
 }
 
 /// Итог: что было, что стало, меняли ли (повтор — «уже так», без записи).
@@ -99,7 +214,8 @@ fn to_ad(e: ldap3::LdapError) -> AdError {
 }
 
 async fn read_state(ldap: &mut Ldap, dn: &str) -> Result<Option<AccountState>, AdError> {
-    let res = ldap.search(dn, Scope::Base, "(objectClass=user)", STATE_ATTRS.to_vec()).await.map_err(to_ad)?;
+    let attrs: Vec<&str> = STATE_ATTRS.iter().copied().chain(EDITABLE_ATTRS.iter().map(|(a, _)| *a)).collect();
+    let res = ldap.search(dn, Scope::Base, "(objectClass=user)", attrs).await.map_err(to_ad)?;
     let entries = match res.success() {
         Ok((rs, _)) => rs,
         Err(ldap3::LdapError::LdapResult { result }) if result.rc == 32 => Vec::new(),
@@ -116,6 +232,14 @@ async fn read_state(ldap: &mut Ldap, dn: &str) -> Result<Option<AccountState>, A
             last_logon: num("lastLogonTimestamp"),
             member_of: e.attrs.get("memberOf").cloned().unwrap_or_default(),
             protected: num("adminCount") != 0,
+            account_expires: num("accountExpires"),
+            attributes: EDITABLE_ATTRS
+                .iter()
+                .filter_map(|(a, _)| {
+                    let v = e.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(a))?.1.first()?;
+                    (!v.is_empty()).then(|| ((*a).to_string(), v.clone()))
+                })
+                .collect(),
         }
     }))
 }
@@ -221,6 +345,20 @@ impl DcPool {
                             (*group_dn).to_string(),
                             vec![Mod::Add(b"member".to_vec(), HashSet::from([dn.as_bytes().to_vec()]))],
                         )),
+                        Change::RemoveFromGroup { group_dn } if !before.in_group(group_dn) => None,
+                        Change::RemoveFromGroup { group_dn } => Some((
+                            (*group_dn).to_string(),
+                            // Значение — DN учётки в том виде, как его вернул AD: так `member` сравнивается точно.
+                            vec![Mod::Delete(b"member".to_vec(), HashSet::from([before.dn.as_bytes().to_vec()]))],
+                        )),
+                        Change::SetAttributes(want) => {
+                            let m = attribute_mods(&before, want)?;
+                            (!m.is_empty()).then(|| (dn.clone(), m))
+                        }
+                        Change::SetFlags(f) => {
+                            let m = flag_mods(&before, *f);
+                            (!m.is_empty()).then(|| (dn.clone(), m))
+                        }
                         Change::Unlock if !before.is_locked() => None,
                         Change::Unlock => Some((dn.clone(), vec![replace("lockoutTime", b"0".to_vec())])),
                         Change::SetEnabled(on) if before.is_enabled() == *on => None,
@@ -268,6 +406,75 @@ mod tests {
         assert_eq!(filetime_to_unix(0x7FFF_FFFF_FFFF_FFFF), None);
         // 2026-01-01T00:00:00Z
         assert_eq!(filetime_to_unix(134_116_992_000_000_000), Some(1_767_225_600));
+    }
+
+    fn state() -> AccountState {
+        AccountState {
+            dn: "CN=Ivan,OU=Users,DC=x".into(),
+            user_account_control: 512,
+            lockout_time: 0,
+            pwd_last_set: 5,
+            last_logon: 0,
+            member_of: vec![],
+            protected: false,
+            account_expires: NEVER_EXPIRES,
+            attributes: BTreeMap::from([("title".to_string(), "Инженер".to_string())]),
+        }
+    }
+
+    fn names(m: &[Mod<Vec<u8>>]) -> Vec<String> {
+        m.iter()
+            .map(|m| match m {
+                Mod::Replace(a, v) => format!(
+                    "replace {}={}",
+                    String::from_utf8_lossy(a),
+                    v.iter().map(|x| String::from_utf8_lossy(x).to_string()).collect::<String>()
+                ),
+                Mod::Delete(a, _) => format!("delete {}", String::from_utf8_lossy(a)),
+                Mod::Add(a, _) => format!("add {}", String::from_utf8_lossy(a)),
+                Mod::Increment(a, _) => format!("increment {}", String::from_utf8_lossy(a)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn attributes_only_from_the_list_and_only_when_different() {
+        let s = state();
+        let want = BTreeMap::from([
+            ("title".to_string(), "Инженер".to_string()),
+            ("Department".to_string(), " ИТ ".to_string()),
+        ]);
+        assert_eq!(names(&attribute_mods(&s, &want).unwrap()), ["replace department=ИТ"]);
+        let clear = BTreeMap::from([("title".to_string(), String::new()), ("mobile".to_string(), String::new())]);
+        assert_eq!(names(&attribute_mods(&s, &clear).unwrap()), ["delete title"], "пустой mobile и так пуст");
+        for bad in ["mail", "sAMAccountName", "userAccountControl", "member", "unicodePwd"] {
+            let w = BTreeMap::from([(bad.to_string(), "x".to_string())]);
+            assert!(attribute_mods(&s, &w).is_err(), "{bad} не правится");
+        }
+    }
+
+    #[test]
+    fn flags() {
+        let s = state();
+        let none = Flags::default();
+        assert!(flag_mods(&s, none).is_empty());
+        let f =
+            Flags { password_never_expires: Some(true), must_change_password: Some(true), account_expires: Some(0) };
+        assert_eq!(names(&flag_mods(&s, f)), ["replace userAccountControl=66048", "replace pwdLastSet=0"]);
+        let f = Flags { must_change_password: Some(false), account_expires: Some(134_116_992_000_000_000), ..none };
+        assert_eq!(names(&flag_mods(&s, f)), ["replace accountExpires=134116992000000000"]);
+        let mut s2 = s.clone();
+        s2.pwd_last_set = 0;
+        s2.account_expires = 134_116_992_000_000_000;
+        s2.user_account_control = 512 | UAC_DONT_EXPIRE_PASSWORD;
+        let f =
+            Flags { password_never_expires: Some(false), must_change_password: Some(false), account_expires: Some(0) };
+        assert_eq!(
+            names(&flag_mods(&s2, f)),
+            ["replace userAccountControl=512", "replace pwdLastSet=-1", "replace accountExpires=9223372036854775807"]
+        );
+        assert_eq!(s2.expires(), Some(134_116_992_000_000_000));
+        assert_eq!(s.expires(), None);
     }
 
     #[test]

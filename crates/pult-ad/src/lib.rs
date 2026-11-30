@@ -19,4 +19,4 @@ pub use config::{AdConfig, ConfigError, DcEndpoint, TlsMode};
 pub use errors::{AdError, BindFailure};
 pub use pool::{AuthenticatedUser, DcCheck, DcPool, connection_hint};
 pub use sync::{AdAccount, AdComputer, SyncBatch};
-pub use write::{AccountState, Applied, Change};
+pub use write::{AccountState, Applied, Change, Flags};

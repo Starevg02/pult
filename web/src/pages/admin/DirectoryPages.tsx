@@ -1,4 +1,4 @@
-// Админка: запись в AD (учётка записи, разрешённые OU и группы) и ресурсы для запросов доступа.
+// Админка: запись в AD (учётка записи, разрешённые OU, группы и атрибуты) и ресурсы для запросов доступа.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -29,12 +29,21 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
   const [ous, setOus] = useState(data.user_ous.join("\n"));
   const [groups, setGroups] = useState(data.groups.join("\n"));
   const [requireTicket, setRequireTicket] = useState(data.require_ticket);
+  const [attrs, setAttrs] = useState<string[]>(data.attributes);
+  const toggle = (a: string, on: boolean) => setAttrs((cur) => (on ? [...cur.filter((x) => x !== a), a] : cur.filter((x) => x !== a)));
   const save = useMutation({
     meta: { toast: t("common.saved") },
     mutationFn: () =>
       ok<DirectoryConfig>(
         api.PUT("/api/admin/directory", {
-          body: { writer_bind_dn: writer.trim() || null, writer_password: password || null, user_ous: lines(ous), groups: lines(groups), require_ticket: requireTicket },
+          body: {
+            writer_bind_dn: writer.trim() || null,
+            writer_password: password || null,
+            user_ous: lines(ous),
+            groups: lines(groups),
+            require_ticket: requireTicket,
+            attributes: data.editable_attributes.filter((a) => attrs.includes(a)),
+          },
         }),
       ),
     onSuccess: () => {
@@ -72,6 +81,16 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
             className="w-full rounded-lg border border-control bg-paper px-3 py-2 font-mono text-xs focus:border-accent"
             placeholder="CN=…,OU=Groups,DC=…"
           />
+        </Field>
+        <Field label={t("admin.directory.attributes")} hint={t("admin.directory.attributesHint")}>
+          <div className="grid gap-1 sm:grid-cols-2">
+            {data.editable_attributes.map((a) => (
+              <label key={a} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={attrs.includes(a)} onChange={(e) => toggle(a, e.target.checked)} />
+                {dyn(t, `directory.attr.${a}`)} <span className="font-mono text-xs text-muted">{a}</span>
+              </label>
+            ))}
+          </div>
         </Field>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={requireTicket} onChange={(e) => setRequireTicket(e.target.checked)} />

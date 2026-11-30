@@ -5,18 +5,30 @@ import type { Tone } from "./helpdeskUtil";
 /** Код операции → ключ перевода (точка в ключе i18next — разделитель). */
 export const KIND_KEY: Record<string, string> = {
   "group.add_member": "addMember",
+  "group.remove_member": "removeMember",
   "user.unlock": "unlock",
   "user.enable": "enable",
   "user.disable": "disable",
   "user.reset_password": "resetPassword",
+  "user.update": "update",
+  "user.set_flags": "setFlags",
 };
 
 export const KIND_PERM: Record<OperationKind, string> = {
   "group.add_member": "directory.group.add_member",
+  "group.remove_member": "directory.group.remove_member",
   "user.unlock": "directory.user.unlock",
   "user.enable": "directory.user.enable",
   "user.disable": "directory.user.enable",
   "user.reset_password": "directory.user.reset_password",
+  "user.update": "directory.user.edit",
+  "user.set_flags": "directory.user.flags",
 };
+
+/** Группа по DN — для показа: первое CN (`CN=Бухгалтерия,OU=…` → «Бухгалтерия»). */
+export function groupName(dn: string): string {
+  const m = /^\s*CN=((?:\\.|[^,])*)/i.exec(dn);
+  return m?.[1] ? m[1].replace(/\\(.)/g, "$1") : dn;
+}
 
 export const accessTone: Record<string, Tone> = { new: "muted", pending: "accent", approved: "ok", rejected: "bad", done: "ok" };

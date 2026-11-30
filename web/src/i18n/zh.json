@@ -661,7 +661,9 @@
       "ousHint": "每行一个；也包括嵌套的 OU。",
       "groups": "允许将账户添加到的组",
       "groupsHint": "每行一个，完整 DN。",
-      "requireTicket": "操作必须关联工单"
+      "requireTicket": "操作必须关联工单",
+      "attributes": "可编辑的属性",
+      "attributesHint": "用于“编辑 AD 账户信息”操作。登录名、邮箱、组和安全属性不会通过 Pult 修改。写入账户需要对所选属性的写入权限。"
     },
     "access": {
       "intro": "每个资源有一位负责审批申请的所有者。更换所有者时，待处理的审批会一并移交。",
@@ -1567,6 +1569,9 @@
       "enable": "启用账户",
       "disable": "禁用账户",
       "resetPassword": "重置密码",
+      "removeMember": "移出组",
+      "update": "编辑 AD 账户信息",
+      "setFlags": "账户标志",
       "unknown": "操作"
     },
     "basisDefault": "工单 #{{n}}",
@@ -1589,7 +1594,32 @@
     "showPassword": "显示临时密码",
     "tempPassword": "临时密码",
     "onceHint": "密码只显示一次。请将其交给员工；员工登录时会设置自己的密码。",
-    "run": "执行"
+    "run": "执行",
+    "neverExpires": "密码永不过期",
+    "neverExpiresWarn": "密码永不过期会削弱域的密码策略。仅用于服务账户，并注明理由。",
+    "accountExpires": "有效期至 {{date}}",
+    "group": "组",
+    "managerHint": "AD 目录中经理账户的 DN。留空则清除。",
+    "updateHint": "只写入修改过的字段；留空的字段会清除 AD 中的属性。",
+    "expiresField": "账户有效的最后一天",
+    "expiresHint": "账户从次日开始失效。留空表示永久有效。",
+    "noExpiry": "永久有效",
+    "yes": "是",
+    "no": "否",
+    "attr": {
+      "displayName": "显示名称",
+      "givenName": "名",
+      "sn": "姓",
+      "initials": "缩写",
+      "title": "职务",
+      "department": "部门",
+      "company": "公司",
+      "telephoneNumber": "电话",
+      "mobile": "手机",
+      "physicalDeliveryOfficeName": "办公室",
+      "description": "描述",
+      "manager": "经理"
+    }
   },
   "remote": {
     "title": "计算机",

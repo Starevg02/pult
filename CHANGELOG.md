@@ -10,6 +10,72 @@ automatically.
 格式：[Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号：[SemVer](https://semver.org/lang/zh-CN/)。
 1.0 版本之前，设置和 API 可能出现不兼容的变更；数据库迁移始终自动执行。
 
+## Не выпущено · Unreleased · 未发布
+
+### Русский
+
+**Active Directory: новые операции из заявки** (ADR-0007, этап 1)
+
+- **«Убрать из группы»** — из разрешённых групп. Группы для добавления и исключения теперь выбираются из списка, а
+  не вводятся DN. Разрешение `directory.group.remove_member`.
+- **«Изменить карточку в AD».**
+  - Правятся атрибуты, отмеченные в «Active Directory: изменения → Атрибуты, которые можно править»: ФИО,
+    инициалы, должность, отдел, организация, телефоны, кабинет, описание, руководитель.
+  - В окне — текущие значения из AD; записываются только изменённые поля.
+  - Логин, почта, группы и атрибуты безопасности через Pult не правятся.
+  - Разрешение `directory.user.edit`.
+- **«Флаги учётки»:** пароль не истекает, сменить пароль при входе, последний день действия учётки. Разрешение
+  `directory.user.flags`. В карточке учётки видны «Пароль не истекает» и «Действует до».
+- Новые разрешения по умолчанию только у суперадминистратора. Учётке записи нужны права на запись выбранных
+  атрибутов и `accountExpires` (таблица — в `docs/directory.md`).
+- Решения: ADR-0007 (жизненный цикл объектов AD) и ADR-0008 (робот исполнения, выдача папок и принтеров через
+  группы AD и групповые политики).
+
+**Обновление**
+
+- Миграция `20261202000000_directory_lifecycle` добавляет новые операции и поле параметров операции.
+
+### English
+
+**Active Directory: new operations from a ticket** (ADR-0007, step 1)
+
+- **Remove from group** — from allowed groups. Groups to add to or remove from are now picked from a list instead
+  of typing a DN. Permission `directory.group.remove_member`.
+- **Edit AD account details.**
+  - You can edit the attributes ticked in "Active Directory: changes → Attributes that can be edited": name,
+    initials, job title, department, company, phones, office, description, manager.
+  - The dialog shows the current values from AD; only changed fields are written.
+  - Logon name, e-mail, groups and security attributes are never edited through Pult.
+  - Permission `directory.user.edit`.
+- **Account flags:** password never expires, change password at next logon, last day the account is valid.
+  Permission `directory.user.flags`. The account card shows "Password never expires" and "Valid until".
+- The new permissions belong only to the superadministrator by default. The writer account needs write permission
+  on the selected attributes and on `accountExpires` (see the table in `docs/directory.md`).
+- Decisions: ADR-0007 (AD object lifecycle) and ADR-0008 (execution robot, granting folders and printers through
+  AD groups and Group Policy).
+
+**Upgrade**
+
+- Migration `20261202000000_directory_lifecycle` adds the new operations and an operation parameters field.
+
+### 中文
+
+**Active Directory：工单中的新操作**（ADR-0007，第 1 步）
+
+- **移出组**：从允许的组中移出。添加或移出的组现在从列表中选择，无需输入 DN。权限 `directory.group.remove_member`。
+- **编辑 AD 账户信息**：
+  - 可编辑在“Active Directory：更改 → 可编辑的属性”中勾选的属性：姓名、缩写、职务、部门、公司、电话、办公室、描述、经理；
+  - 对话框显示 AD 中的当前值，只写入修改过的字段；
+  - 登录名、邮箱、组和安全属性不会通过 Pult 修改；
+  - 权限 `directory.user.edit`。
+- **账户标志**：密码永不过期、下次登录时更改密码、账户有效的最后一天。权限 `directory.user.flags`。账户卡片显示“密码永不过期”和“有效期至”。
+- 新权限默认只授予超级管理员。写入账户需要对所选属性和 `accountExpires` 的写入权限（见 `docs/directory.md` 中的表格）。
+- 决策：ADR-0007（AD 对象生命周期）和 ADR-0008（执行机器人，通过 AD 组和组策略分配文件夹和打印机）。
+
+**升级**
+
+- 迁移 `20261202000000_directory_lifecycle` 添加新操作和操作参数字段。
+
 ## 0.3.1 — избранные GIF из KLIPY вместо «Мои GIF» · favorite KLIPY GIFs instead of "My GIFs" · 用 KLIPY 收藏 GIF 取代“我的 GIF”
 
 ### Русский

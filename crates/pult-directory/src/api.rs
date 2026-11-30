@@ -1,7 +1,7 @@
 //! HTTP каталога AD: настройки записи (учётка записи, области), операции, состояние учётки.
 
 use crate::{
-    ops::{self, AccountView, Kind, NewOperation, OperationView, Target},
+    ops::{self, AccountView, FlagsInput, Kind, NewOperation, OperationView, Params, Target},
     perm,
     zones::DirectorySettings,
 };
@@ -27,6 +27,10 @@ pub struct DirectoryConfig {
     pub user_ous: Vec<String>,
     pub groups: Vec<String>,
     pub require_ticket: bool,
+    /// Атрибуты, которые можно править операцией `user.update`.
+    pub attributes: Vec<String>,
+    /// Из чего выбирать: все атрибуты, которые Pult вообще умеет править.
+    pub editable_attributes: Vec<String>,
     /// Учётка записи (делегированные права на нужные OU и группы, не Domain Admins).
     pub writer_bind_dn: Option<String>,
     pub has_writer_password: bool,
@@ -42,6 +46,8 @@ pub struct DirectoryConfigInput {
     pub groups: Vec<String>,
     #[serde(default)]
     pub require_ticket: bool,
+    #[serde(default)]
+    pub attributes: Vec<String>,
     /// Пусто — запись выключена (учётка записи и её пароль стираются).
     pub writer_bind_dn: Option<String>,
     /// Не передан — пароль не меняется.
@@ -65,6 +71,8 @@ async fn config(core: &Core) -> ApiResult<DirectoryConfig> {
         user_ous: s.user_ous,
         groups: s.groups,
         require_ticket: s.require_ticket,
+        attributes: s.attributes,
+        editable_attributes: pult_ad::write::EDITABLE_ATTRS.iter().map(|(a, _)| (*a).to_string()).collect(),
         writer_bind_dn,
         has_writer_password,
         ldaps: dom.is_some_and(|d| d.tls_mode == "ldaps"),
@@ -91,9 +99,14 @@ pub(crate) async fn put_directory_config(
     let Some(dom) = domain::current(&core.db).await? else {
         return Err(ApiError::bad_request("ad_not_configured", "Домен AD не настроен."));
     };
-    let s = DirectorySettings { user_ous: b.user_ous, groups: b.groups, require_ticket: b.require_ticket }
-        .validate()
-        .map_err(|m| ApiError::bad_request("invalid_settings", m))?;
+    let s = DirectorySettings {
+        user_ous: b.user_ous,
+        groups: b.groups,
+        require_ticket: b.require_ticket,
+        attributes: b.attributes,
+    }
+    .validate()
+    .map_err(|m| ApiError::bad_request("invalid_settings", m))?;
     let writer_dn = b.writer_bind_dn.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
     if writer_dn.as_deref().is_some_and(|d| d.chars().count() > 500) {
         return Err(ApiError::bad_request("invalid_settings", "Учётка записи — не длиннее 500 символов."));
@@ -133,9 +146,9 @@ pub(crate) async fn put_directory_config(
         &user.actor,
         Entry::new("directory.settings.update", Source::Portal).object("settings", "directory").details(json!({
             "before": {"user_ous": before.user_ous, "groups": before.groups, "require_ticket": before.require_ticket,
-                       "writer_bind_dn": before.writer_bind_dn},
+                       "attributes": before.attributes, "writer_bind_dn": before.writer_bind_dn},
             "after": {"user_ous": s.user_ous, "groups": s.groups, "require_ticket": s.require_ticket,
-                      "writer_bind_dn": writer_dn},
+                      "attributes": s.attributes, "writer_bind_dn": writer_dn},
             "writer_password_changed": password_changed,
         })),
     )
@@ -150,8 +163,13 @@ pub struct OperationInput {
     pub kind: Kind,
     /// Сотрудник, чью учётку меняем.
     pub person_id: Uuid,
-    /// Для `group.add_member`.
+    /// Для `group.add_member` и `group.remove_member`.
     pub group_dn: Option<String>,
+    /// Для `user.update`: атрибут → значение (пустая строка — очистить).
+    #[serde(default)]
+    pub attributes: std::collections::BTreeMap<String, String>,
+    /// Для `user.set_flags`.
+    pub flags: Option<FlagsInput>,
     /// Основание: зачем.
     pub basis: String,
     pub ticket_number: Option<i64>,
@@ -188,6 +206,7 @@ pub(crate) async fn create_operation(
             kind: b.kind,
             target: Target::Person(b.person_id),
             group_dn: b.group_dn,
+            params: Params { attributes: b.attributes, flags: b.flags },
             basis: b.basis,
             ticket_id,
             checklist_item_id: None,

@@ -760,5 +760,172 @@ async fn stage4_acceptance() {
     let (_, r4) = emp2.get(&format!("/api/helpdesk/tickets/{n4}/access")).await;
     assert_eq!(r4["status"], "done", "{r4}");
 
+    // --- ADR-0007, этап 1: убрать из группы, карточка учётки, флаги ---
+    let (code, b) = admin
+        .put(
+            "/api/admin/roles/directory_operator/permissions",
+            json!({"permissions": ["directory.group.add_member", "directory.group.remove_member", "directory.user.unlock",
+                                   "directory.user.enable", "directory.user.reset_password", "directory.user.edit",
+                                   "directory.user.flags"]}),
+        )
+        .await;
+    assert!(code.is_success(), "{b}");
+    let with_attrs = |attrs: Value| {
+        json!({"writer_bind_dn": WRITER_DN, "user_ous": [format!("OU=Users,{BASE_DN}")], "groups": [accounting],
+               "require_ticket": true, "attributes": attrs})
+    };
+    let (code, e) = admin.put("/api/admin/directory", with_attrs(json!(["title", "mail"]))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "почту через Pult не правят: {e}");
+    let (code, cfg) = admin.put("/api/admin/directory", with_attrs(json!(["Title", "department", "manager"]))).await;
+    assert_eq!(code, StatusCode::OK, "{cfg}");
+    assert_eq!(cfg["attributes"], json!(["title", "department", "manager"]), "имена — как в схеме: {cfg}");
+    assert_eq!(cfg["editable_attributes"].as_array().unwrap().len(), 12, "{cfg}");
+
+    let (_, acc) = eng1.get(&format!("/api/directory/persons/{emp_person}/account")).await;
+    assert_eq!(acc["removable_groups"], json!([accounting]), "emp в разрешённой группе: {acc}");
+    assert_eq!(acc["addable_groups"], json!([]), "{acc}");
+    assert_eq!(acc["editable_attributes"], json!(["title", "department", "manager"]), "{acc}");
+    assert_eq!((acc["password_never_expires"].as_bool(), acc["account_expires_at"].is_null()), (Some(false), true));
+    let op = |kind: &str, key: &str, extra: Value| {
+        let mut b = json!({"kind": kind, "person_id": emp_person, "basis": "Перевод в бухгалтерию",
+                           "ticket_number": n0, "idempotency_key": key, "confirm": true});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        b
+    };
+
+    // Карточка: только разрешённые атрибуты, длина по схеме, руководитель — учётка из каталога.
+    let upd = |key: &str, attrs: Value| op("user.update", key, json!({"attributes": attrs}));
+    let (code, e) = eng1.post("/api/directory/operations", upd("upd-00000", json!({"title": "Бухгалтер"}))).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "без directory.user.edit: {e}");
+    let (code, e) = eng2.post("/api/directory/operations", upd("upd-00001", json!({"company": "ООО"}))).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "организация не разрешена в настройках: {e}");
+    let (code, e) = eng2.post("/api/directory/operations", upd("upd-00002", json!({"mail": "x@y"}))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "почта не правится вообще: {e}");
+    let (code, e) = eng2.post("/api/directory/operations", upd("upd-00003", json!({"title": "x".repeat(129)}))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "должность — до 128 символов: {e}");
+    let (code, e) =
+        eng2.post("/api/directory/operations", upd("upd-00004", json!({"manager": "CN=Чужой,DC=evil,DC=test"}))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "руководитель — из каталога: {e}");
+    let (code, e) = eng2.post("/api/directory/operations", upd("upd-00005", json!({}))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "пустая правка: {e}");
+    let boss_dn = FakeUser::person("boss", "Главбухова", "Анна", 4).dn();
+    let writes = dc.stats.modifies.load(Ordering::Relaxed);
+    let (code, o) = eng2
+        .post(
+            "/api/directory/operations",
+            upd("upd-00006", json!({"title": " Бухгалтер ", "department": "Бухгалтерия", "manager": boss_dn})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{o}");
+    assert_eq!(o["params"]["attributes"]["title"], "Бухгалтер", "значения обрезаны: {o}");
+    let done = run(&o).await;
+    assert_eq!((done["status"].as_str(), done["verified"].as_bool()), (Some("done"), Some(true)), "{done}");
+    assert_eq!(dc.stats.modifies.load(Ordering::Relaxed), writes + 1, "одна запись в AD на всю карточку");
+    assert_eq!(done["after"]["attributes"]["department"], "Бухгалтерия", "{done}");
+    let (_, acc) = eng1.get(&format!("/api/directory/persons/{emp_person}/account")).await;
+    assert_eq!(acc["attributes"]["title"], "Бухгалтер", "{acc}");
+    let (_, o) =
+        eng2.post("/api/directory/operations", upd("upd-00007", json!({"title": "Бухгалтер", "department": ""}))).await;
+    let done = run(&o).await;
+    assert_eq!((done["status"].as_str(), done["changed"].as_bool()), (Some("done"), Some(true)), "очистка: {done}");
+    assert!(done["after"]["attributes"].get("department").is_none(), "отдел очищен: {done}");
+    let (_, o) = eng2.post("/api/directory/operations", upd("upd-00008", json!({"title": "Бухгалтер"}))).await;
+    let done = run(&o).await;
+    assert_eq!((done["status"].as_str(), done["changed"].as_bool()), (Some("done"), Some(false)), "уже так: {done}");
+    let log = audit(&pool, "directory.user.update").await;
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[0]["params"]["attributes"]["title"], "Бухгалтер", "что меняли — в аудите: {:?}", log[0]);
+
+    // Флаги: снять «сменить при входе» (после сброса), пароль без срока, срок действия учётки.
+    let flags = |key: &str, f: Value| op("user.set_flags", key, json!({"flags": f}));
+    let (code, e) =
+        eng1.post("/api/directory/operations", flags("flags-0000", json!({"must_change_password": false}))).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "без directory.user.flags: {e}");
+    let (code, e) = eng2.post("/api/directory/operations", flags("flags-0001", json!({}))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "нечего менять: {e}");
+    let (code, e) = eng2
+        .post(
+            "/api/directory/operations",
+            flags("flags-0002", json!({"account_expires": {"at": "1990-01-01T00:00:00Z"}})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "дата вне разумного: {e}");
+    let (code, o) = eng2
+        .post(
+            "/api/directory/operations",
+            flags(
+                "flags-0003",
+                json!({"must_change_password": false, "password_never_expires": true,
+                       "account_expires": {"at": "2027-01-01T00:00:00Z"}}),
+            ),
+        )
+        .await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{o}");
+    let done = run(&o).await;
+    assert_eq!((done["status"].as_str(), done["verified"].as_bool()), (Some("done"), Some(true)), "{done}");
+    let (_, acc) = eng1.get(&format!("/api/directory/persons/{emp_person}/account")).await;
+    assert_eq!(
+        (
+            acc["must_change_password"].as_bool(),
+            acc["password_never_expires"].as_bool(),
+            acc["account_expires_at"].as_str()
+        ),
+        (Some(false), Some(true), Some("2027-01-01T00:00:00Z")),
+        "{acc}"
+    );
+    assert!(acc["password_expires_at"].is_null(), "пароль без срока: {acc}");
+    let (_, o) = eng2
+        .post(
+            "/api/directory/operations",
+            flags("flags-0004", json!({"password_never_expires": false, "account_expires": {"at": null}})),
+        )
+        .await;
+    assert_eq!(run(&o).await["verified"], true);
+    let (_, acc) = eng1.get(&format!("/api/directory/persons/{emp_person}/account")).await;
+    assert_eq!(
+        (acc["password_never_expires"].as_bool(), acc["account_expires_at"].is_null()),
+        (Some(false), true),
+        "{acc}"
+    );
+
+    // Убрать из группы: только из разрешённой; повтор — «уже так», без записи.
+    let rm = |key: &str, g: &str| op("group.remove_member", key, json!({"group_dn": g}));
+    let (code, e) = eng2.post("/api/directory/operations", rm("rm-000001", &admins_group)).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "группа не из разрешённых: {e}");
+    let (code, e) = eng2.post("/api/directory/operations", op("group.remove_member", "rm-000002", json!({}))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "без группы: {e}");
+    let (code, o) = eng2.post("/api/directory/operations", rm("rm-000003", &accounting)).await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{o}");
+    let done = run(&o).await;
+    assert_eq!((done["status"].as_str(), done["verified"].as_bool()), (Some("done"), Some(true)), "{done}");
+    assert!(!dir.members("Бухгалтерия-папка").iter().any(|m| m.eq_ignore_ascii_case(&emp_dn)), "убран из группы");
+    let writes = dc.stats.modifies.load(Ordering::Relaxed);
+    let (_, o) = eng2.post("/api/directory/operations", rm("rm-000004", &accounting)).await;
+    let done = run(&o).await;
+    assert_eq!((done["status"].as_str(), done["changed"].as_bool()), (Some("done"), Some(false)), "{done}");
+    assert_eq!(dc.stats.modifies.load(Ordering::Relaxed), writes, "повтор не пишет в AD");
+    let (_, acc) = eng1.get(&format!("/api/directory/persons/{emp_person}/account")).await;
+    assert_eq!(
+        (acc["removable_groups"].clone(), acc["addable_groups"].clone()),
+        (json!([]), json!([accounting])),
+        "{acc}"
+    );
+    let notes = comments(&pool, n0).await;
+    assert!(notes.iter().any(|c| c.contains("убрана из группы")), "{notes:?}");
+    assert!(notes.iter().any(|c| c.contains("Карточка учётки") && c.contains("изменена")), "{notes:?}");
+    assert!(notes.iter().any(|c| c.contains("Флаги учётки")), "{notes:?}");
+
+    // Привилегированная учётка не правится и новыми операциями.
+    let (code, o) = eng2
+        .post(
+            "/api/directory/operations",
+            json!({"kind": "user.update", "person_id": domadm, "attributes": {"title": "Хакер"}, "basis": "проверка",
+                   "ticket_number": n0, "idempotency_key": "protected-2", "confirm": true}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{o}");
+    let done = run(&o).await;
+    assert_eq!(done["status"], "failed", "{done}");
+
     dc.stop().await;
 }

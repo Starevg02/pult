@@ -2,7 +2,8 @@
 //!
 //! Правила:
 //! - по умолчанию только чтение; каждая операция записи — своё разрешение и ограничение областью
-//!   (разрешённые OU для учёток, разрешённые группы для участия) — [`zones`];
+//!   (разрешённые OU для учёток, разрешённые группы для участия, разрешённые атрибуты) — [`zones`];
+//!   набор операций — ADR-0007;
 //! - запрос операции: основание (комментарий и, по настройке, заявка), подтверждение в интерфейсе;
 //! - выполняет фоновая задача под отдельной учёткой записи с делегированными правами;
 //!   ключ идемпотентности: повторный запрос и повторная доставка задачи не выполняют операцию дважды;
@@ -34,6 +35,21 @@ pub mod perm {
         description: "Добавлять учётки в разрешённые группы AD",
         default_roles: &[ROLE_SUPERADMIN],
     };
+    pub const REMOVE_MEMBER: Permission = Permission {
+        code: "directory.group.remove_member",
+        description: "Убирать учётки из разрешённых групп AD",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
+    pub const EDIT: Permission = Permission {
+        code: "directory.user.edit",
+        description: "Править разрешённые атрибуты учёток AD (ФИО, должность, отдел, телефоны) в разрешённых OU",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
+    pub const FLAGS: Permission = Permission {
+        code: "directory.user.flags",
+        description: "Менять флаги учёток AD в разрешённых OU: пароль не истекает, сменить при входе, срок действия",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
     pub const UNLOCK: Permission = Permission {
         code: "directory.user.unlock",
         description: "Разблокировать учётки AD в разрешённых OU",
@@ -57,7 +73,17 @@ pub mod perm {
 }
 
 pub fn permissions() -> Vec<Permission> {
-    vec![perm::VIEW, perm::ADD_MEMBER, perm::UNLOCK, perm::ENABLE, perm::RESET_PASSWORD, perm::MANAGE]
+    vec![
+        perm::VIEW,
+        perm::ADD_MEMBER,
+        perm::REMOVE_MEMBER,
+        perm::UNLOCK,
+        perm::ENABLE,
+        perm::RESET_PASSWORD,
+        perm::EDIT,
+        perm::FLAGS,
+        perm::MANAGE,
+    ]
 }
 
 /// Имя фоновой задачи «выполнить операцию каталога».

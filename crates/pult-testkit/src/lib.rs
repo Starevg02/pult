@@ -3,8 +3,8 @@
 //! Говорит по протоколу LDAP (`ldap3_proto`) поверх настоящего TLS с собственным CA и отвечает
 //! на bind как AD: код 49 и `data 52e/533/775…`. Поддерживает то, что использует Pult:
 //! bind, поиск по фильтру (в том числе постранично), поиск одной записи по DN, корневой DSE
-//! с `highestCommittedUSN`, запись (modify) учёткой записи: участник группы, `lockoutTime`,
-//! `userAccountControl`, `unicodePwd`, `pwdLastSet`. Служебная учётка чтения писать не может —
+//! с `highestCommittedUSN`, запись (modify) учёткой записи: участник группы (добавить и убрать), `lockoutTime`,
+//! `userAccountControl`, `unicodePwd`, `pwdLastSet`, `accountExpires`, атрибуты карточки. Служебная учётка чтения писать не может —
 //! как с делегированием в настоящем AD. Каталог можно менять во время теста (отключить учётку и т. п.).
 //!
 //! Схему и поведение настоящего AD подделка не воспроизводит — для этого Samba AD в CI.
@@ -44,6 +44,9 @@ pub const NOW_FILETIME: u64 = 134_116_992_000_000_000;
 pub const USER_PASS: &str = "User-Pass-456";
 pub const BASE_DN: &str = "DC=pult,DC=test";
 pub const USER_FILTER: &str = "(&(objectCategory=person)(objectClass=user))";
+/// Атрибуты карточки, которые подделка даёт менять (как делегирование «записать атрибут» в AD).
+const FAKE_EDITABLE: &[&str] =
+    &["title", "department", "company", "telephoneNumber", "mobile", "description", "manager"];
 
 #[derive(Debug, Clone)]
 pub struct FakeUser {
@@ -67,6 +70,10 @@ pub struct FakeUser {
     pub protected: bool,
     /// `userPrincipalName`; `None` — `sam@pult.test`.
     pub upn: Option<String>,
+    /// `accountExpires` (FILETIME); 0 — бессрочно.
+    pub account_expires: u64,
+    /// Прочие атрибуты карточки, которые меняет `user.update` (`title`, `department`…).
+    pub extra: std::collections::BTreeMap<String, String>,
 }
 
 impl FakeUser {
@@ -86,6 +93,8 @@ impl FakeUser {
             password: None,
             protected: false,
             upn: None,
+            account_expires: 0,
+            extra: std::collections::BTreeMap::new(),
         }
     }
 
@@ -139,7 +148,11 @@ impl FakeUser {
             ("lockoutTime".into(), s(&self.lockout.to_string())),
             ("pwdLastSet".into(), s(&self.pwd_last_set.to_string())),
             ("lastLogonTimestamp".into(), s(&NOW_FILETIME.to_string())),
+            ("accountExpires".into(), s(&self.account_expires.to_string())),
         ];
+        for (k, v) in &self.extra {
+            a.push((k.clone(), s(v)));
+        }
         if self.protected {
             a.push(("adminCount".into(), s("1")));
         }
@@ -281,7 +294,24 @@ impl Directory {
             let mut groups = self.1.lock().unwrap();
             let (_, members) = groups.iter_mut().find(|(n, _)| *n == cn).unwrap();
             for c in &m.changes {
-                if c.operation != LdapModifyType::Add || !c.modification.atype.eq_ignore_ascii_case("member") {
+                if !c.modification.atype.eq_ignore_ascii_case("member") {
+                    return (LdapResultCode::UnwillingToPerform, "не поддерживается подделкой\0");
+                }
+                if c.operation == LdapModifyType::Delete {
+                    for v in &c.modification.vals {
+                        let dn = String::from_utf8_lossy(v).to_string();
+                        let Some(i) = members.iter().position(|x| x.eq_ignore_ascii_case(&dn)) else {
+                            // Как AD: убрать того, кого нет в группе, — WILL_NOT_PERFORM.
+                            return (
+                                LdapResultCode::UnwillingToPerform,
+                                "00000561: SvcErr: DSID-031A124C, problem 5003 (WILL_NOT_PERFORM), data 0\0",
+                            );
+                        };
+                        members.remove(i);
+                    }
+                    continue;
+                }
+                if c.operation != LdapModifyType::Add {
                     return (LdapResultCode::UnwillingToPerform, "не поддерживается подделкой\0");
                 }
                 for v in &c.modification.vals {
@@ -326,7 +356,17 @@ impl Directory {
                     u.password = Some(p.trim_matches('"').to_string());
                     u.pwd_last_set = NOW_FILETIME + 1;
                 }
+                // −1 — AD ставит «сейчас».
+                "pwdLastSet" if text == "-1" => u.pwd_last_set = NOW_FILETIME + 2,
                 "pwdLastSet" => u.pwd_last_set = text.parse().unwrap_or(0),
+                "accountExpires" => u.account_expires = text.parse().unwrap_or(0),
+                a if FAKE_EDITABLE.iter().any(|x| x.eq_ignore_ascii_case(a)) => {
+                    if c.operation == LdapModifyType::Delete || text.is_empty() {
+                        u.extra.remove(a);
+                    } else {
+                        u.extra.insert(a.to_string(), text);
+                    }
+                }
                 _ => return (LdapResultCode::UnwillingToPerform, "не поддерживается подделкой\0"),
             }
         }

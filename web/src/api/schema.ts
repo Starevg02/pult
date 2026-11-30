@@ -5462,9 +5462,22 @@ export interface components {
         };
         /** @description Состояние учётки AD сотрудника — для карточки заявителя. */
         AccountView: {
+            /**
+             * Format: date-time
+             * @description Срок действия учётки; `None` — бессрочно.
+             */
+            account_expires_at?: string | null;
             /** Format: uuid */
             account_id: string;
+            /** @description Разрешённые группы, в которых учётки ещё нет. */
+            addable_groups: string[];
+            /** @description Заполненные атрибуты из белого списка (`displayName`, `title`…). */
+            attributes: {
+                [key: string]: string;
+            };
             dn: string;
+            /** @description Атрибуты, которые разрешено править (настройки). */
+            editable_attributes: string[];
             enabled: boolean;
             /** @description Прямые группы (DN). */
             groups: string[];
@@ -5481,6 +5494,9 @@ export interface components {
             password_expires_at?: string | null;
             /** Format: date-time */
             password_last_set_at?: string | null;
+            password_never_expires: boolean;
+            /** @description Группы учётки, из которых её можно убрать (разрешённые). */
+            removable_groups: string[];
         };
         Action: {
             /**
@@ -6862,6 +6878,10 @@ export interface components {
         };
         /** @description Настройки записи для админки; пароль учётки записи не возвращается. */
         DirectoryConfig: {
+            /** @description Атрибуты, которые можно править операцией `user.update`. */
+            attributes: string[];
+            /** @description Из чего выбирать: все атрибуты, которые Pult вообще умеет править. */
+            editable_attributes: string[];
             groups: string[];
             has_writer_password: boolean;
             /** @description Домен подключён по LDAPS: без этого сброс пароля невозможен. */
@@ -6872,6 +6892,7 @@ export interface components {
             writer_bind_dn?: string | null;
         };
         DirectoryConfigInput: {
+            attributes?: string[];
             groups?: string[];
             require_ticket?: boolean;
             user_ous?: string[];
@@ -7025,6 +7046,13 @@ export interface components {
         ExchangeRequest: {
             token: string;
         };
+        Expiry: {
+            /**
+             * Format: date-time
+             * @description Момент, с которого учётка не действует (AD: `accountExpires`); `null` — бессрочно.
+             */
+            at?: string | null;
+        };
         Extension: {
             enabled: boolean;
             /** Format: uuid */
@@ -7114,6 +7142,12 @@ export interface components {
          * @enum {string}
          */
         FieldSource: "ad" | "portal";
+        /** @description Флаги учётки; не передан — не менять. */
+        FlagsInput: {
+            account_expires?: components["schemas"]["Expiry"] | null;
+            must_change_password?: boolean | null;
+            password_never_expires?: boolean | null;
+        };
         /** @description Поле формы категории. */
         FormField: {
             key: string;
@@ -8051,10 +8085,15 @@ export interface components {
         };
         /** @description Запрос операции. `confirm` — пользователь подтвердил в интерфейсе. */
         OperationInput: {
+            /** @description Для `user.update`: атрибут → значение (пустая строка — очистить). */
+            attributes?: {
+                [key: string]: string;
+            };
             /** @description Основание: зачем. */
             basis: string;
             confirm?: boolean;
-            /** @description Для `group.add_member`. */
+            flags?: components["schemas"]["FlagsInput"] | null;
+            /** @description Для `group.add_member` и `group.remove_member`. */
             group_dn?: string | null;
             /** @description Один ключ на одно намерение: повтор запроса не создаёт вторую операцию. */
             idempotency_key: string;
@@ -8071,11 +8110,14 @@ export interface components {
          * @description Операция записи. Других нет: произвольного LDAP modify модуль не умеет.
          * @enum {string}
          */
-        OperationKind: "group.add_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password";
+        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags";
         OperationView: {
             after?: Record<string, never> | null;
             basis: string;
-            /** @description Состояние учётки до и после: `enabled`, `locked`, `must_change_password`, `groups`. */
+            /**
+             * @description Состояние учётки до и после: `enabled`, `locked`, `must_change_password`, `password_never_expires`,
+             *     `account_expires`, `groups`, `attributes`.
+             */
             before?: Record<string, never> | null;
             /** @description `false` — уже было так, AD не меняли. */
             changed?: boolean | null;
@@ -8091,6 +8133,8 @@ export interface components {
             id: string;
             kind: string;
             login: string;
+            /** @description Что меняли: атрибуты (`user.update`) или флаги (`user.set_flags`). */
+            params?: Record<string, never> | null;
             /** Format: uuid */
             person_id?: string | null;
             /** Format: uuid */

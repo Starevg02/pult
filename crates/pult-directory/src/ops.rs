@@ -6,7 +6,10 @@
 //! - [`account_state`] — состояние учётки для карточки заявителя (читается из AD при открытии).
 
 use crate::{JOB, perm, zones::DirectorySettings};
-use pult_ad::{AccountState, AdError, Change, DcPool, write::filetime_to_unix};
+use pult_ad::{
+    AccountState, AdError, Change, DcPool, Flags,
+    write::{editable_attr, filetime_to_unix},
+};
 use pult_core::{
     ApiError, ApiResult, Core, CurrentUser, Permission, Secret,
     audit::{self, Actor, Entry, Source},
@@ -17,6 +20,7 @@ use pult_jobs::NewJob;
 use pult_people::domain::{self, AdHandle};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -27,6 +31,8 @@ use uuid::Uuid;
 pub enum Kind {
     #[serde(rename = "group.add_member")]
     AddMember,
+    #[serde(rename = "group.remove_member")]
+    RemoveMember,
     #[serde(rename = "user.unlock")]
     Unlock,
     #[serde(rename = "user.enable")]
@@ -35,64 +41,212 @@ pub enum Kind {
     Disable,
     #[serde(rename = "user.reset_password")]
     ResetPassword,
+    #[serde(rename = "user.update")]
+    Update,
+    #[serde(rename = "user.set_flags")]
+    SetFlags,
 }
 
 impl Kind {
+    pub const ALL: [Self; 8] = [
+        Self::AddMember,
+        Self::RemoveMember,
+        Self::Unlock,
+        Self::Enable,
+        Self::Disable,
+        Self::ResetPassword,
+        Self::Update,
+        Self::SetFlags,
+    ];
+
     pub fn code(self) -> &'static str {
         match self {
             Self::AddMember => "group.add_member",
+            Self::RemoveMember => "group.remove_member",
             Self::Unlock => "user.unlock",
             Self::Enable => "user.enable",
             Self::Disable => "user.disable",
             Self::ResetPassword => "user.reset_password",
+            Self::Update => "user.update",
+            Self::SetFlags => "user.set_flags",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Self::AddMember, Self::Unlock, Self::Enable, Self::Disable, Self::ResetPassword]
-            .into_iter()
-            .find(|k| k.code() == s)
+        Self::ALL.into_iter().find(|k| k.code() == s)
     }
 
     /// Разрешение, без которого операцию не запросить и не выполнить.
     pub fn permission(self) -> &'static Permission {
         match self {
             Self::AddMember => &perm::ADD_MEMBER,
+            Self::RemoveMember => &perm::REMOVE_MEMBER,
             Self::Unlock => &perm::UNLOCK,
             Self::Enable | Self::Disable => &perm::ENABLE,
             Self::ResetPassword => &perm::RESET_PASSWORD,
+            Self::Update => &perm::EDIT,
+            Self::SetFlags => &perm::FLAGS,
         }
+    }
+
+    /// Операция над участием в группе: нужна группа из разрешённых.
+    pub fn is_group(self) -> bool {
+        matches!(self, Self::AddMember | Self::RemoveMember)
     }
 
     fn audit_action(self) -> &'static str {
         match self {
             Self::AddMember => "directory.group.add_member",
+            Self::RemoveMember => "directory.group.remove_member",
             Self::Unlock => "directory.user.unlock",
             Self::Enable => "directory.user.enable",
             Self::Disable => "directory.user.disable",
             Self::ResetPassword => "directory.user.reset_password",
+            Self::Update => "directory.user.update",
+            Self::SetFlags => "directory.user.set_flags",
         }
     }
 }
 
+/// Параметры операции: атрибуты (`user.update`) и флаги (`user.set_flags`). У остальных — пусто.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Params {
+    /// Атрибут → новое значение; пустая строка — очистить. Имена — из списка, разрешённого в настройках.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<FlagsInput>,
+}
+
+/// Флаги учётки; не передан — не менять.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FlagsInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_never_expires: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub must_change_password: Option<bool>,
+    /// Срок действия учётки: `{"at": null}` — бессрочно.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_expires: Option<Expiry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Expiry {
+    /// Момент, с которого учётка не действует (AD: `accountExpires`); `null` — бессрочно.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub at: Option<OffsetDateTime>,
+}
+
+/// Секунды Unix → FILETIME.
+fn to_filetime(t: OffsetDateTime) -> u64 {
+    u64::try_from(t.unix_timestamp() + 11_644_473_600).unwrap_or(0) * 10_000_000
+}
+
+impl FlagsInput {
+    fn is_empty(&self) -> bool {
+        self.password_never_expires.is_none() && self.must_change_password.is_none() && self.account_expires.is_none()
+    }
+
+    fn to_flags(self) -> Flags {
+        Flags {
+            password_never_expires: self.password_never_expires,
+            must_change_password: self.must_change_password,
+            account_expires: self.account_expires.map(|e| e.at.map_or(0, to_filetime)),
+        }
+    }
+
+    /// Повторное чтение показывает то, что просили.
+    fn holds(&self, s: &AccountState) -> bool {
+        self.password_never_expires.is_none_or(|on| s.password_never_expires() == on)
+            && self.must_change_password.is_none_or(|must| (s.pwd_last_set == 0) == must)
+            && self.account_expires.is_none_or(|e| s.expires() == e.at.map(to_filetime))
+    }
+}
+
+impl Params {
+    /// Атрибуты стали такими, как просили.
+    fn attributes_hold(&self, s: &AccountState) -> bool {
+        self.attributes.iter().all(|(k, v)| s.attr(k) == v.trim())
+    }
+}
+
 /// Право и область — одна проверка для API, кнопок заявки и очереди.
-/// Учётку меняют только в разрешённых OU; в разрешённую группу добавляют тоже только учётку из этих OU
-/// (иначе через Pult можно было бы дать доступ служебной или чужой учётке).
+/// Учётку меняют только в разрешённых OU; в разрешённую группу добавляют (и из неё убирают) тоже только
+/// учётку из этих OU (иначе через Pult можно было бы дать доступ служебной или чужой учётке);
+/// правят только атрибуты, разрешённые в настройках.
 pub fn authorize(
     grants: &Grants,
     s: &DirectorySettings,
     kind: Kind,
     target_dn: &str,
     group_dn: Option<&str>,
+    params: &Params,
 ) -> ApiResult<()> {
     if !grants.has(kind.permission()) {
         return Err(ApiError::Forbidden);
     }
     let in_zone = match kind {
-        Kind::AddMember => group_dn.is_some_and(|g| s.group_allowed(g)) && s.user_allowed(target_dn),
+        Kind::AddMember | Kind::RemoveMember => {
+            group_dn.is_some_and(|g| s.group_allowed(g)) && s.user_allowed(target_dn)
+        }
+        Kind::Update => {
+            s.user_allowed(target_dn)
+                && !params.attributes.is_empty()
+                && params.attributes.keys().all(|a| s.attribute_allowed(a))
+        }
         _ => s.user_allowed(target_dn),
     };
     if in_zone { Ok(()) } else { Err(ApiError::Forbidden) }
+}
+
+/// Привести параметры к виду для записи: имена атрибутов — как в схеме, значения обрезаны и проверены.
+/// Лишние параметры у других операций отбрасываются.
+async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiResult<Params> {
+    let bad = |m: String| ApiError::bad_request("invalid_operation", m);
+    match kind {
+        Kind::Update => {
+            if p.attributes.is_empty() {
+                return Err(bad("Укажите, что изменить.".into()));
+            }
+            let mut out = BTreeMap::new();
+            for (name, value) in p.attributes {
+                let Some((attr, max)) = editable_attr(&name) else {
+                    return Err(bad(format!("Атрибут {name} нельзя править через Pult.")));
+                };
+                let value = value.trim().to_string();
+                if value.chars().any(char::is_control) {
+                    return Err(bad(format!("{attr}: недопустимые символы.")));
+                }
+                if value.chars().count() > max {
+                    return Err(bad(format!("{attr}: не длиннее {max} символов.")));
+                }
+                if attr == "manager" && !value.is_empty() {
+                    let known: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM ad_accounts WHERE lower(dn) = lower($1) AND NOT is_missing)",
+                    )
+                    .bind(&value)
+                    .fetch_one(db)
+                    .await?;
+                    if !known {
+                        return Err(bad("Руководитель — DN учётки из каталога AD.".into()));
+                    }
+                }
+                out.insert(attr.to_string(), value);
+            }
+            Ok(Params { attributes: out, flags: None })
+        }
+        Kind::SetFlags => {
+            let f = p.flags.filter(|f| !f.is_empty()).ok_or_else(|| bad("Укажите, какие флаги изменить.".into()))?;
+            if let Some(Expiry { at: Some(at) }) = f.account_expires
+                && !(2000..=2200).contains(&at.year())
+            {
+                return Err(bad("Срок действия учётки — дата между 2000 и 2200 годом.".into()));
+            }
+            Ok(Params { attributes: BTreeMap::new(), flags: Some(f) })
+        }
+        _ => Ok(Params::default()),
+    }
 }
 
 /// Чью учётку меняем: сотрудника справочника или учётку AD напрямую (новый сотрудник, которого
@@ -109,6 +263,8 @@ pub struct NewOperation {
     pub kind: Kind,
     pub target: Target,
     pub group_dn: Option<String>,
+    /// Для `user.update` и `user.set_flags`.
+    pub params: Params,
     pub basis: String,
     pub ticket_id: Option<Uuid>,
     pub checklist_item_id: Option<Uuid>,
@@ -127,11 +283,15 @@ pub struct OperationView {
     pub login: String,
     pub target_dn: String,
     pub group_dn: Option<String>,
+    /// Что меняли: атрибуты (`user.update`) или флаги (`user.set_flags`).
+    #[schema(value_type = Option<Object>)]
+    pub params: Option<Value>,
     pub ticket_number: Option<i64>,
     pub basis: String,
     pub requested_by: Uuid,
     pub requested_by_name: Option<String>,
-    /// Состояние учётки до и после: `enabled`, `locked`, `must_change_password`, `groups`.
+    /// Состояние учётки до и после: `enabled`, `locked`, `must_change_password`, `password_never_expires`,
+    /// `account_expires`, `groups`, `attributes`.
     #[schema(value_type = Option<Object>)]
     pub before: Option<Value>,
     #[schema(value_type = Option<Object>)]
@@ -151,7 +311,7 @@ pub struct OperationView {
     pub finished_at: Option<OffsetDateTime>,
 }
 
-const VIEW: &str = "SELECT o.id, o.kind, o.status, p.id AS person_id, a.sam_account_name AS login, o.target_dn, o.group_dn,
+const VIEW: &str = "SELECT o.id, o.kind, o.status, p.id AS person_id, a.sam_account_name AS login, o.target_dn, o.group_dn, o.params,
         t.number AS ticket_number, o.basis, o.requested_by,
         (SELECT coalesce(nullif(trim(concat_ws(' ', rp.last_name, rp.first_name)), ''), ra.display_name, ra.sam_account_name)
            FROM users ru JOIN ad_accounts ra ON ra.id = ru.ad_account_id
@@ -245,20 +405,26 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
         // Исключение — согласованный владельцем ресурса запрос доступа: решение уже принял другой человек.
         return Err(ApiError::Forbidden);
     }
-    let group = match n.kind {
-        Kind::AddMember => match n.group_dn.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+    let group = if n.kind.is_group() {
+        match n.group_dn.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
             Some(g) => Some(g.to_string()),
             None => return Err(ApiError::bad_request("invalid_operation", "Укажите группу.")),
-        },
-        _ => None,
+        }
+    } else {
+        None
     };
-    authorize(&who.grants, &s, n.kind, &dn, group.as_deref())?;
+    let params = normalize(&core.db, n.kind, n.params).await?;
+    authorize(&who.grants, &s, n.kind, &dn, group.as_deref(), &params)?;
+    let params_json = matches!(n.kind, Kind::Update | Kind::SetFlags)
+        .then(|| serde_json::to_value(&params))
+        .transpose()
+        .map_err(ApiError::internal)?;
 
     let mut tx = core.db.begin().await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO directory_operations (idempotency_key, kind, account_id, target_dn, group_dn, ticket_id,
-                                           checklist_item_id, basis, requested_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                           checklist_item_id, basis, requested_by, params)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(key)
@@ -270,6 +436,7 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
     .bind(n.checklist_item_id)
     .bind(basis)
     .bind(who.user_id)
+    .bind(&params_json)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = id else {
@@ -322,6 +489,7 @@ struct Claimed {
     account: Uuid,
     dn: String,
     group: Option<String>,
+    params: Params,
     requested_by: Uuid,
     basis: String,
     ticket_number: Option<i64>,
@@ -334,6 +502,7 @@ struct ClaimRow {
     account_id: Uuid,
     target_dn: String,
     group_dn: Option<String>,
+    params: Option<Value>,
     requested_by: Uuid,
     basis: String,
     number: Option<i64>,
@@ -346,7 +515,10 @@ fn state_json(s: &AccountState) -> Value {
         "enabled": s.is_enabled(),
         "locked": s.is_locked(),
         "must_change_password": s.pwd_last_set == 0,
+        "password_never_expires": s.password_never_expires(),
+        "account_expires": s.expires().and_then(ts).and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()),
         "groups": s.member_of,
+        "attributes": s.attributes,
     })
 }
 
@@ -378,7 +550,7 @@ pub async fn execute(core: &Core, op: Uuid) -> ApiResult<Finished> {
     prune_secrets(&core.db).await?;
     let mut tx = core.db.begin().await?;
     let row: Option<ClaimRow> = sqlx::query_as(
-        "SELECT o.status, o.kind, o.account_id, o.target_dn, o.group_dn, o.requested_by, o.basis, t.number
+        "SELECT o.status, o.kind, o.account_id, o.target_dn, o.group_dn, o.params, o.requested_by, o.basis, t.number
            FROM directory_operations o LEFT JOIN tickets t ON t.id = o.ticket_id
           WHERE o.id = $1 FOR UPDATE OF o",
     )
@@ -391,6 +563,7 @@ pub async fn execute(core: &Core, op: Uuid) -> ApiResult<Finished> {
         account_id: account,
         target_dn: dn,
         group_dn: group,
+        params,
         requested_by,
         basis,
         number: ticket_number,
@@ -404,7 +577,11 @@ pub async fn execute(core: &Core, op: Uuid) -> ApiResult<Finished> {
         tx.commit().await?;
         return Ok(Finished { view: view(&core.db, op).await?, fresh: false });
     }
-    let c = Claimed { kind, account, dn, group, requested_by, basis, ticket_number };
+    let params: Params = match params {
+        Some(v) => serde_json::from_value(v).map_err(ApiError::internal)?,
+        None => Params::default(),
+    };
+    let c = Claimed { kind, account, dn, group, params, requested_by, basis, ticket_number };
     if status == "running" && kind == Kind::ResetPassword {
         // Прошлая попытка оборвалась на середине: пароль мог смениться, второй раз не сбрасываем.
         tx.commit().await?;
@@ -454,7 +631,7 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
         .await?;
     let grants = if active { rbac::load_grants(&core.db, c.requested_by).await? } else { Grants::default() };
     let s: DirectorySettings = settings::load(&core.db).await?;
-    if authorize(&grants, &s, c.kind, &c.dn, c.group.as_deref()).is_err() {
+    if authorize(&grants, &s, c.kind, &c.dn, c.group.as_deref(), &c.params).is_err() {
         return Err(Perform::Failed(
             "У запросившего больше нет права на эту операцию или учётка вне разрешённой области.".into(),
         ));
@@ -475,6 +652,9 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
     };
     let change = match (c.kind, &password) {
         (Kind::AddMember, _) => Change::AddToGroup { group_dn: c.group.as_deref().unwrap_or_default() },
+        (Kind::RemoveMember, _) => Change::RemoveFromGroup { group_dn: c.group.as_deref().unwrap_or_default() },
+        (Kind::Update, _) => Change::SetAttributes(&c.params.attributes),
+        (Kind::SetFlags, _) => Change::SetFlags(c.params.flags.unwrap_or_default().to_flags()),
         (Kind::Unlock, _) => Change::Unlock,
         (Kind::Enable, _) => Change::SetEnabled(true),
         (Kind::Disable, _) => Change::SetEnabled(false),
@@ -508,6 +688,9 @@ async fn finish(
         Ok(a) => {
             let ok = match c.kind {
                 Kind::AddMember => c.group.as_deref().is_some_and(|g| a.after.in_group(g)),
+                Kind::RemoveMember => c.group.as_deref().is_some_and(|g| !a.after.in_group(g)),
+                Kind::Update => c.params.attributes_hold(&a.after),
+                Kind::SetFlags => c.params.flags.is_some_and(|f| f.holds(&a.after)),
                 Kind::Unlock => !a.after.is_locked(),
                 Kind::Enable => a.after.is_enabled(),
                 Kind::Disable => !a.after.is_enabled(),
@@ -555,6 +738,7 @@ async fn finish(
             "ticket": c.ticket_number,
             "basis": c.basis,
             "group": c.group,
+            "params": (c.params != Params::default()).then_some(&c.params),
             "before": before,
             "after": after,
             "changed": changed,
@@ -667,6 +851,19 @@ pub struct AccountView {
     pub last_logon_at: Option<OffsetDateTime>,
     /// Прямые группы (DN).
     pub groups: Vec<String>,
+    pub password_never_expires: bool,
+    /// Срок действия учётки; `None` — бессрочно.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub account_expires_at: Option<OffsetDateTime>,
+    /// Заполненные атрибуты из белого списка (`displayName`, `title`…).
+    pub attributes: BTreeMap<String, String>,
+    /// Атрибуты, которые разрешено править (настройки).
+    pub editable_attributes: Vec<String>,
+    /// Группы учётки, из которых её можно убрать (разрешённые).
+    pub removable_groups: Vec<String>,
+    /// Разрешённые группы, в которых учётки ещё нет.
+    pub addable_groups: Vec<String>,
 }
 
 pub async fn account_state(core: &Core, ad: &AdHandle, person: Uuid) -> ApiResult<AccountView> {
@@ -688,6 +885,12 @@ pub async fn account_state(core: &Core, ad: &AdHandle, person: Uuid) -> ApiResul
     };
     let max_age = pool.max_password_age().await.ok().flatten();
     store_state(&core.db, account, &st).await?;
+    let s: DirectorySettings = settings::load(&core.db).await?;
+    let in_zone = s.user_allowed(&st.dn);
+    let removable_groups =
+        if in_zone { st.member_of.iter().filter(|g| s.group_allowed(g)).cloned().collect() } else { Vec::new() };
+    let addable_groups =
+        if in_zone { s.groups.iter().filter(|g| !st.in_group(g)).cloned().collect() } else { Vec::new() };
     let set = ts(st.pwd_last_set);
     let expires = match (set, max_age) {
         (Some(set), Some(age)) if st.user_account_control & pult_ad::write::UAC_DONT_EXPIRE_PASSWORD == 0 => {
@@ -710,6 +913,12 @@ pub async fn account_state(core: &Core, ad: &AdHandle, person: Uuid) -> ApiResul
         password_last_set_at: set,
         password_expires_at: expires,
         last_logon_at: ts(st.last_logon),
+        password_never_expires: st.password_never_expires(),
+        account_expires_at: st.expires().and_then(ts),
+        editable_attributes: if in_zone { s.attributes } else { Vec::new() },
+        removable_groups,
+        addable_groups,
+        attributes: st.attributes,
         groups: st.member_of,
     })
 }
@@ -728,20 +937,40 @@ mod tests {
             user_ous: vec!["OU=Users,DC=x".into()],
             groups: vec!["CN=Buh,OU=Groups,DC=x".into()],
             require_ticket: false,
+            attributes: vec!["title".into()],
         };
+        let p = Params::default();
         let user = "CN=Ivan,OU=Users,DC=x";
         let g = grants(&["directory.user.unlock", "directory.group.add_member"]);
-        assert!(authorize(&g, &s, Kind::Unlock, user, None).is_ok());
-        assert!(authorize(&g, &s, Kind::Unlock, "CN=Adm,OU=Admins,DC=x", None).is_err(), "вне OU");
-        assert!(authorize(&g, &s, Kind::Enable, user, None).is_err(), "нет разрешения");
-        assert!(authorize(&g, &s, Kind::AddMember, user, Some("cn=buh,ou=groups,dc=x")).is_ok());
-        assert!(authorize(&g, &s, Kind::AddMember, user, Some("CN=Domain Admins,DC=x")).is_err(), "чужая группа");
-        assert!(authorize(&g, &s, Kind::AddMember, user, None).is_err());
+        assert!(authorize(&g, &s, Kind::Unlock, user, None, &p).is_ok());
+        assert!(authorize(&g, &s, Kind::Unlock, "CN=Adm,OU=Admins,DC=x", None, &p).is_err(), "вне OU");
+        assert!(authorize(&g, &s, Kind::Enable, user, None, &p).is_err(), "нет разрешения");
+        assert!(authorize(&g, &s, Kind::AddMember, user, Some("cn=buh,ou=groups,dc=x"), &p).is_ok());
+        assert!(authorize(&g, &s, Kind::AddMember, user, Some("CN=Domain Admins,DC=x"), &p).is_err(), "чужая группа");
+        assert!(authorize(&g, &s, Kind::AddMember, user, None, &p).is_err());
         assert!(
-            authorize(&g, &s, Kind::AddMember, "CN=svc-backup,OU=Service,DC=x", Some("CN=Buh,OU=Groups,DC=x")).is_err(),
+            authorize(&g, &s, Kind::AddMember, "CN=svc-backup,OU=Service,DC=x", Some("CN=Buh,OU=Groups,DC=x"), &p)
+                .is_err(),
             "в группу — только учётку из разрешённых OU"
         );
-        assert!(authorize(&grants(&[]), &DirectorySettings::default(), Kind::Unlock, user, None).is_err());
+        assert!(authorize(&grants(&[]), &DirectorySettings::default(), Kind::Unlock, user, None, &p).is_err());
+        // Убрать из группы — та же область, что добавить.
+        let g = grants(&["directory.group.remove_member", "directory.user.edit", "directory.user.flags"]);
+        assert!(authorize(&g, &s, Kind::RemoveMember, user, Some("CN=Buh,OU=Groups,DC=x"), &p).is_ok());
+        assert!(authorize(&g, &s, Kind::RemoveMember, user, Some("CN=Domain Admins,DC=x"), &p).is_err());
+        assert!(
+            authorize(&g, &s, Kind::AddMember, user, Some("CN=Buh,OU=Groups,DC=x"), &p).is_err(),
+            "нет права добавлять"
+        );
+        // Правка — только разрешённые атрибуты и не пустая.
+        let title = Params { attributes: BTreeMap::from([("title".into(), "Инженер".into())]), flags: None };
+        let dept = Params { attributes: BTreeMap::from([("department".into(), "ИТ".into())]), flags: None };
+        assert!(authorize(&g, &s, Kind::Update, user, None, &title).is_ok());
+        assert!(authorize(&g, &s, Kind::Update, user, None, &dept).is_err(), "отдел не разрешён в настройках");
+        assert!(authorize(&g, &s, Kind::Update, user, None, &p).is_err(), "пустая правка");
+        assert!(authorize(&g, &s, Kind::Update, "CN=Adm,OU=Admins,DC=x", None, &title).is_err());
+        assert!(authorize(&g, &s, Kind::SetFlags, user, None, &p).is_ok());
+        assert!(authorize(&g, &s, Kind::SetFlags, "CN=Adm,OU=Admins,DC=x", None, &p).is_err());
     }
 
     #[test]
@@ -756,8 +985,22 @@ mod tests {
     }
 
     #[test]
+    fn flags_and_expiry() {
+        let at = OffsetDateTime::from_unix_timestamp(1_767_225_600).unwrap();
+        assert_eq!(to_filetime(at), 134_116_992_000_000_000);
+        let f = FlagsInput { account_expires: Some(Expiry { at: Some(at) }), ..Default::default() };
+        assert_eq!(f.to_flags().account_expires, Some(134_116_992_000_000_000));
+        let never = FlagsInput { account_expires: Some(Expiry { at: None }), ..Default::default() };
+        assert_eq!(never.to_flags().account_expires, Some(0));
+        assert!(FlagsInput::default().is_empty());
+        let v: Params = serde_json::from_value(json!({"flags": {"account_expires": {"at": null}}})).unwrap();
+        assert_eq!(v.flags, Some(never));
+        assert_eq!(serde_json::to_value(Params::default()).unwrap(), json!({}));
+    }
+
+    #[test]
     fn kinds_round_trip() {
-        for k in [Kind::AddMember, Kind::Unlock, Kind::Enable, Kind::Disable, Kind::ResetPassword] {
+        for k in Kind::ALL {
             assert_eq!(Kind::parse(k.code()), Some(k));
             assert!(k.permission().code.starts_with("directory."));
         }

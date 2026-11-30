@@ -846,3 +846,24 @@ GIF не правится.	A GIF cannot be edited.
 Ключ KLIPY — от 8 до 128 латинских букв, цифр, «-» и «_».	A KLIPY key is 8 to 128 Latin letters, digits, "-" and "_".
 Этот GIF не получается отправить.	This GIF cannot be sent.
 В избранном уже {FAVORITES_MAX} GIF — уберите ненужные.	Your favorites already have {FAVORITES_MAX} GIFs — remove the ones you don't need.
+{attr}: не длиннее {max} символов.	{attr}: at most {max} characters.
+{attr}: недопустимые символы.	{attr}: invalid characters.
+Атрибут {a} нельзя править через Pult.	Attribute {a} cannot be edited through Pult.
+Атрибут {name} нельзя править через Pult.	Attribute {name} cannot be edited through Pult.
+Карточка учётки {login} в AD изменена.	Details of account {login} were changed in AD.
+Карточка учётки {login} уже была такой, AD не меняли.	Details of account {login} were already like this, AD was not changed.
+Менять флаги учёток AD в разрешённых OU: пароль не истекает, сменить при входе, срок действия	Change AD account flags in allowed OUs: password never expires, change at next logon, expiry date
+Править разрешённые атрибуты учёток AD (ФИО, должность, отдел, телефоны) в разрешённых OU	Edit allowed attributes of AD accounts (name, job title, department, phones) in allowed OUs
+Руководитель — DN учётки из каталога AD.	The manager must be the DN of an account from the AD directory.
+Срок действия учётки — дата между 2000 и 2200 годом.	The account expiry must be a date between 2000 and 2200.
+Убирать учётки из разрешённых групп AD	Remove accounts from allowed AD groups
+Укажите, какие флаги изменить.	Specify which flags to change.
+Укажите, что изменить.	Specify what to change.
+Учётка {login} убрана из группы {group}.	Account {login} was removed from group {group}.
+Учётки {login} не было в группе {group}, AD не меняли.	Account {login} was not in group {group}, AD was not changed.
+Флаги учётки {login} изменены.	Flags of account {login} were changed.
+Флаги учётки {login} уже были такими, AD не меняли.	Flags of account {login} were already like this, AD was not changed.
+атрибут {name} этой операцией не меняется	attribute {name} is not changed by this operation
+изменение карточки учётки	editing account details
+изменение флагов учётки	changing account flags
+исключение из группы	removal from group

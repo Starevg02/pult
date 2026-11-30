@@ -13,6 +13,9 @@ pub struct DirectorySettings {
     pub groups: Vec<String>,
     /// Без заявки операцию не запросить (только основание-комментарий — нельзя).
     pub require_ticket: bool,
+    /// Атрибуты, которые можно править операцией `user.update` (подмножество `pult_ad::write::EDITABLE_ATTRS`).
+    /// Пусто — правка карточки в AD недоступна.
+    pub attributes: Vec<String>,
 }
 
 impl pult_core::settings::SettingsGroup for DirectorySettings {
@@ -69,8 +72,27 @@ impl DirectorySettings {
         self.groups.iter().any(|g| same_dn(g, dn))
     }
 
-    /// Убрать пустые строки и повторы; DN проверяется на вид `X=…`.
+    /// Разрешено ли править атрибут (имя — как в `EDITABLE_ATTRS`).
+    pub fn attribute_allowed(&self, name: &str) -> bool {
+        self.attributes.iter().any(|a| a.eq_ignore_ascii_case(name))
+    }
+
+    /// Убрать пустые строки и повторы; DN проверяется на вид `X=…`, атрибуты — по белому списку.
     pub fn validate(mut self) -> Result<Self, String> {
+        let mut attrs = Vec::new();
+        for a in &self.attributes {
+            let a = a.trim();
+            if a.is_empty() {
+                continue;
+            }
+            let Some((name, _)) = pult_ad::write::editable_attr(a) else {
+                return Err(format!("Атрибут {a} нельзя править через Pult."));
+            };
+            if !attrs.iter().any(|x: &String| x == name) {
+                attrs.push(name.to_string());
+            }
+        }
+        self.attributes = attrs;
         for list in [&mut self.user_ous, &mut self.groups] {
             list.retain(|s| !s.trim().is_empty());
             for s in list.iter_mut() {
@@ -115,5 +137,14 @@ mod tests {
             assert!(!is_dn(bad), "{bad:?}");
         }
         assert!(is_dn(r"CN=Smith\, John,OU=G,DC=x"));
+        let a = DirectorySettings {
+            attributes: vec!["TITLE".into(), " title".into(), String::new()],
+            ..Default::default()
+        };
+        assert_eq!(a.validate().unwrap().attributes, vec!["title"]);
+        for bad in ["mail", "userPrincipalName", "member", "x"] {
+            let s = DirectorySettings { attributes: vec![bad.into()], ..Default::default() };
+            assert!(s.validate().is_err(), "{bad}");
+        }
     }
 }
