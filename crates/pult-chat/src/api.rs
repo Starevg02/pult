@@ -1426,6 +1426,9 @@ async fn chat_get_file(State(core): State<Core>, user: CurrentUser, Path(file): 
         .into_response())
 }
 
+/// Сообщение перед правкой: автор, текст, версия, время последней правки, ещё можно править, GIF, пересланное.
+type EditRow = (Uuid, Vec<u8>, i32, OffsetDateTime, bool, bool, bool);
+
 /// Правка своего сообщения в течение 15 минут; прежний текст остаётся в версиях.
 #[utoipa::path(put, path = "/api/chat/{id}/messages/{message}", tag = "chat",
     params(("id" = Uuid, Path), ("message" = Uuid, Path)), request_body = ChatMessageInput,
@@ -1446,7 +1449,7 @@ async fn chat_edit_message(
     m.require_unlocked()?;
     let body = clean_body(&b.body)?;
     let mut tx = core.db.begin().await?;
-    let row: Option<(Uuid, Vec<u8>, i32, OffsetDateTime, bool, bool, bool)> = sqlx::query_as(
+    let row: Option<EditRow> = sqlx::query_as(
         "SELECT author_id, body, version, coalesce(edited_at, created_at),
                 created_at > now() - make_interval(mins => $3::int), gif IS NOT NULL, forwarded_from IS NOT NULL
            FROM chat_messages WHERE id = $1 AND chat_id = $2 FOR UPDATE",
