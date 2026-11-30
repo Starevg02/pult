@@ -2,11 +2,15 @@
 
 [Русский](README.md) | **English** | [中文](README.zh-CN.md)
 
+[![CI](https://github.com/Starevg02/pult/actions/workflows/ci.yml/badge.svg)](https://github.com/Starevg02/pult/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Starevg02/pult)](https://github.com/Starevg02/pult/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A self-hosted internal IT-support portal for organizations on Active Directory. Tickets, a staff directory,
 access requests and AD operations, and remote support for PCs in one window. Employees sign in with their
-Windows password. Open source, MIT License. Version 0.3.1.
+Windows password. Open source, MIT License.
 
-![Portal home page](docs/screenshots/home-zh.jpg)
+![Portal home page](docs/screenshots/home-en.png)
 
 *The interface, e-mails and error messages are in Russian, English and Chinese; the language is switched in
 the profile and on the sign-in page.*
@@ -16,6 +20,11 @@ the profile and on the sign-in page.*
 - **Tickets:** categories and templates, SLA on a working calendar, assignment by site, attachments,
   comments, recurring tickets, automation rules, knowledge base, announcements, notifications in the portal
   and by e-mail.
+- **Messages:** direct and group chats that work like familiar messengers: replies, forwarding, reactions,
+  a pinned message, typing and read receipts, attachments (stored encrypted), search in a chat, emoji that
+  look the same on every PC, and optional KLIPY GIFs with favorites.
+- **People:** presence (online, away, do not disturb) and a status with an expiry, avatars (animated too), an
+  employee page with a wall, and a shared feed.
 - **Staff directory:** synchronized from AD, phones and departments, search that corrects the keyboard
   layout, account linking, import.
 - **AD directory and access:** access requests with approval; unlock, password reset and group changes from
@@ -27,6 +36,8 @@ the profile and on the sign-in page.*
   (TOTP) for sign-in from the internet, roles and permissions, audit log with a hash chain.
 - **Operations:** a single `.deb` package or Docker, a first-run wizard in the browser, updates with a
   backup and rollback, daily backups, Prometheus metrics.
+
+![Messages](docs/screenshots/messages-en.png)
 
 ## How it works
 

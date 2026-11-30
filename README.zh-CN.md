@@ -2,10 +2,14 @@
 
 [Русский](README.md) | [English](README.en.md) | **中文**
 
-面向 Active Directory 组织、部署在自有服务器上的内部 IT 支持门户。工单、员工通讯录、访问权限与 AD 操作、
-电脑远程支持，集中在一个界面中。员工使用自己的 Windows 密码登录。开源，MIT 许可证。版本 0.3.1。
+[![CI](https://github.com/Starevg02/pult/actions/workflows/ci.yml/badge.svg)](https://github.com/Starevg02/pult/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Starevg02/pult)](https://github.com/Starevg02/pult/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-![门户首页](docs/screenshots/home-zh.jpg)
+面向 Active Directory 组织、部署在自有服务器上的内部 IT 支持门户。工单、员工通讯录、访问权限与 AD 操作、
+电脑远程支持，集中在一个界面中。员工使用自己的 Windows 密码登录。开源，MIT 许可证。
+
+![门户首页](docs/screenshots/home-zh.png)
 
 *界面、邮件和错误信息提供俄语、英语和中文；可在个人资料和登录页面切换语言。*
 
@@ -13,6 +17,10 @@
 
 - **工单：** 类别和模板、按工作日历计算的 SLA、按站点分配、附件、评论、周期性工单、自动化规则、知识库、
   公告、门户内通知和邮件通知。
+- **消息：** 与常用即时通讯软件一样的私聊和群聊：回复、转发、回应、置顶消息、“正在输入”和已读回执、
+  附件（加密存储）、聊天内搜索、在所有电脑上外观一致的表情，以及可选的 KLIPY GIF 和收藏。
+- **人员：** 在线状态（在线、离开、请勿打扰）和带期限的个人状态、头像（支持动图）、带留言墙的员工主页和
+  公共动态。
 - **员工通讯录：** 与 AD 同步，电话和部门，可自动纠正键盘布局的搜索，账户关联，导入。
 - **AD 目录与访问权限：** 带审批的访问申请；在工单卡片中解锁账户、重置密码、管理组——通过权限受限的
   独立账户执行。
@@ -22,6 +30,8 @@
   角色与权限，带哈希链的审计日志。
 - **运维：** 一个 `.deb` 软件包或 Docker，浏览器中的首次运行向导，带备份和回滚的更新，每日备份，
   Prometheus 指标。
+
+![消息](docs/screenshots/messages-zh.png)
 
 ## 工作原理
 

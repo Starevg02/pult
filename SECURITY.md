@@ -8,7 +8,7 @@
 
 | Версия | Исправления безопасности |
 |---|---|
-| 0.1.x (последняя) | Да |
+| 0.3.x (последняя) | Да |
 | Более ранние сборки | Нет, обновитесь до последней (`CHANGELOG.md`) |
 
 ### Как сообщить об уязвимости
@@ -20,7 +20,7 @@
 
 ### Что указать в отчёте
 
-- Версия Pult (например, 0.1.0) и способ установки: `.deb` или Docker Compose.
+- Версия Pult (например, 0.3.1) и способ установки: `.deb` или Docker Compose.
 - Описание проблемы и её влияние: что может сделать злоумышленник и какие данные затронуты.
 - Роль, с которой проверяется проблема: без входа, сотрудник, инженер или администратор.
 - Шаги воспроизведения. Минимальный пример лучше длинного описания.
@@ -44,7 +44,7 @@
 
 | Version | Security fixes |
 |---|---|
-| 0.1.x (latest) | Yes |
+| 0.3.x (latest) | Yes |
 | Earlier builds | No. Upgrade to the latest (see `CHANGELOG.md`) |
 
 ### How to report a vulnerability
@@ -56,7 +56,7 @@ Do not open a public issue and do not discuss the vulnerability in comments, pul
 
 ### What to include
 
-- The Pult version (for example, 0.1.0) and the installation method: `.deb` package or Docker Compose.
+- The Pult version (for example, 0.3.1) and the installation method: `.deb` package or Docker Compose.
 - A description of the problem and its impact: what an attacker could do and which data is affected.
 - The role used for the test: not signed in, employee, engineer or administrator.
 - Steps to reproduce. A minimal example is better than a long description.
@@ -80,7 +80,7 @@ We try to confirm receipt and review the report when time allows. We cannot prom
 
 | 版本 | 安全修复 |
 |---|---|
-| 0.1.x（最新） | 是 |
+| 0.3.x（最新） | 是 |
 | 更早的构建 | 否，请升级到最新版本（见 `CHANGELOG.md`） |
 
 ### 如何报告漏洞
@@ -92,7 +92,7 @@ We try to confirm receipt and review the report when time allows. We cannot prom
 
 ### 报告中应包含的内容
 
-- Pult 版本（例如 0.1.0）和安装方式：`.deb` 软件包或 Docker Compose。
+- Pult 版本（例如 0.3.1）和安装方式：`.deb` 软件包或 Docker Compose。
 - 问题描述及其影响：攻击者可以做什么，涉及哪些数据。
 - 复现问题时使用的角色：未登录、员工、工程师或管理员。
 - 复现步骤。最小示例胜过冗长的描述。

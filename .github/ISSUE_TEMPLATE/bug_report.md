@@ -26,7 +26,7 @@ assignees: ""
 
 ## Окружение / Environment
 
-- Версия Pult / Pult version (например / e.g. 0.1.0):
+- Версия Pult / Pult version (например / e.g. 0.3.1):
 - Способ установки / Installation: `.deb` / Docker Compose / из исходников / from source
 - ОС сервера / Server OS:
 - ОС ПК, если речь об агенте или helper / Workstation OS, if agent or helper is involved:
