@@ -4215,6 +4215,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/helpdesk/tickets/{number}/room-printers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Принтеры кабинета сотрудника для пункта «Подключить принтеры кабинета»: какие уже есть на его ПК по
+         *     инвентаризации агента (сотрудник — заявитель).
+         */
+        get: operations["room_printers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/helpdesk/tickets/{number}/take": {
         parameters: {
             query?: never;
@@ -5715,6 +5735,11 @@ export interface components {
              */
             person_id?: string | null;
             person_name?: string | null;
+            /**
+             * @description Принтер: подключён ли на ПК сотрудника по инвентаризации агента (очередь ресурса или IP принтера из
+             *     «Оборудования» с той же группой); пусто — не принтер или нет данных.
+             */
+            printer_connected?: boolean | null;
             /** @description Программа: найдена ли она на ПК сотрудника по инвентаризации (только для программ с названием). */
             program_installed?: boolean | null;
             /** Format: uuid */
@@ -5732,6 +5757,11 @@ export interface components {
             revoked_at?: string | null;
             /** Format: date-time */
             sent_at?: string | null;
+            /**
+             * @description Папка: есть ли на ПК сотрудника сетевой ярлык или диск на путь ресурса; пусто — не папка, нет пути
+             *     или нет данных.
+             */
+            shortcut_present?: boolean | null;
             /** @description `new`, `pending`, `approved`, `rejected`, `done`, `revoked`. */
             status: string;
             /** Format: int64 */
@@ -7108,8 +7138,31 @@ export interface components {
              */
             memory_mb?: number | null;
             model?: string | null;
+            /** @description Сетевые ярлыки и диски вошедших пользователей; `null` — агент их не собирает. */
+            network_links?: components["schemas"]["NetworkLink"][] | null;
+            /** @description Принтеры ПК; `null` — агент их не собирает (старая версия или не Windows). */
+            printers?: components["schemas"]["DevicePrinter"][] | null;
             serial_number?: string | null;
             software: components["schemas"]["InstalledSoftware"][];
+        };
+        /** @description Принтер ПК. На сервере печати очереди с общим доступом — `shared` и `share_name`. */
+        DevicePrinter: {
+            /** @description Принтер по умолчанию у вошедшего пользователя. */
+            default?: boolean;
+            driver?: string | null;
+            /** @description Адрес принтера для порта TCP/IP: IPv4, IPv6 или имя узла (`HostName` порта). */
+            ip?: string | null;
+            /** @description Имя принтера; подключённый с сервера печати — `\\сервер\очередь`. */
+            name: string;
+            /** @description Подключён с сервера печати (`\\сервер\очередь`). */
+            network?: boolean;
+            /** @description Порт: `IP_10.0.0.21`, `USB001`, `WSD-…`. */
+            port?: string | null;
+            share_name?: string | null;
+            /** @description Общий доступ: этот ПК — сервер печати для очереди `share_name`. */
+            shared?: boolean;
+            /** @description Подключение пользователя (имя входа); пусто — принтер всего ПК. */
+            user?: string | null;
         };
         DeviceRow: {
             agent_version?: string | null;
@@ -7500,6 +7553,16 @@ export interface components {
              */
             memory_mb?: number | null;
             model?: string | null;
+            /**
+             * @description Сетевые ярлыки рабочего стола (общего и вошедших пользователей) и сетевые диски вошедших
+             *     пользователей. `None` — агент старой версии их не собирает.
+             */
+            network_links?: components["schemas"]["NetworkLink"][] | null;
+            /**
+             * @description Принтеры ПК: установленные на ПК и подключённые вошедшими пользователями с сервера печати.
+             *     `None` — агент старой версии их не собирает.
+             */
+            printers?: components["schemas"]["DevicePrinter"][] | null;
             /** @description Серийный номер из SMBIOS. */
             serial_number?: string | null;
             /** @description Программы из «Программы и компоненты» (без системных компонентов и обновлений). */
@@ -8201,6 +8264,17 @@ export interface components {
             settings: components["schemas"]["NetboxSettings"];
             state: components["schemas"]["NetboxState"];
         };
+        /** @description Сетевой ярлык на рабочем столе или сетевой диск. */
+        NetworkLink: {
+            /** @description `shortcut` — ярлык `.lnk`, `drive` — сетевой диск. */
+            kind: string;
+            /** @description Имя ярлыка без `.lnk` или буква диска (`Z:`). */
+            name: string;
+            /** @description Цель: `\\сервер\папка\…`. */
+            target: string;
+            /** @description Чей ярлык или диск (имя входа); пусто — общий рабочий стол. */
+            user?: string | null;
+        };
         NewConnection: {
             action: components["schemas"]["RemoteAction"];
             /**
@@ -8646,6 +8720,15 @@ export interface components {
              */
             resource_id?: string | null;
             room?: string | null;
+            /**
+             * @description Сверка с очередями серверов печати: `ok`; `ip_mismatch` — IP порта очереди не тот; `other_name` —
+             *     очередь с тем же IP, но другим именем; `missing` — очереди нет; пусто — серверов печати с агентом нет.
+             */
+            server?: string | null;
+            /** @description IP порта найденной очереди. */
+            server_ip?: string | null;
+            /** @description Найденная очередь: `\\сервер\очередь`. */
+            server_queue?: string | null;
             site_name?: string | null;
         };
         PrinterTable: {
@@ -8653,7 +8736,11 @@ export interface components {
             checked: boolean;
             /** @description Есть тип оборудования «Принтер / МФУ». */
             has_type: boolean;
+            /** @description Очереди серверов печати, которым нет принтера в «Оборудовании» (ни по имени, ни по IP). */
+            orphan_queues: components["schemas"]["ServerQueue"][];
             rows: components["schemas"]["PrinterRow"][];
+            /** @description Серверы печати по инвентаризации агента: ПК с принтерами с общим доступом. */
+            servers: string[];
         };
         ProblemView: {
             cause: string;
@@ -9218,6 +9305,23 @@ export interface components {
             permissions: components["schemas"]["PermissionInfo"][];
             roles: components["schemas"]["RoleInfo"][];
         };
+        /** @description Принтер кабинета и есть ли он на ПК сотрудника. */
+        RoomPrinter: {
+            /** Format: uuid */
+            asset_id: string;
+            ip?: string | null;
+            model?: string | null;
+            name: string;
+            /** @description Подключён на ПК сотрудника (по очереди или IP); пусто — нет данных. */
+            on_pc?: boolean | null;
+            /** @description Очередь из карточки (`\\сервер\очередь`). */
+            queue?: string | null;
+        };
+        RoomPrinters: {
+            printers: components["schemas"]["RoomPrinter"][];
+            /** @description Кабинет сотрудника; пусто — не указан ни в заявке, ни в карточке. */
+            room?: string | null;
+        };
         Rule: {
             actions: components["schemas"]["Action"][];
             conditions: components["schemas"]["Condition"][];
@@ -9342,6 +9446,18 @@ export interface components {
              * @default []
              */
             totp_required_roles: string[];
+        };
+        /** @description Очередь с общим доступом на сервере печати (из инвентаризации агента). */
+        ServerQueue: {
+            /** @description Сверка группы с AD: `found` — есть, `absent` — нет; пусто — не проверялось. */
+            ad?: string | null;
+            driver?: string | null;
+            /** @description Ожидаемая группа: `PRN-<очередь>`. */
+            group?: string | null;
+            ip?: string | null;
+            queue: string;
+            /** @description Имя сервера печати (ПК с агентом). */
+            server: string;
         };
         ServiceState: {
             /** @description Открытые оповещения: сначала самые важные (до 5). */
@@ -17376,6 +17492,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Rendered"];
+                };
+            };
+        };
+    };
+    room_printers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoomPrinters"];
                 };
             };
         };

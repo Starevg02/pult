@@ -799,6 +799,17 @@
         "found": "Found, not set",
         "missing": "Group missing",
         "absent": "To be created"
+      },
+      "server": "Print server",
+      "servers": "Print servers reported by the agent: {{list}}. Matching: printer queue by name, otherwise by IP.",
+      "noServers": "No print servers with the agent: queue matching appears once the agent runs on the print server.",
+      "orphans": "Queues without a printer in Assets ({{n}})",
+      "driver": "Driver",
+      "serverState": {
+        "ok": "queue exists",
+        "ip_mismatch": "queue IP differs",
+        "other_name": "queue under another name",
+        "missing": "no queue"
       }
     }
   },
@@ -1174,6 +1185,11 @@
       "speed": "Speed",
       "quality": "Solution quality",
       "courtesy": "Courtesy"
+    },
+    "roomPrinters": {
+      "onPc": "on the employee's PC",
+      "notOnPc": "not on the employee's PC",
+      "unknown": "no data from the PC"
     }
   },
   "bulk": {
@@ -1672,7 +1688,13 @@
     "robotQueued": "The robot will grant access",
     "retry": "Retry",
     "reset": "Reset step",
-    "resetHint": "The step is stuck (no extension response, the checklist item will not be checked): end it with an error and remove the checklist item."
+    "resetHint": "The step is stuck (no extension response, the checklist item will not be checked): end it with an error and remove the checklist item.",
+    "printerConnected": "The printer is connected on the employee's PC",
+    "printerMissing": "The printer is not connected on the employee's PC",
+    "printerUnknown": "Printer connection: no data from the employee's PC",
+    "shortcutPresent": "The folder shortcut is on the employee's PC",
+    "shortcutMissing": "No folder shortcut on the employee's PC",
+    "shortcutUnknown": "Folder shortcut: no data from the employee's PC"
   },
   "directory": {
     "confirm": "Confirm",
@@ -1863,6 +1885,24 @@
       "col": {
         "name": "Program",
         "version": "Version"
+      }
+    },
+    "printers": {
+      "title": "Printers ({{n}})",
+      "none": "The agent does not report printers (old version or not Windows).",
+      "empty": "No printers.",
+      "default": "default",
+      "shared": "shared as {{name}}",
+      "user": "connected by {{user}}"
+    },
+    "links": {
+      "title": "Network shortcuts and drives ({{n}})",
+      "none": "The agent does not report network shortcuts (old version or not Windows).",
+      "empty": "No network shortcuts or drives.",
+      "common": "public desktop",
+      "kind": {
+        "shortcut": "shortcut",
+        "drive": "network drive"
       }
     }
   },

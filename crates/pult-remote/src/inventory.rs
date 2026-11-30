@@ -2,13 +2,16 @@
 //!
 //! Агент присылает сведения при запуске и когда портал попросит (`want_inventory`: сведений нет
 //! или им больше суток). Каждый раз они целиком заменяют прежние — история не копится.
+//!
+//! Принтеры ПК и сетевые ярлыки и диски вошедших пользователей — только у агента новой версии: у старого
+//! поля нет, и в базе остаётся NULL («нет данных»), а не пустой список.
 
 use crate::perm;
 use axum::{
     Json,
     extract::{Query, State},
 };
-use pult_api_types::{DeviceDisk, HardwareInventory, InstalledSoftware};
+use pult_api_types::{DeviceDisk, DevicePrinter, HardwareInventory, InstalledSoftware, NetworkLink};
 use pult_core::{ApiError, ApiResult, Core, CurrentUser};
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction, types::Json as Jsonb};
@@ -19,6 +22,10 @@ use uuid::Uuid;
 
 const MAX_DISKS: usize = 64;
 const MAX_SOFTWARE: usize = 5000;
+/// Принтеров с одного ПК (на сервере печати — его очереди) — не больше.
+const MAX_PRINTERS: usize = 500;
+/// Сетевых ярлыков и дисков с одного ПК — не больше (у агента — до 100 на пользователя, 500 всего).
+const MAX_LINKS: usize = 500;
 /// Сведения старше — агент получает `want_inventory`.
 const FRESH_HOURS: i32 = 24;
 const MAX_HITS: i64 = 500;
@@ -71,6 +78,65 @@ pub struct Clean {
     pub memory_mb: Option<i64>,
     pub disks: Vec<DeviceDisk>,
     pub software: Vec<InstalledSoftware>,
+    pub printers: Option<Vec<DevicePrinter>>,
+    pub network_links: Option<Vec<NetworkLink>>,
+}
+
+/// Сетевой путь от агента: `\\сервер\…`, обратные слэши, без завершающего слэша.
+fn unc(s: &str, n: usize) -> Option<String> {
+    let v = clip(Some(s), n)?.replace('/', "\\");
+    let v = v.trim_end_matches('\\');
+    (v.starts_with("\\\\") && v.len() > 2 && !v[2..].starts_with(['\\', '?', '.'])).then(|| v.to_string())
+}
+
+/// Адрес принтера: IPv4 или IPv6 в обычной записи либо имя узла (буквы, цифры, `.`, `-`, `_`) как есть.
+fn host(s: Option<&str>) -> Option<String> {
+    let v = s?.trim().trim_start_matches('[').trim_end_matches(']');
+    if let Ok(a) = v.parse::<std::net::IpAddr>() {
+        return Some(a.to_string());
+    }
+    let name = !v.is_empty()
+        && v.len() <= 253
+        && !v.starts_with(['.', '-'])
+        && v.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'));
+    name.then(|| v.to_string())
+}
+
+fn clean_printers(list: &[DevicePrinter]) -> Vec<DevicePrinter> {
+    let mut seen = HashSet::new();
+    list.iter()
+        .filter_map(|p| {
+            let name = clip(Some(&p.name), 260)?;
+            let user = clip(p.user.as_deref(), 100);
+            seen.insert((name.to_lowercase(), user.as_deref().map(str::to_lowercase))).then(|| DevicePrinter {
+                network: p.network || unc(&name, 260).is_some(),
+                port: clip(p.port.as_deref(), 260),
+                ip: host(p.ip.as_deref()),
+                driver: clip(p.driver.as_deref(), 260),
+                default: p.default,
+                shared: p.shared,
+                share_name: if p.shared { clip(p.share_name.as_deref(), 260) } else { None },
+                user,
+                name,
+            })
+        })
+        .take(MAX_PRINTERS)
+        .collect()
+}
+
+fn clean_links(list: &[NetworkLink]) -> Vec<NetworkLink> {
+    let mut seen = HashSet::new();
+    list.iter()
+        .filter(|l| matches!(l.kind.as_str(), "shortcut" | "drive"))
+        .filter_map(|l| {
+            let target = unc(&l.target, 500)?;
+            let name = clip(Some(&l.name), 260)?;
+            let user = clip(l.user.as_deref(), 100);
+            seen.insert((l.kind.clone(), name.to_lowercase(), user.as_deref().map(str::to_lowercase)))
+                .then(|| NetworkLink { kind: l.kind.clone(), name, target, user })
+        })
+        .take(MAX_LINKS)
+        .collect()
 }
 
 pub fn clean(r: &HardwareInventory) -> Clean {
@@ -108,6 +174,8 @@ pub fn clean(r: &HardwareInventory) -> Clean {
         memory_mb: r.memory_mb.filter(|m| (1..=1 << 30).contains(m)).and_then(|m| i64::try_from(m).ok()),
         disks,
         software,
+        printers: r.printers.as_deref().map(clean_printers),
+        network_links: r.network_links.as_deref().map(clean_links),
     }
 }
 
@@ -117,12 +185,14 @@ pub fn clean(r: &HardwareInventory) -> Clean {
 /// реестра, а не ПК без программ.
 pub async fn store(tx: &mut Transaction<'_, Postgres>, device: Uuid, c: &Clean) -> ApiResult<()> {
     let n = sqlx::query(
-        "INSERT INTO device_inventory (device_id, manufacturer, model, serial_number, bios_version, cpu, memory_mb, disks)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "INSERT INTO device_inventory (device_id, manufacturer, model, serial_number, bios_version, cpu, memory_mb, disks,
+                                       printers, network_links)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (device_id) DO UPDATE
             SET manufacturer = EXCLUDED.manufacturer, model = EXCLUDED.model, serial_number = EXCLUDED.serial_number,
                 bios_version = EXCLUDED.bios_version, cpu = EXCLUDED.cpu, memory_mb = EXCLUDED.memory_mb,
-                disks = EXCLUDED.disks, collected_at = now()
+                disks = EXCLUDED.disks, printers = EXCLUDED.printers, network_links = EXCLUDED.network_links,
+                collected_at = now()
           WHERE device_inventory.collected_at < now() - interval '10 minutes'",
     )
     .bind(device)
@@ -133,6 +203,8 @@ pub async fn store(tx: &mut Transaction<'_, Postgres>, device: Uuid, c: &Clean) 
     .bind(&c.cpu)
     .bind(c.memory_mb)
     .bind(Jsonb(&c.disks))
+    .bind(c.printers.as_ref().map(Jsonb))
+    .bind(c.network_links.as_ref().map(Jsonb))
     .execute(&mut **tx)
     .await?
     .rows_affected();
@@ -178,6 +250,10 @@ pub struct DeviceInventory {
     pub memory_mb: Option<i64>,
     pub disks: Vec<DeviceDisk>,
     pub software: Vec<InstalledSoftware>,
+    /// Принтеры ПК; `null` — агент их не собирает (старая версия или не Windows).
+    pub printers: Option<Vec<DevicePrinter>>,
+    /// Сетевые ярлыки и диски вошедших пользователей; `null` — агент их не собирает.
+    pub network_links: Option<Vec<NetworkLink>>,
     /// Когда агент собрал сведения.
     #[serde(with = "time::serde::rfc3339")]
     pub collected_at: OffsetDateTime,
@@ -191,18 +267,32 @@ type InventoryRow = (
     Option<String>,
     Option<i64>,
     Jsonb<Vec<DeviceDisk>>,
+    Option<Jsonb<Vec<DevicePrinter>>>,
+    Option<Jsonb<Vec<NetworkLink>>>,
     OffsetDateTime,
 );
 
 pub async fn load(core: &Core, device: Uuid) -> ApiResult<Option<DeviceInventory>> {
     let row: Option<InventoryRow> = sqlx::query_as(
-        "SELECT manufacturer, model, serial_number, bios_version, cpu, memory_mb, disks, collected_at
+        "SELECT manufacturer, model, serial_number, bios_version, cpu, memory_mb, disks, printers, network_links,
+                collected_at
            FROM device_inventory WHERE device_id = $1",
     )
     .bind(device)
     .fetch_optional(&core.db)
     .await?;
-    let Some((manufacturer, model, serial_number, bios_version, cpu, memory_mb, Jsonb(disks), collected_at)) = row
+    let Some((
+        manufacturer,
+        model,
+        serial_number,
+        bios_version,
+        cpu,
+        memory_mb,
+        Jsonb(disks),
+        printers,
+        links,
+        collected_at,
+    )) = row
     else {
         return Ok(None);
     };
@@ -224,6 +314,8 @@ pub async fn load(core: &Core, device: Uuid) -> ApiResult<Option<DeviceInventory
             .into_iter()
             .map(|(name, version, publisher)| InstalledSoftware { name, version, publisher })
             .collect(),
+        printers: printers.map(|Jsonb(p)| p),
+        network_links: links.map(|Jsonb(l)| l),
         collected_at,
     }))
 }
@@ -333,6 +425,58 @@ mod tests {
         assert_eq!(c.cpu.as_deref(), Some("Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz"));
         assert_eq!(c.disks[0].free_gb, 100, "свободно не больше размера");
         assert_eq!(c.software.len(), 2, "повтор и пустое имя отброшены");
+    }
+
+    #[test]
+    fn printers_and_links_cleaning() {
+        let p = |name: &str, user: Option<&str>| DevicePrinter {
+            name: name.into(),
+            user: user.map(Into::into),
+            ip: Some(" 10.0.0.21 ".into()),
+            share_name: Some("x".into()),
+            ..Default::default()
+        };
+        let link = |kind: &str, target: &str| NetworkLink {
+            kind: kind.into(),
+            name: "Склад".into(),
+            target: target.into(),
+            user: None,
+        };
+        let r = HardwareInventory {
+            printers: Some(vec![
+                p("HP 305", None),
+                p("hp 305", None),
+                p("\\\\print01\\305-HP", Some("ivanov")),
+                p("\\\\print01\\305-HP", Some("petrov")),
+                p("\u{202E}", None),
+            ]),
+            network_links: Some(vec![
+                link("shortcut", "//fs01/sklad/"),
+                link("shortcut", "C:\\x"),
+                link("url", "\\\\x\\y"),
+                link("drive", "\\\\?\\C:\\x"),
+            ]),
+            ..Default::default()
+        };
+        let c = clean(&r);
+        let printers = c.printers.unwrap();
+        let names: Vec<(&str, Option<&str>)> = printers.iter().map(|p| (p.name.as_str(), p.user.as_deref())).collect();
+        assert_eq!(
+            names,
+            [("HP 305", None), ("\\\\print01\\305-HP", Some("ivanov")), ("\\\\print01\\305-HP", Some("petrov"))]
+        );
+        assert_eq!(printers[0].ip.as_deref(), Some("10.0.0.21"));
+        assert_eq!(host(Some("[FE80::1]")).as_deref(), Some("fe80::1"));
+        assert_eq!(host(Some("prn305.corp.local")).as_deref(), Some("prn305.corp.local"));
+        assert_eq!(host(Some("prn 305; drop")), None);
+        assert_eq!(host(Some("\\\\evil\\x")), None);
+        assert!(!printers[0].network && printers[1].network, "сетевой — по имени \\\\сервер\\очередь");
+        assert_eq!(printers[0].share_name, None, "без общего доступа имя общего ресурса не нужно");
+        let links = c.network_links.unwrap();
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(links[0].target, "\\\\fs01\\sklad");
+        let old = clean(&HardwareInventory::default());
+        assert_eq!((old.printers, old.network_links), (None, None), "старый агент — нет данных");
     }
 
     #[test]

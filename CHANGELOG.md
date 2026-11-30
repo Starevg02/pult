@@ -52,6 +52,24 @@ automatically.
 - Группы ресурсов должны быть в «Active Directory: изменения → Группы, куда можно добавлять»; ресурс с другой
   группой сохраняется с предупреждением.
 
+**Принтеры и сетевые ярлыки ПК в инвентаризации агента** (ADR-0008, этап Р1; агент только читает)
+
+- Агент для Windows присылает вместе с оборудованием принтеры ПК (имя, порт или IP порта TCP/IP, драйвер,
+  подключён ли с сервера печати `\\сервер\очередь`, по умолчанию ли, общий доступ и имя общего ресурса) и
+  сетевые ярлыки `.lnk` рабочего стола (общего и вошедших пользователей) и сетевые диски вошедших пользователей —
+  чтением реестра и файлов, без запуска процессов от имени пользователей. Рабочий стол — только локальная папка
+  профиля из `HKLM` (не ссылка); рабочий стол, перенаправленный на сервер, не читается. Пользователь без
+  определимого имени пропускается. Не больше 500 принтеров, 100 ярлыков и дисков на пользователя и 500 всего.
+- Карточка ПК: блоки «Принтеры» и «Сетевые ярлыки и диски». Агент старой версии их не присылает — «нет данных».
+- «Мои доступы», согласования и запрос доступа в заявке: подключён ли принтер на ПК сотрудника (очередь ресурса
+  или адрес принтера из «Оборудования»: IP или имя узла) и есть ли ярлык или диск на папку, внутри неё или выше —
+  «да», «нет» или «нет данных». Это только отметки: подключения и ярлыки задаёт сам пользователь, доступы по ним
+  не выдаются и не снимаются.
+- Пункт чек-листа «Подключить принтеры кабинета» показывает, какие принтеры кабинета уже есть на ПК сотрудника.
+- «Настройки → Принтеры и группы»: сверка с очередями сервера печати (ПК с агентом и общими принтерами) — очередь
+  есть, очереди нет, IP очереди другой, очередь найдена по IP под другим именем; очереди без принтера в
+  «Оборудовании» — отдельным списком с группой `PRN-…` (с «Проверить в AD» — есть ли группа).
+
 ### English
 
 **Access robot: granting and revoking access** (ADR-0008, stage R1)
@@ -93,6 +111,24 @@ automatically.
 - Resource groups must be listed in "Active Directory: changes → Groups that accounts may be added to"; a resource
   with another group is saved with a warning.
 
+**PC printers and network shortcuts in the agent inventory** (ADR-0008, stage R1; the agent only reads)
+
+- The Windows agent now reports, together with the hardware, the PC printers (name, port or TCP/IP port address,
+  driver, whether it is connected from a print server `\\server\queue`, default, sharing and share name), `.lnk`
+  network shortcuts on the desktop (public and of signed-in users) and network drives of signed-in users. It reads
+  the registry and files only and starts no processes as users. The desktop is only the local profile folder from
+  `HKLM` (not a link); a desktop redirected to a server is not read. A user whose name cannot be resolved is
+  skipped. At most 500 printers, 100 shortcuts and drives per user and 500 in total.
+- PC card: "Printers" and "Network shortcuts and drives". Older agents do not send them: "no data".
+- "My access", approvals and the access request in a ticket show whether the printer is connected on the employee's
+  PC (resource queue or printer address from Assets: IP or host name) and whether there is a shortcut or drive for
+  the folder, inside it or above it: "yes", "no" or "no data". These are marks only: the user creates connections
+  and shortcuts themselves, so no access is granted or removed based on them.
+- The checklist item "Connect the office printers" shows which office printers are already on the employee's PC.
+- "Settings → Printers and groups": matching against print server queues (a PC with the agent and shared printers):
+  queue exists, no queue, queue IP differs, queue found by IP under another name; queues without a printer in Assets
+  are listed separately with their `PRN-…` group ("Check in AD" shows whether the group exists).
+
 ### 中文
 
 **执行机器人：授予和收回访问**（ADR-0008，阶段 R1）
@@ -123,6 +159,21 @@ automatically.
   - 负责人清除请求中的日期即可无限期批准。员工每小时最多收回自己的 20 项访问。机器人设置表单不会启动已停止的
     机器人——请使用“启动机器人”。
 - 资源组必须列在“AD 目录：写入 → 允许将账户添加到的组”中；使用其他组的资源可以保存，但会显示警告。
+
+**代理清单中的电脑打印机和网络快捷方式**（ADR-0008，阶段 R1；代理只读取）
+
+- Windows 代理随硬件信息一起报告电脑打印机（名称、端口或 TCP/IP 端口地址、驱动程序、是否从打印服务器
+  `\\服务器\队列` 连接、是否默认、共享及共享名），以及桌面（公共桌面和已登录用户桌面）上的 `.lnk` 网络快捷方式
+  和已登录用户的网络驱动器。仅读取注册表和文件，不以用户身份启动进程。桌面仅取自 `HKLM` 中的本地配置文件夹
+  （不能是链接）；重定向到服务器的桌面不读取。无法确定名称的用户被跳过。最多 500 台打印机，每个用户最多 100 个
+  快捷方式和驱动器，总计最多 500 个。
+- 电脑卡片：“打印机”和“网络快捷方式和驱动器”。旧版本代理不发送这些信息，显示“无数据”。
+- “我的访问权限”、审批和工单中的访问请求显示员工电脑上是否已连接该打印机（资源队列或资产中的打印机地址：IP 或
+  主机名），以及是否有指向该文件夹、其内部或其上级文件夹的快捷方式或驱动器：“是”“否”或“无数据”。这些仅是标记：
+  连接和快捷方式由用户自己创建，不会据此授予或收回访问权限。
+- 检查项“连接办公室打印机”显示员工电脑上已有哪些办公室打印机。
+- “设置 → 打印机和组”：与打印服务器队列比对（安装代理并有共享打印机的电脑）——队列存在、没有队列、队列 IP 不同、
+  按 IP 找到但名称不同；资产中没有对应打印机的队列单独列出，并附 `PRN-…` 组（“在 AD 中检查”显示该组是否存在）。
 
 ## 0.3.2 — объекты AD из заявки и исправления аудита · AD objects from a ticket and audit fixes · 工单中的 AD 对象操作与审计修复
 

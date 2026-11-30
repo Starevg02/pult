@@ -21,6 +21,7 @@ pub mod kb;
 pub mod monitoring;
 pub mod notify;
 pub mod objects;
+pub mod pc_inventory;
 pub mod printers;
 pub mod public;
 pub mod reports;

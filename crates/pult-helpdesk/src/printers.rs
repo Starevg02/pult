@@ -4,13 +4,21 @@
 //!   (`\\сервер\очередь`), группа AD (`PRN-<очередь>`).
 //! - Таблица для владельца: предлагаемая очередь `<кабинет>-<модель>` латиницей и группа `PRN-<очередь>`;
 //!   выгрузка CSV (для принт-сервера и `deploy/ad/new-printer-groups.ps1`), значения с `= + - @` экранируются.
-//! - Сверка «Оборудование ↔ группы» — чтением AD учёткой чтения; с очередями принт-сервера не сверяется.
-//! - Пункт чек-листа `printers.room`: принтеры кабинета сотрудника (модель, IP) — в тексте пункта.
+//! - Сверка «Оборудование ↔ группы» — чтением AD учёткой чтения.
+//! - Сверка «Оборудование ↔ очереди сервера печати»: сервер печати — ПК с агентом, у которого есть принтеры с
+//!   общим доступом (инвентаризация агента). Очередь без принтера в «Оборудовании», принтер без очереди,
+//!   IP порта очереди не тот, что в «Оборудовании».
+//! - Пункт чек-листа `printers.room`: принтеры кабинета сотрудника (модель, IP) — в тексте пункта; какие из них
+//!   уже есть на ПК сотрудника — по инвентаризации ([`room_printers`]).
 
-use crate::{access, objects, tickets::T};
+use crate::{
+    access, objects,
+    pc_inventory::{self, PrinterTarget, unc_host},
+    tickets::{T, Who},
+};
 use axum::{
     Json,
-    extract::{FromRef, Query, State},
+    extract::{FromRef, Path, Query, State},
     http::header,
     response::{IntoResponse, Response},
 };
@@ -22,7 +30,7 @@ use pult_core::{
 use pult_directory::groups::{Found, Groups};
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
-use std::collections::HashSet;
+use std::{collections::HashSet, net::IpAddr};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -43,7 +51,7 @@ where
     S: Clone + Send + Sync + 'static,
     Core: FromRef<S>,
 {
-    OpenApiRouter::new().routes(routes!(list_printers)).routes(routes!(export_printers))
+    OpenApiRouter::new().routes(routes!(list_printers)).routes(routes!(export_printers)).routes(routes!(room_printers))
 }
 
 // ------------------------------------------------------------------ Имена очередей и групп
@@ -184,6 +192,30 @@ pub struct PrinterRow {
     /// пусто — не проверялось.
     pub ad: Option<String>,
     pub found_dn: Option<String>,
+    /// Сверка с очередями серверов печати: `ok`; `ip_mismatch` — IP порта очереди не тот; `other_name` —
+    /// очередь с тем же IP, но другим именем; `missing` — очереди нет; пусто — серверов печати с агентом нет.
+    pub server: Option<String>,
+    /// Найденная очередь: `\\сервер\очередь`.
+    pub server_queue: Option<String>,
+    /// IP порта найденной очереди.
+    pub server_ip: Option<String>,
+}
+
+/// Очередь с общим доступом на сервере печати (из инвентаризации агента).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ServerQueue {
+    /// Имя сервера печати (ПК с агентом).
+    pub server: String,
+    pub queue: String,
+    pub ip: Option<String>,
+    pub driver: Option<String>,
+    /// Ожидаемая группа: `PRN-<очередь>`.
+    pub group: Option<String>,
+    /// Сверка группы с AD: `found` — есть, `absent` — нет; пусто — не проверялось.
+    pub ad: Option<String>,
+    /// Адреса самого сервера печати (для очереди из карточки вида `\\10.0.0.5\очередь`).
+    #[serde(skip)]
+    pub server_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -193,6 +225,10 @@ pub struct PrinterTable {
     pub has_type: bool,
     /// Группы проверены в AD.
     pub checked: bool,
+    /// Серверы печати по инвентаризации агента: ПК с принтерами с общим доступом.
+    pub servers: Vec<String>,
+    /// Очереди серверов печати, которым нет принтера в «Оборудовании» (ни по имени, ни по IP).
+    pub orphan_queues: Vec<ServerQueue>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -279,8 +315,16 @@ async fn build(core: &Core, check: bool) -> ApiResult<PrinterTable> {
             resource_id: r.resource_id,
             ad: None,
             found_dn: None,
+            server: None,
+            server_queue: None,
+            server_ip: None,
         });
     }
+    let queues = server_queues(core).await?;
+    let mut servers: Vec<String> = queues.iter().map(|q| q.server.clone()).collect();
+    servers.sort_by_key(|s| s.to_lowercase());
+    servers.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let mut orphan_queues = reconcile(&mut rows, queues);
     let mut checked = false;
     if check && let Some(g) = Groups::open(core).await? {
         // Все группы — одним подключением к DC: группа из карточки (DN) или предлагаемое имя.
@@ -293,7 +337,16 @@ async fn build(core: &Core, check: bool) -> ApiResult<PrinterTable> {
                 _ => None,
             })
             .collect();
-        let found = g.resolve_all(&asks.iter().map(|(_, _, s)| s.clone()).collect::<Vec<_>>()).await?;
+        // Группы очередей без принтера — тем же подключением.
+        let orphan_asks: Vec<(usize, String)> =
+            orphan_queues.iter().enumerate().filter_map(|(i, q)| Some((i, q.group.clone()?))).collect();
+        let mut names: Vec<String> = asks.iter().map(|(_, _, s)| s.clone()).collect();
+        names.extend(orphan_asks.iter().map(|(_, g)| g.clone()));
+        let mut found = g.resolve_all(&names).await?;
+        let orphan_found = found.split_off(asks.len().min(found.len()));
+        for ((i, _), f) in orphan_asks.into_iter().zip(orphan_found) {
+            orphan_queues[i].ad = Some(if matches!(f, Found::One(_)) { "found" } else { "absent" }.into());
+        }
         for ((i, by_dn, _), f) in asks.into_iter().zip(found) {
             let row = &mut rows[i];
             match (by_dn, f) {
@@ -308,7 +361,86 @@ async fn build(core: &Core, check: bool) -> ApiResult<PrinterTable> {
         }
         checked = true;
     }
-    Ok(PrinterTable { rows, has_type, checked })
+    Ok(PrinterTable { rows, has_type, checked, servers, orphan_queues })
+}
+
+/// Очереди с общим доступом на ПК с агентом (серверы печати), не больше [`MAX_ROWS`].
+async fn server_queues(core: &Core) -> ApiResult<Vec<ServerQueue>> {
+    type Row = (String, Vec<String>, sqlx::types::Json<pc_inventory::Printer>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT d.hostname, ARRAY(SELECT host(a) FROM unnest(d.ip_addrs) a), p.v
+           FROM device_inventory i
+           JOIN devices d ON d.id = i.device_id AND d.is_active
+           CROSS JOIN LATERAL jsonb_array_elements(i.printers) AS p(v)
+          WHERE i.printers IS NOT NULL AND p.v->>'shared' = 'true'
+          ORDER BY lower(d.hostname)
+          LIMIT $1",
+    )
+    .bind(MAX_ROWS)
+    .fetch_all(&core.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(server, server_ips, sqlx::types::Json(p))| {
+            let queue = p.share()?.to_string();
+            Some(ServerQueue {
+                ip: p.address(),
+                driver: p.driver.clone(),
+                group: group_name(&queue),
+                ad: None,
+                server,
+                queue,
+                server_ips,
+            })
+        })
+        .collect())
+}
+
+/// Сверка принтеров «Оборудования» с очередями серверов печати. Очередь принтера — из карточки
+/// (`\\сервер\очередь`: тогда только на этом сервере; сервер указан адресом IP — сравнивается с адресами
+/// сервера печати) или предлагаемая; не нашлась по имени — ищется по адресу принтера (IP или короткое имя узла).
+/// Возвращает очереди, которым принтера не нашлось. Серверов печати нет — строки не трогаются.
+pub fn reconcile(rows: &mut [PrinterRow], queues: Vec<ServerQueue>) -> Vec<ServerQueue> {
+    if queues.is_empty() {
+        return Vec::new();
+    }
+    let short = |h: &str| h.split('.').next().unwrap_or(h).to_lowercase();
+    let mut used = vec![false; queues.len()];
+    for r in rows.iter_mut() {
+        let host = r.queue.as_deref().and_then(unc_host);
+        let name = r.queue.as_deref().map(queue_name).filter(|q| !q.is_empty()).or(r.proposed_queue.as_deref());
+        let host_ip = host.as_deref().and_then(|h| h.parse::<IpAddr>().ok());
+        let on_server = |q: &ServerQueue| match (host.as_deref(), host_ip) {
+            (None, _) => true,
+            (Some(_), Some(ip)) => q.server_ips.iter().any(|a| a.parse::<IpAddr>().ok() == Some(ip)),
+            (Some(h), None) => short(&q.server) == h,
+        };
+        let by_name = name.and_then(|n| queues.iter().position(|q| on_server(q) && q.queue.eq_ignore_ascii_case(n)));
+        let ip = r.ip.as_deref().and_then(pc_inventory::addr_key);
+        let qkey = |q: &ServerQueue| q.ip.as_deref().and_then(pc_inventory::addr_key);
+        let by_ip = || {
+            let ip = ip.as_deref()?;
+            queues.iter().position(|q| qkey(q).as_deref() == Some(ip))
+        };
+        let (found, status) = match by_name {
+            Some(i) => {
+                let mismatch = matches!((ip.as_deref(), qkey(&queues[i]).as_deref()),
+                    (Some(a), Some(b)) if a != b && pc_inventory::same_kind(a, b));
+                (Some(i), if mismatch { "ip_mismatch" } else { "ok" })
+            }
+            None => match by_ip() {
+                Some(i) => (Some(i), "other_name"),
+                None => (None, "missing"),
+            },
+        };
+        r.server = Some(status.into());
+        if let Some(i) = found {
+            used[i] = true;
+            r.server_queue = Some(format!("\\\\{}\\{}", queues[i].server, queues[i].queue));
+            r.server_ip = queues[i].ip.clone();
+        }
+    }
+    queues.into_iter().zip(used).filter(|(_, u)| !u).map(|(q, _)| q).collect()
 }
 
 /// Принтеры из «Оборудования»: предлагаемые очереди и группы, сверка с группами AD.
@@ -372,37 +504,57 @@ async fn export_printers(State(core): State<Core>, user: CurrentUser) -> Result<
 
 // ------------------------------------------------------------------ Пункт чек-листа
 
-/// Текст пункта «Подключить принтеры кабинета»: кабинет — из заявки или карточки сотрудника, принтеры — из
-/// «Оборудования» (модель, IP). Кабинет не известен — текст как есть.
-pub(crate) async fn room_title(tx: &mut Transaction<'_, Postgres>, t: &T, title: &str) -> ApiResult<String> {
-    let room: Option<String> = sqlx::query_scalar(
+/// Принтер кабинета из «Оборудования».
+#[derive(Debug, sqlx::FromRow)]
+struct RoomAsset {
+    id: Uuid,
+    name: String,
+    model: Option<String>,
+    ip: Option<String>,
+    queue: Option<String>,
+}
+
+/// Кабинет сотрудника: из заявки или его карточки.
+async fn room_of(ex: impl sqlx::PgExecutor<'_>, t: &T) -> ApiResult<Option<String>> {
+    Ok(sqlx::query_scalar(
         "SELECT coalesce(nullif(trim(t.contact_room), ''), nullif(trim(p.room), ''))
            FROM tickets t LEFT JOIN persons p ON p.id = t.requester_id WHERE t.id = $1",
     )
     .bind(t.id)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(ex)
     .await?
-    .flatten();
-    let Some(room) = room else { return Ok(title.to_string()) };
-    let printers: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT a.name, nullif(trim(a.attributes->>'model'), ''), nullif(trim(a.attributes->>'ip'), '')
+    .flatten())
+}
+
+/// Принтеры кабинета (площадка заявки или без площадки), не больше 20.
+async fn room_assets(ex: impl sqlx::PgExecutor<'_>, t: &T, room: &str) -> ApiResult<Vec<RoomAsset>> {
+    Ok(sqlx::query_as(
+        "SELECT a.id, a.name, nullif(trim(a.attributes->>'model'), '') AS model,
+                nullif(trim(a.attributes->>'ip'), '') AS ip, nullif(trim(a.attributes->>'queue'), '') AS queue
            FROM assets a JOIN asset_types ty ON ty.id = a.type_id AND ty.code = $1
           WHERE lower(trim(a.room)) = lower($2) AND a.status <> 'retired'
             AND ($3::uuid IS NULL OR a.site_id IS NULL OR a.site_id = $3)
           ORDER BY a.name LIMIT 20",
     )
     .bind(TYPE_CODE)
-    .bind(&room)
+    .bind(room)
     .bind(t.site_id)
-    .fetch_all(&mut **tx)
-    .await?;
+    .fetch_all(ex)
+    .await?)
+}
+
+/// Текст пункта «Подключить принтеры кабинета»: кабинет — из заявки или карточки сотрудника, принтеры — из
+/// «Оборудования» (модель, IP). Кабинет не известен — текст как есть.
+pub(crate) async fn room_title(tx: &mut Transaction<'_, Postgres>, t: &T, title: &str) -> ApiResult<String> {
+    let Some(room) = room_of(&mut **tx, t).await? else { return Ok(title.to_string()) };
+    let printers = room_assets(&mut **tx, t, &room).await?;
     let list = if printers.is_empty() {
         let s: LocaleSettings = settings::load(&mut **tx).await?;
         tr_to(Lang::parse(&s.default_locale), "в «Оборудовании» принтеров нет").into_owned()
     } else {
         printers
             .iter()
-            .map(|(name, model, ip)| {
+            .map(|RoomAsset { name, model, ip, .. }| {
                 let m = model.as_deref().unwrap_or(name);
                 match ip {
                     Some(ip) => format!("{m} ({ip})"),
@@ -413,6 +565,60 @@ pub(crate) async fn room_title(tx: &mut Transaction<'_, Postgres>, t: &T, title:
             .join("; ")
     };
     Ok(format!("{title} {room}: {list}").chars().take(300).collect())
+}
+
+/// Принтер кабинета и есть ли он на ПК сотрудника.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoomPrinter {
+    pub asset_id: Uuid,
+    pub name: String,
+    pub model: Option<String>,
+    pub ip: Option<String>,
+    /// Очередь из карточки (`\\сервер\очередь`).
+    pub queue: Option<String>,
+    /// Подключён на ПК сотрудника (по очереди или IP); пусто — нет данных.
+    pub on_pc: Option<bool>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoomPrinters {
+    /// Кабинет сотрудника; пусто — не указан ни в заявке, ни в карточке.
+    pub room: Option<String>,
+    pub printers: Vec<RoomPrinter>,
+}
+
+/// Принтеры кабинета сотрудника для пункта «Подключить принтеры кабинета»: какие уже есть на его ПК по
+/// инвентаризации агента (сотрудник — заявитель).
+#[utoipa::path(get, path = "/api/helpdesk/tickets/{number}/room-printers", tag = "helpdesk",
+    params(("number" = i64, Path)), responses((status = 200, body = RoomPrinters)))]
+async fn room_printers(
+    State(core): State<Core>,
+    user: CurrentUser,
+    Path(number): Path<i64>,
+) -> ApiResult<Json<RoomPrinters>> {
+    let who = Who::from_user(&user);
+    if !who.engineer {
+        return Err(ApiError::Forbidden);
+    }
+    let t = access::visible(&core, &who, number).await?;
+    let Some(room) = room_of(&core.db, &t).await? else {
+        return Ok(Json(RoomPrinters { room: None, printers: Vec::new() }));
+    };
+    let assets = room_assets(&core.db, &t, &room).await?;
+    let persons: Vec<Uuid> = t.requester_id.into_iter().collect();
+    let pcs = pc_inventory::load(&core.db, &persons).await?;
+    let pc = t.requester_id.and_then(|p| pcs.get(&p));
+    let printers = assets
+        .into_iter()
+        .map(|a| {
+            let mut target = PrinterTarget::default();
+            target.add_queue(a.queue.as_deref());
+            target.add_ip(a.ip.as_deref());
+            let on_pc = pc.filter(|_| !target.is_empty()).and_then(|pc| pc.has_printer(&target));
+            RoomPrinter { asset_id: a.id, name: a.name, model: a.model, ip: a.ip, queue: a.queue, on_pc }
+        })
+        .collect();
+    Ok(Json(RoomPrinters { room: Some(room), printers }))
 }
 
 #[cfg(test)]
@@ -453,6 +659,89 @@ mod tests {
         assert!(d.len() <= QUEUE_MAX && d.ends_with("-2"), "{d}");
     }
 
+    fn row(queue: Option<&str>, proposed: &str, ip: Option<&str>) -> PrinterRow {
+        PrinterRow {
+            asset_id: Uuid::nil(),
+            name: proposed.into(),
+            site_name: None,
+            room: None,
+            model: None,
+            ip: ip.map(Into::into),
+            mac: None,
+            queue: queue.map(Into::into),
+            group_dn: None,
+            proposed_queue: Some(proposed.into()),
+            proposed_group: group_name(proposed),
+            resource_id: None,
+            ad: None,
+            found_dn: None,
+            server: None,
+            server_queue: None,
+            server_ip: None,
+        }
+    }
+
+    fn sq(server: &str, queue: &str, ip: Option<&str>) -> ServerQueue {
+        ServerQueue {
+            server: server.into(),
+            queue: queue.into(),
+            ip: ip.map(Into::into),
+            driver: None,
+            group: group_name(queue),
+            ad: None,
+            server_ips: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn print_server_reconciliation() {
+        let mut rows = vec![
+            row(None, "305-HP", Some("10.0.0.21")),
+            row(Some("\\\\print02.corp.local\\306-HP"), "306-HP", Some("10.0.0.22")),
+            row(None, "307-Kyocera", Some("10.0.0.23")),
+            row(None, "308-HP", Some("10.0.0.24")),
+            row(None, "309-HP", None),
+        ];
+        let queues = vec![
+            sq("PRINT01", "305-hp", Some("10.0.0.21")),
+            sq("PRINT01", "306-HP", Some("10.0.0.22")),
+            sq("PRINT02", "306-HP", Some("10.0.0.99")),
+            sq("PRINT01", "Kyocera-307", Some("10.0.0.23")),
+            sq("PRINT01", "Бухгалтерия", None),
+        ];
+        let orphans = reconcile(&mut rows, queues);
+        let st: Vec<Option<&str>> = rows.iter().map(|r| r.server.as_deref()).collect();
+        assert_eq!(st, [Some("ok"), Some("ip_mismatch"), Some("other_name"), Some("missing"), Some("missing")]);
+        assert_eq!(rows[0].server_queue.as_deref(), Some("\\\\PRINT01\\305-hp"), "имя без учёта регистра");
+        assert_eq!(
+            (rows[1].server_queue.as_deref(), rows[1].server_ip.as_deref()),
+            (Some("\\\\PRINT02\\306-HP"), Some("10.0.0.99")),
+            "очередь из карточки — только на своём сервере"
+        );
+        assert_eq!(rows[2].server_queue.as_deref(), Some("\\\\PRINT01\\Kyocera-307"), "найдена по IP");
+        let left: Vec<(&str, &str)> = orphans.iter().map(|q| (q.server.as_str(), q.queue.as_str())).collect();
+        assert_eq!(left, [("PRINT01", "306-HP"), ("PRINT01", "Бухгалтерия")], "очереди без принтера");
+        assert_eq!(orphans[0].group.as_deref(), Some("PRN-306-HP"));
+        // Очередь из карточки по адресу сервера; адрес принтера — имя узла.
+        let mut rows = vec![
+            row(Some("\\\\10.0.0.5\\305-HP"), "305-HP", Some("10.0.0.21")),
+            row(Some("\\\\10.0.0.6\\306-HP"), "306-HP", None),
+            row(None, "307-HP", Some("prn307.corp.local")),
+        ];
+        let mut a = sq("PRINT01", "305-HP", Some("10.0.0.21"));
+        a.server_ips = vec!["10.0.0.5".into()];
+        let mut b = sq("PRINT01", "306-HP", None);
+        b.server_ips = vec!["10.0.0.5".into()];
+        let c = sq("PRINT01", "Kyocera-307", Some("PRN307"));
+        let orphans = reconcile(&mut rows, vec![a, b, c]);
+        let st: Vec<Option<&str>> = rows.iter().map(|r| r.server.as_deref()).collect();
+        assert_eq!(st, [Some("ok"), Some("missing"), Some("other_name")], "{orphans:?}");
+        // Серверов печати нет — сверки нет.
+        let mut rows = vec![row(None, "305-HP", None)];
+        assert!(reconcile(&mut rows, Vec::new()).is_empty());
+        assert_eq!(rows[0].server, None);
+    }
+
     #[test]
     fn csv_escapes_formulas() {
         assert_eq!(csv_cell("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
@@ -476,6 +765,9 @@ mod tests {
             resource_id: None,
             ad: None,
             found_dn: None,
+            server: None,
+            server_queue: None,
+            server_ip: None,
         };
         let csv = to_csv(&[row]);
         let line = csv.lines().nth(1).unwrap();

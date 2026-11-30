@@ -47,6 +47,7 @@ impl run::Host for WindowsHost {
     fn inventory(&self) -> Option<HardwareInventory> {
         const BIOS: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
         const CPU: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
+        let users = sys::loaded_users();
         let smb = sys::smbios().map(|t| inventory::parse_smbios(&t)).unwrap_or_default();
         // Тот же SMBIOS, разобранный Windows, — если таблицу прочитать не вышло.
         let bios = |name: &str| sys::reg_string(HKEY_LOCAL_MACHINE, BIOS, name).filter(|s| !inventory::placeholder(s));
@@ -60,6 +61,9 @@ impl run::Host for WindowsHost {
             memory_mb: sys::installed_memory_mb(),
             disks: sys::fixed_disks(),
             software: inventory::software(sys::uninstall_entries()),
+            // Только чтение реестра и ярлыков рабочего стола (агент от имени пользователей ничего не запускает).
+            printers: Some(sys::printers(&users)),
+            network_links: Some(sys::network_links(&users)),
         })
     }
 

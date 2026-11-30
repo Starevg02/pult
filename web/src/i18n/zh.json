@@ -797,6 +797,17 @@
         "found": "已找到，未设置",
         "missing": "组不存在",
         "absent": "需要创建"
+      },
+      "server": "打印服务器",
+      "servers": "代理报告的打印服务器：{{list}}。比对：先按名称匹配打印队列，否则按 IP。",
+      "noServers": "没有安装代理的打印服务器：在打印服务器上运行代理后即可比对队列。",
+      "orphans": "资产中没有对应打印机的队列（{{n}}）",
+      "driver": "驱动程序",
+      "serverState": {
+        "ok": "队列存在",
+        "ip_mismatch": "队列 IP 不同",
+        "other_name": "队列名称不同",
+        "missing": "没有队列"
       }
     }
   },
@@ -1172,6 +1183,11 @@
       "speed": "速度",
       "quality": "解决质量",
       "courtesy": "礼貌"
+    },
+    "roomPrinters": {
+      "onPc": "员工电脑上已有",
+      "notOnPc": "员工电脑上没有",
+      "unknown": "电脑无数据"
     }
   },
   "bulk": {
@@ -1666,7 +1682,13 @@
     "robotQueued": "机器人将授予访问",
     "retry": "重试",
     "reset": "重置步骤",
-    "resetHint": "步骤卡住（扩展无响应，清单项不会被勾选）：以错误结束并删除清单项。"
+    "resetHint": "步骤卡住（扩展无响应，清单项不会被勾选）：以错误结束并删除清单项。",
+    "printerConnected": "员工电脑上已连接该打印机",
+    "printerMissing": "员工电脑上未连接该打印机",
+    "printerUnknown": "打印机是否已连接：员工电脑无数据",
+    "shortcutPresent": "员工电脑上有该文件夹的快捷方式",
+    "shortcutMissing": "员工电脑上没有该文件夹的快捷方式",
+    "shortcutUnknown": "文件夹快捷方式：员工电脑无数据"
   },
   "directory": {
     "confirm": "确认",
@@ -1857,6 +1879,24 @@
       "col": {
         "name": "程序",
         "version": "版本"
+      }
+    },
+    "printers": {
+      "title": "打印机（{{n}}）",
+      "none": "代理未报告打印机（旧版本或非 Windows）。",
+      "empty": "没有打印机。",
+      "default": "默认",
+      "shared": "共享名：{{name}}",
+      "user": "由 {{user}} 连接"
+    },
+    "links": {
+      "title": "网络快捷方式和驱动器（{{n}}）",
+      "none": "代理未报告网络快捷方式（旧版本或非 Windows）。",
+      "empty": "没有网络快捷方式或驱动器。",
+      "common": "公共桌面",
+      "kind": {
+        "shortcut": "快捷方式",
+        "drive": "网络驱动器"
       }
     }
   },

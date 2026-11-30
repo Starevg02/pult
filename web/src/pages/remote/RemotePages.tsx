@@ -176,6 +176,61 @@ function Inventory({ inv }: { inv: DeviceInventory }) {
   );
 }
 
+/** Принтеры ПК и сетевые ярлыки и диски вошедших пользователей (агент только читает). */
+function Peripherals({ inv }: { inv: DeviceInventory }) {
+  const { t } = useTranslation();
+  const printers = inv.printers;
+  const links = inv.network_links;
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <Card className="p-4">
+        <h2 className="mb-2 text-sm font-semibold">{t("remote.printers.title", { n: printers?.length ?? 0 })}</h2>
+        {printers == null ? (
+          <p className="text-sm text-muted">{t("remote.printers.none")}</p>
+        ) : printers.length === 0 ? (
+          <Empty>{t("remote.printers.empty")}</Empty>
+        ) : (
+          <ul className="max-h-96 divide-y divide-line overflow-y-auto text-sm">
+            {printers.map((p) => (
+              <li key={`${p.name}-${p.user ?? ""}`} className="py-1">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className={`min-w-0 flex-1 break-words ${p.network ? "font-mono text-xs" : ""}`}>{p.name}</span>
+                  {p.default && <Badge tone="accent">{t("remote.printers.default")}</Badge>}
+                  {p.shared && <Badge tone="ok">{t("remote.printers.shared", { name: p.share_name ?? p.name })}</Badge>}
+                </div>
+                <div className="text-xs text-muted">
+                  {[p.ip ?? p.port, p.driver, p.user && t("remote.printers.user", { user: p.user })].filter(Boolean).join(" · ")}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card className="p-4">
+        <h2 className="mb-2 text-sm font-semibold">{t("remote.links.title", { n: links?.length ?? 0 })}</h2>
+        {links == null ? (
+          <p className="text-sm text-muted">{t("remote.links.none")}</p>
+        ) : links.length === 0 ? (
+          <Empty>{t("remote.links.empty")}</Empty>
+        ) : (
+          <ul className="max-h-96 divide-y divide-line overflow-y-auto text-sm">
+            {links.map((l) => (
+              <li key={`${l.kind}-${l.name}-${l.user ?? ""}`} className="py-1">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="min-w-0 flex-1 break-words">{l.name}</span>
+                  <span className="text-xs text-muted">{dyn(t, `remote.links.kind.${l.kind}`)}</span>
+                </div>
+                <div className="font-mono text-xs text-muted break-all">{l.target}</div>
+                <div className="text-xs text-muted">{l.user ?? t("remote.links.common")}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
+  );
+}
+
 export function ComputersPage() {
   const { t, i18n } = useTranslation();
   const [q, setQ] = useState("");
@@ -327,7 +382,10 @@ export function DevicePage() {
         </Card>
       </div>
       {c.inventory ? (
-        <Inventory inv={c.inventory} />
+        <>
+          <Inventory inv={c.inventory} />
+          <Peripherals inv={c.inventory} />
+        </>
       ) : (
         <Card className="p-4">
           <h2 className="mb-1 text-sm font-semibold">{t("remote.hw.title")}</h2>

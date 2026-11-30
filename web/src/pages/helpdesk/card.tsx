@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { api, ok, type EngineerView, type FoundObject, type Person, type ResponseTemplate, type TicketDetail } from "../../api/client";
+import { api, ok, type EngineerView, type FoundObject, type Person, type ResponseTemplate, type RoomPrinters, type TicketDetail } from "../../api/client";
 import { dueText, IMPACTS, OBJECT_KINDS, URGENCIES, useCloseCodes, useGroups, usePersonAssets, useTicketMutation } from "./cardUtil";
 import { formatDate } from "../../format";
 import { Badge, Button, ErrorBox, Input, Select } from "../../ui";
@@ -214,6 +214,26 @@ export function Watchers({ d }: { d: TicketDetail }) {
   );
 }
 
+/** Пункт «Подключить принтеры кабинета»: какие принтеры кабинета уже есть на ПК сотрудника (инвентаризация агента). */
+function RoomPrintersHint({ number }: { number: number }) {
+  const { t } = useTranslation();
+  const q = useQuery({
+    queryKey: ["room-printers", number],
+    queryFn: () => ok<RoomPrinters>(api.GET("/api/helpdesk/tickets/{number}/room-printers", { params: { path: { number } } })),
+  });
+  if (!q.data || q.data.printers.length === 0) return null;
+  return (
+    <ul className="mt-0.5 text-xs">
+      {q.data.printers.map((p) => (
+        <li key={p.asset_id} className={p.on_pc ? "text-ok" : "text-muted"}>
+          {p.model ?? p.name}
+          {p.ip && ` (${p.ip})`}: {p.on_pc == null ? t("card.roomPrinters.unknown") : p.on_pc ? t("card.roomPrinters.onPc") : t("card.roomPrinters.notOnPc")}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Checklist({ d }: { d: TicketDetail }) {
   const { t, i18n } = useTranslation();
   const n = d.ticket.number;
@@ -246,6 +266,7 @@ export function Checklist({ d }: { d: TicketDetail }) {
             <span className="min-w-0 flex-1">
               <span className={i.done_at ? "text-muted line-through" : ""}>{i.title}</span>
               {!i.is_required && <span className="text-xs text-muted"> · {t("card.optional")}</span>}
+              {d.can_work && i.action === "printers.room" && !i.done_at && <RoomPrintersHint number={n} />}
               {(i.assignee_name || i.done_by_name) && (
                 <span className="block text-xs text-muted">
                   {i.assignee_name}

@@ -105,6 +105,57 @@ pub struct HardwareInventory {
     /// Программы из «Программы и компоненты» (без системных компонентов и обновлений).
     #[serde(default)]
     pub software: Vec<InstalledSoftware>,
+    /// Принтеры ПК: установленные на ПК и подключённые вошедшими пользователями с сервера печати.
+    /// `None` — агент старой версии их не собирает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printers: Option<Vec<DevicePrinter>>,
+    /// Сетевые ярлыки рабочего стола (общего и вошедших пользователей) и сетевые диски вошедших
+    /// пользователей. `None` — агент старой версии их не собирает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_links: Option<Vec<NetworkLink>>,
+}
+
+/// Принтер ПК. На сервере печати очереди с общим доступом — `shared` и `share_name`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DevicePrinter {
+    /// Имя принтера; подключённый с сервера печати — `\\сервер\очередь`.
+    pub name: String,
+    /// Порт: `IP_10.0.0.21`, `USB001`, `WSD-…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// Адрес принтера для порта TCP/IP: IPv4, IPv6 или имя узла (`HostName` порта).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    /// Подключён с сервера печати (`\\сервер\очередь`).
+    #[serde(default)]
+    pub network: bool,
+    /// Принтер по умолчанию у вошедшего пользователя.
+    #[serde(default)]
+    pub default: bool,
+    /// Общий доступ: этот ПК — сервер печати для очереди `share_name`.
+    #[serde(default)]
+    pub shared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_name: Option<String>,
+    /// Подключение пользователя (имя входа); пусто — принтер всего ПК.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+/// Сетевой ярлык на рабочем столе или сетевой диск.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct NetworkLink {
+    /// `shortcut` — ярлык `.lnk`, `drive` — сетевой диск.
+    pub kind: String,
+    /// Имя ярлыка без `.lnk` или буква диска (`Z:`).
+    pub name: String,
+    /// Цель: `\\сервер\папка\…`.
+    pub target: String,
+    /// Чей ярлык или диск (имя входа); пусто — общий рабочий стол.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// Локальный диск.
@@ -313,6 +364,25 @@ mod tests {
             "sessions": [{"id": 1, "station": "Console", "state": "active", "user": "u", "domain": null, "client_name": null}]});
         let r: AgentReport = serde_json::from_value(j).unwrap();
         assert!(r.fqdn.is_none() && r.ip_addrs.is_empty() && r.sessions[0].logon_at.is_none());
+    }
+
+    #[test]
+    fn printers_and_links_are_optional() {
+        // Агент без принтеров и ярлыков: поля не пишутся и читаются как «нет данных».
+        let inv = HardwareInventory { model: Some("X".into()), ..Default::default() };
+        let j = serde_json::to_value(&inv).unwrap();
+        assert!(j.get("printers").is_none() && j.get("network_links").is_none(), "{j}");
+        let back: HardwareInventory = serde_json::from_value(j).unwrap();
+        assert_eq!((back.printers, back.network_links), (None, None));
+        // Пустой список — «принтеров нет», а не «нет данных».
+        let inv = HardwareInventory { printers: Some(vec![]), ..Default::default() };
+        assert_eq!(serde_json::to_value(&inv).unwrap()["printers"], serde_json::json!([]));
+        let j = serde_json::json!({"disks": [], "software": [], "printers": [{"name": "\\\\print01\\305-HP"}],
+            "network_links": [{"kind": "shortcut", "name": "Склад", "target": "\\\\fs01\\sklad"}]});
+        let inv: HardwareInventory = serde_json::from_value(j).unwrap();
+        let p = &inv.printers.unwrap()[0];
+        assert!(!p.network && !p.shared && p.ip.is_none(), "необязательные поля принтера");
+        assert_eq!(inv.network_links.unwrap()[0].user, None);
     }
 
     #[test]

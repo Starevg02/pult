@@ -251,6 +251,9 @@ impl run::Host for LinuxHost {
             memory_mb: std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| mem_total_mb(&t)),
             disks: run_cmd("df", &["-B1", "--output=target,size,avail"]).map(|t| parse_df(&t)).unwrap_or_default(),
             software: packages(),
+            // Принтеры и ярлыки рабочего стола собираются только на Windows.
+            printers: None,
+            network_links: None,
         })
     }
 

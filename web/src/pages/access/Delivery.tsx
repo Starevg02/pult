@@ -7,9 +7,18 @@ import { can, useMe } from "../../session";
 import { Badge, Button, ErrorBox } from "../../ui";
 import { dyn } from "../helpdesk/helpdeskUtil";
 
-/** Выдача: шаг робота, срок, ошибка, установлена ли программа. */
+/** «Есть на ПК сотрудника» по инвентаризации агента: да, нет, нет данных. */
+function OnPc({ value, yes, no, unknown }: { value?: boolean | null; yes: string; no: string; unknown: string }) {
+  return (
+    <div className={`mt-1 text-xs ${value ? "text-ok" : "text-muted"}`}>{value == null ? unknown : value ? yes : no}</div>
+  );
+}
+
+/** Выдача: шаг робота, срок, ошибка, есть ли на ПК сотрудника программа, принтер, ярлык папки. */
 export function Delivery({ r }: { r: AccessRequestView }) {
   const { t, i18n } = useTranslation();
+  // Проверка по ПК имеет смысл, когда доступ выдан или уже забран.
+  const pcCheck = r.status === "done" || r.status === "revoked";
   return (
     <>
       {r.delivery && (
@@ -33,6 +42,12 @@ export function Delivery({ r }: { r: AccessRequestView }) {
         <div className={`mt-1 text-xs ${r.program_installed ? "text-ok" : "text-muted"}`}>
           {r.program_installed ? t("access.programInstalled") : t("access.programMissing")}
         </div>
+      )}
+      {pcCheck && r.resource_kind === "printer" && (
+        <OnPc value={r.printer_connected} yes={t("access.printerConnected")} no={t("access.printerMissing")} unknown={t("access.printerUnknown")} />
+      )}
+      {pcCheck && r.resource_kind === "share" && r.resource_path && (
+        <OnPc value={r.shortcut_present} yes={t("access.shortcutPresent")} no={t("access.shortcutMissing")} unknown={t("access.shortcutUnknown")} />
       )}
       {r.error && <div className="mt-1 text-xs text-bad">{r.error}</div>}
     </>

@@ -499,6 +499,44 @@ async fn stage5_acceptance() {
     assert_eq!(hits[0]["version"], "132.0", "{hits}");
     let (_, hits) = eng1.get("/api/remote/software?q=zip").await;
     assert_eq!(hits.as_array().unwrap().len(), 0, "удалённая программа пропала: {hits}");
+    let (_, card) = eng1.get(&format!("/api/remote/devices/{ws_emp}")).await;
+    assert!(
+        card["inventory"]["printers"].is_null() && card["inventory"]["network_links"].is_null(),
+        "агент без принтеров и ярлыков — нет данных: {card}"
+    );
+    // Новый агент: принтеры ПК, сетевые ярлыки и диски вошедших пользователей.
+    sqlx::query("UPDATE device_inventory SET collected_at = now() - interval '25 hours'").execute(&pool).await.unwrap();
+    let mut r = with_inventory(json!([{"name": "Google Chrome", "version": "132.0"}]));
+    r["inventory"]["printers"] = json!([
+        {"name": "HP 305", "port": "IP_10.0.0.21", "ip": "10.0.0.21", "driver": "HP Universal Printing PCL 6",
+         "default": true},
+        {"name": "\\\\print01\\305-HP", "network": true, "user": "emp"},
+        {"name": "\\\\print01\\305-HP", "network": true, "user": "emp"},
+        {"name": "Fax", "shared": false, "share_name": "fax", "ip": "not an ip;", "future_field": 1}
+    ]);
+    r["inventory"]["network_links"] = json!([
+        {"kind": "shortcut", "name": "Склад", "target": "//fs01/sklad/", "user": null},
+        {"kind": "drive", "name": "Z:", "target": "\\\\fs01\\docs", "user": "emp"},
+        {"kind": "shortcut", "name": "Блокнот", "target": "C:\\Windows\\notepad.exe"},
+        {"kind": "url", "name": "Сайт", "target": "\\\\x\\y"}
+    ]);
+    let (code, body) = send(key_emp.clone(), r).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (_, card) = eng1.get(&format!("/api/remote/devices/{ws_emp}")).await;
+    let inv = &card["inventory"];
+    let prn = inv["printers"].as_array().unwrap();
+    assert_eq!(prn.len(), 3, "повтор отброшен: {inv}");
+    assert_eq!((prn[0]["ip"].as_str(), prn[0]["default"].as_bool()), (Some("10.0.0.21"), Some(true)));
+    assert_eq!((prn[1]["user"].as_str(), prn[1]["network"].as_bool()), (Some("emp"), Some(true)));
+    assert!(prn[2]["ip"].is_null() && prn[2]["share_name"].is_null(), "мусор отброшен: {inv}");
+    let links = inv["network_links"].as_array().unwrap();
+    let targets: Vec<&str> = links.iter().filter_map(|l| l["target"].as_str()).collect();
+    assert_eq!(targets, ["\\\\fs01\\sklad", "\\\\fs01\\docs"], "только сетевые цели: {inv}");
+    // Агент откатили на старую версию: снова «нет данных», а не пустые списки.
+    sqlx::query("UPDATE device_inventory SET collected_at = now() - interval '25 hours'").execute(&pool).await.unwrap();
+    send(key_emp.clone(), with_inventory(json!([{"name": "Google Chrome", "version": "132.0"}]))).await;
+    let (_, card) = eng1.get(&format!("/api/remote/devices/{ws_emp}")).await;
+    assert!(card["inventory"]["printers"].is_null(), "{card}");
     // Заявку за сотрудника создаёт инженер: адрес запроса — инженера, ПК не подставляется
     // (иначе подделанная агентом сессия привязала бы к заявке чужой компьютер).
     let (code, c) = eng1

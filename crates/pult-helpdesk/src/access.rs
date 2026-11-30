@@ -10,10 +10,13 @@
 //!   «Выполнить» (операция каталога от его имени) либо «Передать роботу».
 //! - «Забрать доступ»: сотрудник, владелец ресурса или администратор ресурсов; забирает робот.
 //! - Пункты чек-листа с действием каталога и быстрые действия карточки идут тем же путём (`pult-directory`).
+//! - По инвентаризации агента видно, есть ли выданное на ПК сотрудника: программа, принтер, ярлык папки
+//!   ([`crate::pc_inventory`]).
 
 use crate::{
     checklist,
     notify::{self, Msg},
+    pc_inventory::{self, PrinterTarget},
     robot::{self, Outcome, Step},
     tickets::{self, NewComment, T, Who},
 };
@@ -493,6 +496,14 @@ pub struct AccessRequestView {
     pub revoke_reason: Option<String>,
     /// Программа: найдена ли она на ПК сотрудника по инвентаризации (только для программ с названием).
     pub program_installed: Option<bool>,
+    /// Принтер: подключён ли на ПК сотрудника по инвентаризации агента (очередь ресурса или IP принтера из
+    /// «Оборудования» с той же группой); пусто — не принтер или нет данных.
+    #[sqlx(skip)]
+    pub printer_connected: Option<bool>,
+    /// Папка: есть ли на ПК сотрудника сетевой ярлык или диск на путь ресурса; пусто — не папка, нет пути
+    /// или нет данных.
+    #[sqlx(skip)]
+    pub shortcut_present: Option<bool>,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: OffsetDateTime,
@@ -525,6 +536,65 @@ async fn request_view(ex: impl sqlx::PgExecutor<'_>, id: Uuid) -> ApiResult<Acce
     Ok(sqlx::query_as(&format!("{REQ_VIEW} WHERE q.id = $1")).bind(id).fetch_one(ex).await?) // SAFE: константа
 }
 
+/// Запрос с отметками «есть на ПК сотрудника».
+async fn view(core: &Core, id: Uuid) -> ApiResult<AccessRequestView> {
+    let mut v = [request_view(&core.db, id).await?];
+    on_pc(core, &mut v).await?;
+    let [v] = v;
+    Ok(v)
+}
+
+/// Отметки по инвентаризации ПК сотрудника: подключён ли принтер, есть ли ярлык на папку.
+pub async fn on_pc(core: &Core, views: &mut [AccessRequestView]) -> ApiResult<()> {
+    let wanted = |v: &AccessRequestView| match v.resource_kind.as_str() {
+        "printer" => true,
+        "share" => v.resource_path.is_some(),
+        _ => false,
+    };
+    let mut persons: Vec<Uuid> = views.iter().filter(|v| wanted(v)).filter_map(|v| v.person_id).collect();
+    persons.sort_unstable();
+    persons.dedup();
+    if persons.is_empty() {
+        return Ok(());
+    }
+    let pcs = pc_inventory::load(&core.db, &persons).await?;
+    let mut targets: std::collections::HashMap<Uuid, PrinterTarget> = std::collections::HashMap::new();
+    let printers: Vec<Uuid> = views.iter().filter(|v| v.resource_kind == "printer").map(|v| v.resource_id).collect();
+    if !printers.is_empty() {
+        // Очередь ресурса и принтеры «Оборудования» с той же группой AD: их очередь и IP.
+        type Row = (Uuid, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT r.id, r.path, a.attributes->>'queue', a.attributes->>'ip'
+               FROM access_resources r
+               LEFT JOIN assets a ON a.status <> 'retired' AND r.group_dn IS NOT NULL
+                    AND lower(trim(a.attributes->>'group_dn')) = lower(r.group_dn)
+                    AND a.type_id IN (SELECT id FROM asset_types WHERE code = $2)
+              WHERE r.id = ANY($1)",
+        )
+        .bind(&printers)
+        .bind(crate::printers::TYPE_CODE)
+        .fetch_all(&core.db)
+        .await?;
+        for (id, path, queue, ip) in rows {
+            let t = targets.entry(id).or_default();
+            t.add_queue(path.as_deref());
+            t.add_queue(queue.as_deref());
+            t.add_ip(ip.as_deref());
+        }
+    }
+    for v in views.iter_mut().filter(|v| wanted(v)) {
+        let Some(pc) = v.person_id.and_then(|p| pcs.get(&p)) else { continue };
+        match v.resource_kind.as_str() {
+            "printer" => {
+                v.printer_connected =
+                    targets.get(&v.resource_id).filter(|t| !t.is_empty()).and_then(|t| pc.has_printer(t))
+            }
+            _ => v.shortcut_present = v.resource_path.as_deref().and_then(|p| pc.has_link(p)),
+        }
+    }
+    Ok(())
+}
+
 /// Текст ошибки шага (AD, расширение) видят инженер, владелец ресурса и администратор ресурсов;
 /// остальным, в том числе заявителю, — обобщённая причина.
 fn sees_errors(user: &CurrentUser, owner: Uuid) -> bool {
@@ -543,7 +613,7 @@ fn redacted(user: &CurrentUser, mut v: AccessRequestView) -> AccessRequestView {
 }
 
 /// Заявка, которую пользователь видит (без блокировки: операции каталога ссылаются на неё своими транзакциями).
-async fn visible(core: &Core, who: &Who, number: i64) -> ApiResult<T> {
+pub(crate) async fn visible(core: &Core, who: &Who, number: i64) -> ApiResult<T> {
     let mut tx = core.db.begin().await?;
     let t = tickets::lock(&mut tx, number, who).await?;
     tx.rollback().await?;
@@ -564,7 +634,7 @@ async fn ticket_access(
         .fetch_optional(&core.db)
         .await?;
     Ok(Json(match id {
-        Some(id) => Some(redacted(&user, request_view(&core.db, id).await?)),
+        Some(id) => Some(redacted(&user, view(&core, id).await?)),
         None => None,
     }))
 }
@@ -656,24 +726,24 @@ async fn send_for_approval(
     tickets::audit_rec(&mut tx, &who, "access.send", &t, json!({"request": id, "owner": owner})).await?;
     tickets::ping(&mut tx, &t).await?;
     tx.commit().await?;
-    Ok(Json(request_view(&core.db, id).await?))
+    Ok(Json(view(&core, id).await?))
 }
 
 /// Мои согласования: ожидающие и решённые мной.
 #[utoipa::path(get, path = "/api/helpdesk/approvals", tag = "helpdesk", responses((status = 200, body = Vec<AccessRequestView>)))]
 async fn list_approvals(State(core): State<Core>, user: CurrentUser) -> ApiResult<Json<Vec<AccessRequestView>>> {
     let Some(person) = user.person_id else { return Ok(Json(Vec::new())) };
-    Ok(Json(
-        sqlx::query_as(&format!(
-            "{REQ_VIEW} WHERE (q.approver_id = $1 AND q.status = 'pending' AND t.status = ANY($3)) OR q.decided_by = $2 \
-             ORDER BY (q.status = 'pending') DESC, q.created_at DESC LIMIT 200" // SAFE: константа
-        ))
-        .bind(person)
-        .bind(user.user_id)
-        .bind(tickets::OPEN_STATUSES)
-        .fetch_all(&core.db)
-        .await?,
+    let mut rows: Vec<AccessRequestView> = sqlx::query_as(&format!(
+        "{REQ_VIEW} WHERE (q.approver_id = $1 AND q.status = 'pending' AND t.status = ANY($3)) OR q.decided_by = $2 \
+         ORDER BY (q.status = 'pending') DESC, q.created_at DESC LIMIT 200" // SAFE: константа
     ))
+    .bind(person)
+    .bind(user.user_id)
+    .bind(tickets::OPEN_STATUSES)
+    .fetch_all(&core.db)
+    .await?;
+    on_pc(&core, &mut rows).await?;
+    Ok(Json(rows))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -767,18 +837,19 @@ async fn decide(
     .await?;
     tickets::ping(&mut tx, &t).await?;
     tx.commit().await?;
-    Ok(Json(request_view(&core.db, id).await?))
+    Ok(Json(view(&core, id).await?))
 }
 
 /// «Мои доступы»: что запрошено, в каком состоянии, что выдано.
 #[utoipa::path(get, path = "/api/helpdesk/access/mine", tag = "helpdesk", responses((status = 200, body = Vec<AccessRequestView>)))]
 async fn my_access(State(core): State<Core>, user: CurrentUser) -> ApiResult<Json<Vec<AccessRequestView>>> {
     let Some(person) = user.person_id else { return Ok(Json(Vec::new())) };
-    let rows: Vec<AccessRequestView> =
+    let mut rows: Vec<AccessRequestView> =
         sqlx::query_as(&format!("{REQ_VIEW} WHERE q.person_id = $1 ORDER BY q.created_at DESC LIMIT 200")) // SAFE: константа
             .bind(person)
             .fetch_all(&core.db)
             .await?;
+    on_pc(&core, &mut rows).await?;
     Ok(Json(rows.into_iter().map(|v| redacted(&user, v)).collect()))
 }
 
@@ -786,15 +857,15 @@ async fn my_access(State(core): State<Core>, user: CurrentUser) -> ApiResult<Jso
 #[utoipa::path(get, path = "/api/helpdesk/access/owned", tag = "helpdesk", responses((status = 200, body = Vec<AccessRequestView>)))]
 async fn owned_access(State(core): State<Core>, user: CurrentUser) -> ApiResult<Json<Vec<AccessRequestView>>> {
     let Some(person) = user.person_id else { return Ok(Json(Vec::new())) };
-    Ok(Json(
-        sqlx::query_as(&format!(
-            "{REQ_VIEW} WHERE r.owner_id = $1 AND (q.status IN ('done', 'revoked') OR q.pending IS NOT NULL) \
-             ORDER BY (q.status = 'done') DESC, coalesce(q.revoked_at, q.granted_at, q.created_at) DESC LIMIT 500" // SAFE: константа
-        ))
-        .bind(person)
-        .fetch_all(&core.db)
-        .await?,
+    let mut rows: Vec<AccessRequestView> = sqlx::query_as(&format!(
+        "{REQ_VIEW} WHERE r.owner_id = $1 AND (q.status IN ('done', 'revoked') OR q.pending IS NOT NULL) \
+         ORDER BY (q.status = 'done') DESC, coalesce(q.revoked_at, q.granted_at, q.created_at) DESC LIMIT 500" // SAFE: константа
     ))
+    .bind(person)
+    .fetch_all(&core.db)
+    .await?;
+    on_pc(&core, &mut rows).await?;
+    Ok(Json(rows))
 }
 
 #[derive(sqlx::FromRow)]
@@ -906,7 +977,7 @@ async fn revoke_access(
     tickets::audit_rec(&mut tx, &who, "access.revoke", &t, json!({"request": id, "reason": reason})).await?;
     tickets::ping(&mut tx, &t).await?;
     tx.commit().await?;
-    Ok(Json(request_view(&core.db, id).await?))
+    Ok(Json(view(&core, id).await?))
 }
 
 /// «Передать роботу»: согласованный доступ выдаст робот (группа AD, вебхук расширения или пункт чек-листа).
@@ -943,7 +1014,7 @@ async fn grant_access(
     tickets::audit_rec(&mut tx, &who, "access.grant", &t, json!({"request": id, "robot": true})).await?;
     tickets::ping(&mut tx, &t).await?;
     tx.commit().await?;
-    Ok(Json(request_view(&core.db, id).await?))
+    Ok(Json(view(&core, id).await?))
 }
 
 /// «Повторить» шаг с ошибкой: согласованный — выдать снова, выданный — снова забрать.
@@ -993,7 +1064,7 @@ async fn retry_access(
     tickets::audit_rec(&mut tx, &who, "access.retry", &t, json!({"request": id, "step": step.code()})).await?;
     tickets::ping(&mut tx, &t).await?;
     tx.commit().await?;
-    Ok(Json(request_view(&core.db, id).await?))
+    Ok(Json(view(&core, id).await?))
 }
 
 /// «Сбросить шаг» (администратор ресурсов): шаг завис (нет ответа расширения, пункт чек-листа никто не отметит) —
@@ -1015,7 +1086,7 @@ async fn reset_access(
         sqlx::query_as(&tickets::select_t("WHERE number = $1")).bind(p.ticket_number).fetch_one(&mut *tx).await?;
     tickets::audit_rec(&mut tx, &Who::from_user(&user), "access.reset", &t, json!({"request": id})).await?;
     tx.commit().await?;
-    Ok(Json(request_view(&core.db, id).await?))
+    Ok(Json(view(&core, id).await?))
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]

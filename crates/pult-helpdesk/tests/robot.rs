@@ -857,6 +857,120 @@ async fn robot_acceptance() {
     assert!(!in_printer(), "последний запрос — из группы убран");
     assert!(dir.members("Бухгалтерия-папка").iter().all(|m| !m.eq_ignore_ascii_case(&emp_dn)));
 
+    // --- Инвентаризация ПК сотрудника: принтер подключён, ярлык на папку, сверка с сервером печати ---
+    let r = state(&mut emp, n6).await;
+    assert!(r["printer_connected"].is_null(), "ПК с агентом нет — нет данных: {r}");
+    let (_, rp) = eng1.get(&format!("/api/helpdesk/tickets/{n5}/room-printers")).await;
+    assert_eq!((rp["room"].as_str(), rp["printers"][0]["on_pc"].is_null()), (Some("305"), true), "{rp}");
+    let device = |host: &str, printers: Option<Value>, links: Option<Value>| {
+        let pool = pool.clone();
+        let host = host.to_string();
+        async move {
+            let d: Uuid = sqlx::query_scalar("INSERT INTO devices (hostname) VALUES ($1) RETURNING id")
+                .bind(&host)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO device_inventory (device_id, printers, network_links) VALUES ($1, $2, $3)")
+                .bind(d)
+                .bind(printers)
+                .bind(links)
+                .execute(&pool)
+                .await
+                .unwrap();
+            d
+        }
+    };
+    // Старый агент: инвентаризация есть, принтеров и ярлыков в ней нет — по-прежнему «нет данных».
+    let ws_old = device("WS-OLD", None, None).await;
+    let session = |d: Uuid, login: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO device_sessions (device_id, session_id, account_id, username, state)
+                 SELECT $1, 2, id, sam_account_name, 'active' FROM ad_accounts WHERE sam_account_name = $2",
+            )
+            .bind(d)
+            .bind(login)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    session(ws_old, "emp").await;
+    assert!(state(&mut emp, n6).await["printer_connected"].is_null());
+    let ws = device(
+        "WS-EMP",
+        Some(json!([
+            {"name": "\\\\PRINT01.pult.test\\305-hp-laserjet-m404", "network": true, "user": "emp2"},
+            {"name": "Microsoft Print to PDF", "port": "PORTPROMPT:"}
+        ])),
+        Some(json!([{"kind": "shortcut", "name": "Сканы", "target": "\\\\fs01\\Scan305\\2026", "user": "emp"}])),
+    )
+    .await;
+    session(ws, "emp").await;
+    let r = state(&mut emp, n6).await;
+    assert_eq!(r["printer_connected"], false, "очередь подключена другим пользователем этого ПК: {r}");
+    assert!(r["shortcut_present"].is_null(), "у принтера ярлыка не бывает");
+    let r = state(&mut emp, n7).await;
+    assert_eq!(r["shortcut_present"], true, "ярлык на папку внутри ресурса: {r}");
+    sqlx::query(
+        "UPDATE device_inventory SET printers = jsonb_set(printers, '{0,user}', '\"emp\"') WHERE device_id = $1",
+    )
+    .bind(ws)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state(&mut emp, n6).await["printer_connected"], true, "очередь ресурса, сервер без домена");
+    let (_, mine) = emp.get("/api/helpdesk/access/mine").await;
+    let row = mine.as_array().unwrap().iter().find(|v| v["ticket_number"] == n6).cloned().unwrap_or_default();
+    assert_eq!(row["printer_connected"], true, "и в «Моих доступах»: {mine}");
+    // Пункт «Подключить принтеры кабинета»: принтер 305 — по IP из «Оборудования».
+    let (_, rp) = eng1.get(&format!("/api/helpdesk/tickets/{n5}/room-printers")).await;
+    assert_eq!(rp["printers"][0]["on_pc"], false, "{rp}");
+    sqlx::query(
+        "UPDATE device_inventory SET printers = printers || '[{\"name\": \"HP 305\", \"port\": \"IP_10.0.0.21\"}]'
+          WHERE device_id = $1",
+    )
+    .bind(ws)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, rp) = eng1.get(&format!("/api/helpdesk/tickets/{n5}/room-printers")).await;
+    assert_eq!(rp["printers"][0]["on_pc"], true, "{rp}");
+    let (code, _) = emp.get(&format!("/api/helpdesk/tickets/{n5}/room-printers")).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "только инженеру");
+    // Сверка П0: сервер печати — ПК с общими очередями.
+    let (_, t) = eng1.get("/api/admin/helpdesk/printers").await;
+    assert!(t["servers"].as_array().unwrap().is_empty() && t["rows"][0]["server"].is_null(), "{t}");
+    device(
+        "PRINT01",
+        Some(json!([
+            {"name": "305-HP-LaserJet-M404", "port": "IP_10.0.0.99", "ip": "10.0.0.99", "shared": true,
+             "share_name": "305-HP-LaserJet-M404"},
+            {"name": "Бухгалтерия МФУ", "shared": true, "share_name": "Buh-MFU", "ip": "10.0.0.50"},
+            {"name": "Локальный", "shared": false}
+        ])),
+        Some(json!([])),
+    )
+    .await;
+    let (code, t) = eng1.get("/api/admin/helpdesk/printers?check=true").await;
+    assert_eq!(code, StatusCode::OK, "{t}");
+    assert_eq!(t["servers"], json!(["PRINT01"]), "{t}");
+    let row = &t["rows"][0];
+    assert_eq!(
+        (row["server"].as_str(), row["server_ip"].as_str(), row["server_queue"].as_str()),
+        (Some("ip_mismatch"), Some("10.0.0.99"), Some("\\\\PRINT01\\305-HP-LaserJet-M404")),
+        "IP порта очереди не тот, что в «Оборудовании»: {t}"
+    );
+    let orphans = t["orphan_queues"].as_array().unwrap();
+    assert_eq!(orphans.len(), 1, "{t}");
+    assert_eq!(
+        (orphans[0]["queue"].as_str(), orphans[0]["group"].as_str(), orphans[0]["ad"].as_str()),
+        (Some("Buh-MFU"), Some("PRN-Buh-MFU"), Some("absent")),
+        "очередь без принтера в «Оборудовании», группы нет: {t}"
+    );
+
     // --- Перед выдачей: заявка открыта, ресурс включён ---
     let n8 = ask(&mut emp2, &buh, None).await;
     let r8: Uuid = id(&approve(n8, None).await).parse().unwrap();

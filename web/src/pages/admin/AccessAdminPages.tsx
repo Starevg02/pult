@@ -456,6 +456,7 @@ function RobotView({ s }: { s: RobotStatus }) {
 // ------------------------------------------------------------------ Принтеры
 
 const adTone: Record<string, Tone> = { ok: "ok", found: "accent", missing: "bad", absent: "muted" };
+const serverTone: Record<string, Tone> = { ok: "ok", ip_mismatch: "bad", other_name: "accent", missing: "bad" };
 
 export function PrintersPage() {
   const { t } = useTranslation();
@@ -478,6 +479,11 @@ export function PrintersPage() {
       {q.isPending && <Spinner />}
       {q.data && !q.data.has_type && <Empty>{t("admin.printers.noType")}</Empty>}
       {q.data && q.data.has_type && q.data.rows.length === 0 && <Empty>{t("admin.printers.empty")}</Empty>}
+      {q.data && (
+        <p className="text-sm text-muted">
+          {q.data.servers.length > 0 ? t("admin.printers.servers", { list: q.data.servers.join(", ") }) : t("admin.printers.noServers")}
+        </p>
+      )}
       {q.data && q.data.rows.length > 0 && (
         <Card className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -490,6 +496,7 @@ export function PrintersPage() {
                 <th className="px-3 py-2 font-medium">{t("admin.printers.queue")}</th>
                 <th className="px-3 py-2 font-medium">{t("admin.printers.group")}</th>
                 {q.data.checked && <th className="px-3 py-2 font-medium">AD</th>}
+                {q.data.servers.length > 0 && <th className="px-3 py-2 font-medium">{t("admin.printers.server")}</th>}
               </tr>
             </thead>
             <tbody>
@@ -522,6 +529,47 @@ export function PrintersPage() {
                       {r.found_dn && <div className="mt-1 font-mono text-xs text-muted">{r.found_dn}</div>}
                     </td>
                   )}
+                  {q.data.servers.length > 0 && (
+                    <td className="px-3 py-2">
+                      {r.server && <Badge tone={serverTone[r.server] ?? "muted"}>{dyn(t, `admin.printers.serverState.${r.server}`)}</Badge>}
+                      {r.server_queue && <div className="mt-1 font-mono text-xs text-muted">{r.server_queue}</div>}
+                      {r.server_ip && r.server_ip !== r.ip && <div className="font-mono text-xs text-bad">IP {r.server_ip}</div>}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      {q.data && q.data.orphan_queues.length > 0 && (
+        <Card className="overflow-x-auto">
+          <h2 className="px-3 pt-3 text-sm font-semibold">{t("admin.printers.orphans", { n: q.data.orphan_queues.length })}</h2>
+          <table className="w-full text-sm">
+            <thead className="border-b border-line text-left text-xs text-muted">
+              <tr>
+                <th className="px-3 py-2 font-medium">{t("admin.printers.server")}</th>
+                <th className="px-3 py-2 font-medium">{t("admin.printers.queue")}</th>
+                <th className="px-3 py-2 font-medium">IP</th>
+                <th className="px-3 py-2 font-medium">{t("admin.printers.driver")}</th>
+                <th className="px-3 py-2 font-medium">{t("admin.printers.group")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {q.data.orphan_queues.map((o) => (
+                <tr key={`${o.server}-${o.queue}`} className="border-b border-line align-top last:border-0">
+                  <td className="px-3 py-2 font-mono text-xs">{o.server}</td>
+                  <td className="px-3 py-2 font-mono text-xs">{o.queue}</td>
+                  <td className="px-3 py-2 font-mono text-xs">{o.ip ?? ""}</td>
+                  <td className="px-3 py-2 text-xs">{o.driver ?? ""}</td>
+                  <td className="px-3 py-2 font-mono text-xs">
+                    {o.group ?? ""}
+                    {o.ad && (
+                      <div className="font-sans">
+                        <Badge tone={o.ad === "found" ? "ok" : "muted"}>{dyn(t, `admin.printers.ad.${o.ad === "found" ? "ok" : "absent"}`)}</Badge>
+                      </div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
