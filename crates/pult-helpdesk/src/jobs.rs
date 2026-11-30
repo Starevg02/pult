@@ -13,6 +13,7 @@ pub const RECURRING: &str = "helpdesk.recurring";
 pub const WEEKLY_REPORT: &str = "helpdesk.weekly_report";
 pub use crate::integrations::WEBHOOK_JOB as WEBHOOK;
 pub use crate::inventory::SYNC_JOB as NETBOX;
+pub use crate::robot::{JOB as ACCESS_ROBOT, WEBHOOK_JOB as ACCESS_WEBHOOK};
 
 pub fn definitions() -> Vec<JobDefinition> {
     vec![
@@ -25,6 +26,9 @@ pub fn definitions() -> Vec<JobDefinition> {
         JobDefinition { name: WEEKLY_REPORT, schedule: Some("0 8 * * 1") },
         JobDefinition { name: WEBHOOK, schedule: None },
         JobDefinition { name: NETBOX, schedule: Some("41 3 * * *") },
+        // Робот исполнения: очередь, сроки временного доступа; ещё и сразу после постановки шага.
+        JobDefinition { name: ACCESS_ROBOT, schedule: Some("* * * * *") },
+        JobDefinition { name: ACCESS_WEBHOOK, schedule: None },
     ]
 }
 

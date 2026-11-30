@@ -294,7 +294,11 @@
         "rule": "工单规则已触发",
         "watching": "您已被添加为关注人",
         "change_approval": "有变更需要您审批",
-        "change_decided": "变更审批已结束"
+        "change_decided": "变更审批已结束",
+        "access_granted": "访问已授予",
+        "access_revoked": "访问已收回",
+        "access_expiring": "访问即将到期",
+        "access_failed": "机器人未能授予或收回访问"
       },
       "system": {
         "backup_failed": "备份失败"
@@ -336,7 +340,9 @@
       "remote": "远程支持",
       "changeRules": "变更审批",
       "chats": "沟通",
-      "extensions": "扩展"
+      "extensions": "扩展",
+      "accessRobot": "执行机器人",
+      "printers": "打印机和组"
     },
     "ad": {
       "title": "Active Directory：同步",
@@ -648,7 +654,9 @@
       "remote": "计算机代理程序、注册令牌、连接策略、MSI 和辅助程序安装包。",
       "changeRules": "谁审批变更：按类别和风险级别",
       "chats": "没有所有者的群聊、指定所有者、匿名统计。",
-      "extensions": "按清单接入的外部服务：API 权限、Webhook、菜单链接。"
+      "extensions": "按清单接入的外部服务：API 权限、Webhook、菜单链接。",
+      "accessRobot": "审批后自动授予、停止、限额、最近操作。",
+      "printers": "来自“设备”的打印机：队列、PRN-… 组、AD 核对、导出。"
     },
     "directory": {
       "title": "Active Directory：变更",
@@ -676,7 +684,35 @@
       "groupHint": "必填：“授予”会将账户添加到此组。",
       "groupOptional": "可选。",
       "ownerHint": "通讯录中的员工",
-      "active": "在申请表单中显示"
+      "active": "在申请表单中显示",
+      "import": "导入文件夹",
+      "importHint": "CSV 列：name;path;group。组可以是 DN 或名称，将在 AD 中核对。所有资源使用同一负责人。",
+      "preview": "预览",
+      "importRun": "创建（{{count}}）",
+      "imported": "已创建资源：{{count}}",
+      "importStatus": {
+        "new": "将创建",
+        "exists": "已存在",
+        "duplicate": "重复",
+        "group_not_found": "未找到组",
+        "group_ambiguous": "多个组",
+        "invalid": "行无效"
+      },
+      "kindHint": {
+        "ad_group": "机器人将员工加入 AD 组。",
+        "printer": "PRN-… 组——由策略连接打印机。",
+        "share": "带访问组的文件夹；无组时为工程师生成检查项。",
+        "application": "带组的程序；名称与电脑清点核对。",
+        "external": "由扩展授予：机器人发送 Webhook，扩展通过 API 回复。",
+        "manual": "由工程师授予：机器人在工单中添加检查项。"
+      },
+      "path": "路径",
+      "queue": "打印队列",
+      "program": "程序名称",
+      "programHint": "与已安装程序列表一致——用于检查电脑上是否已安装。",
+      "extension": "扩展",
+      "extensionHint": "仅限带 Webhook 的扩展：接收 access.grant 和 access.revoke 事件。",
+      "manualHint": "机器人会添加“授予”或“收回”检查项；勾选即完成该步骤。"
     },
     "oidc": {
       "title": "OpenID Connect 登录（SSO）",
@@ -724,6 +760,44 @@
       "privacy": "模型会收到用户可见的文章和工单文本。请使用组织网络内的服务器；使用 http:// 地址时 API 密钥以明文传输。",
       "test": "检查服务器",
       "testOk": "模型在 {{ms}} 毫秒内作答"
+    },
+    "robot": {
+      "intro": "机器人以自身身份授予和收回已审批的访问，仅限其权限和允许的目录范围。",
+      "stopped": "已停止",
+      "auto": "审批后授予",
+      "manualOnly": "由工程师触发",
+      "limitNow": "最近一小时：{{n}} / {{max}}",
+      "stop": "停止机器人",
+      "resume": "启动机器人",
+      "queued": "排队中",
+      "running": "执行中",
+      "lastHour": "最近一小时",
+      "failed": "失败",
+      "autoGrant": "审批后由机器人授予访问",
+      "autoGrantHint": "关闭时，仅在工单中点击“交给机器人”后授予。收回（按请求和到期）始终由机器人完成。",
+      "maxPerHour": "每小时最多步骤",
+      "recent": "最近操作",
+      "recentEmpty": "机器人尚未执行任何操作。"
+    },
+    "printers": {
+      "intro": "来自“设备”的打印机及建议的队列和 PRN-… 组。组由 deploy/ad/new-printer-groups.ps1 根据导出文件创建。",
+      "check": "在 AD 中检查",
+      "export": "导出 CSV",
+      "noType": "没有“打印机 / 多功能一体机”设备类型。",
+      "empty": "“设备”中没有打印机。",
+      "room": "房间",
+      "model": "型号",
+      "queue": "队列",
+      "group": "组",
+      "proposed": "建议",
+      "hasResource": "已有访问资源",
+      "copyGroup": "复制组",
+      "ad": {
+        "ok": "组存在",
+        "found": "已找到，未设置",
+        "missing": "组不存在",
+        "absent": "需要创建"
+      }
     }
   },
   "status": {
@@ -1519,13 +1593,16 @@
       "pending": "等待审批",
       "approved": "已批准",
       "rejected": "已拒绝",
-      "done": "已授予"
+      "done": "已授予",
+      "revoked": "已收回"
     },
     "kind": {
       "ad_group": "AD 组",
       "share": "共享文件夹",
       "application": "应用程序",
-      "other": "其他"
+      "printer": "打印机",
+      "external": "外部系统",
+      "manual": "手动"
     },
     "approver": "审批人",
     "decided": "决定",
@@ -1548,7 +1625,48 @@
     "approve": "批准",
     "reject": "拒绝",
     "resourceHint": "如果列表中没有该资源，请提交其他类别的工单进行描述。",
-    "titleDefault": "访问“{{resource}}”"
+    "titleDefault": "访问“{{resource}}”",
+    "delivery": {
+      "grant_queued": "机器人将授予",
+      "granting": "机器人正在授予",
+      "revoke_queued": "机器人将收回",
+      "revoking": "机器人正在收回"
+    },
+    "until": "访问截止",
+    "untilOptional": "访问截止（可选）",
+    "untilHint": "临时访问：机器人将在当天自动收回，提前一天发送提醒。",
+    "revokedAt": "收回时间",
+    "revokeReason": {
+      "employee": "应员工要求",
+      "owner": "由资源负责人",
+      "admin": "由管理员",
+      "expired": "已到期"
+    },
+    "programInstalled": "电脑上已安装该程序",
+    "programMissing": "电脑上未找到该程序",
+    "revoke": "收回访问",
+    "revokeQueued": "机器人将收回访问",
+    "revokeConfirm": "收回 {{person}} 对“{{resource}}”的访问？将由执行机器人完成。",
+    "history": "历史",
+    "historyEmpty": "暂无记录。",
+    "event": {
+      "queued": "已交给机器人",
+      "grant": "机器人正在授予",
+      "granted": "已授予",
+      "revoke": "机器人正在收回",
+      "revoked": "已收回",
+      "failed": "失败",
+      "expiry_warning": "到期提醒",
+      "expired": "已到期"
+    },
+    "robot": "机器人",
+    "owned": "我的资源的已授予访问",
+    "ownedHint": "不再需要的访问请收回，由执行机器人完成。",
+    "toRobot": "交给机器人",
+    "robotQueued": "机器人将授予访问",
+    "retry": "重试",
+    "reset": "重置步骤",
+    "resetHint": "步骤卡住（扩展无响应，清单项不会被勾选）：以错误结束并删除清单项。"
   },
   "directory": {
     "confirm": "确认",

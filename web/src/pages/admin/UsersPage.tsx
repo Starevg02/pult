@@ -124,7 +124,7 @@ function UserRolesDialog({ user, matrix, onClose, onSaved }: { user: UserInfo; m
       <p className="mb-3 text-sm text-muted">{t("admin.users.employeeAlways")}</p>
       <div className="space-y-2">
         {matrix.roles
-          .filter((r) => r.code !== "employee")
+          .filter((r) => r.code !== "employee" && r.code !== "robot")
           .map((r) => (
             <label key={r.code} className="flex items-center gap-2 text-sm">
               <input

@@ -526,7 +526,8 @@ async fn stage3_acceptance() {
     body["template_id"] = onboarding["id"].clone();
     body["title"] = json!("Новый сотрудник: Петров");
     let n5 = create(&mut eng1, body).await;
-    assert_eq!(ticket(&mut eng1, n5).await["checklist"].as_array().unwrap().len(), 6);
+    // Шесть пунктов шаблона и «Подключить принтеры кабинета» (ADR-0008, Р1).
+    assert_eq!(ticket(&mut eng1, n5).await["checklist"].as_array().unwrap().len(), 7);
     // Шаблон устарел: исполнитель пункта больше не инженер — заявка создаётся, пункт без исполнителя.
     let stale = uid("emp").await;
     sqlx::query("UPDATE ticket_templates SET checklist = jsonb_set(checklist, '{0,assignee_id}', to_jsonb($1::text)) WHERE id = $2")
@@ -540,7 +541,7 @@ async fn stage3_acceptance() {
     body["title"] = json!("Новый сотрудник: Сидоров");
     let n12 = create(&mut eng1, body).await;
     let items = ticket(&mut eng1, n12).await["checklist"].clone();
-    assert_eq!(items.as_array().unwrap().len(), 6, "{items}");
+    assert_eq!(items.as_array().unwrap().len(), 7, "{items}");
     assert!(items[0]["assignee_id"].is_null(), "{items}");
     sqlx::query("UPDATE ticket_templates SET checklist = checklist #- '{0,assignee_id}' WHERE id = $1")
         .bind(onboarding["id"].as_str().unwrap().parse::<Uuid>().unwrap())

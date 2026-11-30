@@ -27,8 +27,11 @@ pub struct ChecklistItem {
     #[schema(value_type = Option<String>, format = DateTime)]
     pub done_at: Option<OffsetDateTime>,
     pub done_by_name: Option<String>,
-    /// Выполняется через каталог AD: `directory.enable`, `directory.disable`, `directory.add_member`.
+    /// Выполняется через каталог AD: `directory.enable`, `directory.disable`, `directory.add_member`;
+    /// `printers.room` — принтеры кабинета (список — в тексте пункта).
     pub action: Option<String>,
+    /// Шаг выдачи или отзыва доступа (ручной ресурс): отметить можно и в закрытой заявке, удалить нельзя.
+    pub access_step: bool,
 }
 
 /// Пункт для добавления: вручную или из шаблона.
@@ -43,8 +46,9 @@ pub struct NewItem {
     pub action: Option<String>,
 }
 
-/// Действия пунктов чек-листа, которые выполняет каталог AD.
-pub const ACTIONS: &[&str] = &["directory.enable", "directory.disable", "directory.add_member"];
+/// Действия пунктов чек-листа: каталог AD и «Подключить принтеры кабинета» (список принтеров кабинета из
+/// «Оборудования» дописывается в текст пункта при создании).
+pub const ACTIONS: &[&str] = &["directory.enable", "directory.disable", "directory.add_member", "printers.room"];
 
 fn yes() -> bool {
     true
@@ -58,7 +62,8 @@ pub async fn items(db: &PgPool, ticket: Uuid) -> Result<Vec<ChecklistItem>, sqlx
                    LEFT JOIN persons p ON p.id = u.person_id WHERE u.id = i.assignee_id) AS assignee_name,
                 (SELECT coalesce(nullif(trim(concat_ws(' ', p.last_name, p.first_name)), ''), a.display_name, a.sam_account_name)
                    FROM users u JOIN ad_accounts a ON a.id = u.ad_account_id
-                   LEFT JOIN persons p ON p.id = u.person_id WHERE u.id = i.done_by) AS done_by_name
+                   LEFT JOIN persons p ON p.id = u.person_id WHERE u.id = i.done_by) AS done_by_name,
+                EXISTS (SELECT 1 FROM access_requests q WHERE q.item_id = i.id) AS access_step
            FROM ticket_checklist_items i WHERE i.ticket_id = $1 ORDER BY i.position, i.created_at",
     )
     .bind(ticket)
@@ -133,6 +138,11 @@ pub async fn insert(
         if it.action.as_deref().is_some_and(|a| !ACTIONS.contains(&a)) {
             return Err(ApiError::bad_request("invalid_item", "Неизвестное действие пункта."));
         }
+        let title = if it.action.as_deref() == Some(crate::printers::ROOM_ACTION) {
+            crate::printers::room_title(tx, t, &title).await?
+        } else {
+            title
+        };
         pos += 1;
         sqlx::query(
             "INSERT INTO ticket_checklist_items (ticket_id, position, title, assignee_id, is_required, action)
@@ -190,9 +200,25 @@ struct Row {
 /// Отметить или изменить пункт.
 pub async fn update(core: &Core, who: &Who, number: i64, item: Uuid, b: ItemUpdate) -> ApiResult<()> {
     need_engineer(who)?;
+    let c = notify::ctx(core).await?;
+    let lang = pult_core::l10n::default_lang(&core.db).await;
     let mut tx = core.db.begin().await?;
+    // Пункт — шаг доступа: сначала запрос доступа, потом заявка (порядок блокировок — как у робота).
+    let access_step = sqlx::query_scalar::<_, Uuid>("SELECT id FROM access_requests WHERE item_id = $1 FOR UPDATE")
+        .bind(item)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
     let mut t = lock(&mut tx, number, who).await?;
-    if !is_open(&t.status) {
+    let open = is_open(&t.status);
+    // В закрытой заявке можно только отметить шаг доступа: робот её не переоткрывает.
+    let only_done = b.done == Some(true)
+        && b.title.is_none()
+        && b.assignee_id.is_none()
+        && !b.clear_assignee
+        && b.is_required.is_none();
+    let allowed = open || (access_step && only_done);
+    if !allowed {
         return Err(bad_state("Заявка уже решена или закрыта."));
     }
     let row: Row = sqlx::query_as(
@@ -224,7 +250,13 @@ pub async fn update(core: &Core, who: &Who, number: i64, item: Uuid, b: ItemUpda
         .await?;
         let kind = if done { "checklist_done" } else { "checklist_undone" };
         event(&mut tx, t.id, who.user, kind, Value::Null, json!(row.title)).await?;
-        start_work(&mut tx, &mut t, who).await?;
+        if done {
+            // Пункт ручного ресурса: шаг выдачи (или отзыва) доступа выполнен.
+            crate::robot::item_done(&mut tx, item, who.user, lang, &c).await?;
+        }
+        if open {
+            start_work(&mut tx, &mut t, who).await?;
+        }
         if let Some(a) = t.assignee_id.filter(|a| who.user != Some(*a)) {
             notify::bell(&mut tx, a, "helpdesk.changed_by_other", &t).await?;
         }
@@ -263,6 +295,16 @@ pub async fn remove(core: &Core, who: &Who, number: i64, item: Uuid) -> ApiResul
     let t = lock(&mut tx, number, who).await?;
     if !is_open(&t.status) {
         return Err(bad_state("Заявка уже решена или закрыта."));
+    }
+    let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM access_requests WHERE item_id = $1)")
+        .bind(item)
+        .fetch_one(&mut *tx)
+        .await?;
+    if linked {
+        return Err(ApiError::bad_request(
+            "access_item",
+            "Пункт — шаг выдачи доступа: выполните его и отметьте, удалить нельзя.",
+        ));
     }
     let title: Option<String> =
         sqlx::query_scalar("DELETE FROM ticket_checklist_items WHERE id = $1 AND ticket_id = $2 RETURNING title")

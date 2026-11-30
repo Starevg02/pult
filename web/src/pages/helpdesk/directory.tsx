@@ -7,6 +7,7 @@ import { api, ok, type AccessRequestView, type AccountView, type OperationKind, 
 import { formatDate } from "../../format";
 import { can, useMe } from "../../session";
 import { Badge, Button, CopyButton, Dialog, ErrorBox, Field, Input, Select } from "../../ui";
+import { Delivery, StepActions } from "../access/Delivery";
 import { accessTone, groupName, KIND_KEY, KIND_PERM } from "./directoryUtil";
 import { dyn, type Tone } from "./helpdeskUtil";
 
@@ -53,6 +54,11 @@ export function AccessPanel({ d }: { d: TicketDetail }) {
     mutationFn: () => ok(api.POST("/api/helpdesk/tickets/{number}/access/execute", { params: { path: { number: n } } })),
     onSuccess: refresh,
   });
+  const robot = useMutation({
+    meta: { toast: t("access.robotQueued") },
+    mutationFn: (id: string) => ok(api.POST("/api/helpdesk/access/{id}/grant", { params: { path: { id } } })),
+    onSuccess: refresh,
+  });
   const [confirm, setConfirm] = useState(false);
   const r = q.data;
   if (!r) return null;
@@ -77,6 +83,10 @@ export function AccessPanel({ d }: { d: TicketDetail }) {
           {t("access.granted")}: {formatDate(r.granted_at, i18n.language)}
         </div>
       )}
+      <Delivery r={r} />
+      <div className="mt-2">
+        <StepActions r={r} engineer={d.can_work} onDone={refresh} />
+      </div>
       {d.can_work && open && (
         <div className="mt-2 flex flex-wrap gap-2">
           {(r.status === "new" || r.status === "rejected") && (
@@ -84,14 +94,19 @@ export function AccessPanel({ d }: { d: TicketDetail }) {
               {t("access.send")}
             </Button>
           )}
-          {r.status === "approved" && r.resource_kind === "ad_group" && (
-            <Button variant="primary" onClick={() => setConfirm(true)} disabled={execute.isPending}>
+          {r.status === "approved" && !r.delivery && (
+            <Button variant="primary" onClick={() => robot.mutate(r.id)} disabled={robot.isPending}>
+              {t("access.toRobot")}
+            </Button>
+          )}
+          {r.status === "approved" && !r.delivery && r.by_group && (
+            <Button onClick={() => setConfirm(true)} disabled={execute.isPending}>
               {t("access.execute")}
             </Button>
           )}
         </div>
       )}
-      {(send.error || execute.error) && <ErrorBox error={send.error ?? execute.error} />}
+      {(send.error || execute.error || robot.error) && <ErrorBox error={send.error ?? execute.error ?? robot.error} />}
       <Dialog open={confirm} onClose={() => setConfirm(false)} title={t("access.execute")}>
         <p className="text-sm">{t("access.executeConfirm", { resource: r.resource_name, person: r.person_name ?? "—" })}</p>
         <div className="mt-4 flex justify-end gap-2">

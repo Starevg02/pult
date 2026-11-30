@@ -296,7 +296,11 @@
         "rule": "A request rule fired",
         "watching": "You were added as a watcher",
         "change_approval": "A change needs your approval",
-        "change_decided": "Change approval finished"
+        "change_decided": "Change approval finished",
+        "access_granted": "Access granted",
+        "access_revoked": "Access revoked",
+        "access_expiring": "Access is expiring",
+        "access_failed": "The robot could not grant or revoke access"
       },
       "system": {
         "backup_failed": "Backup failed"
@@ -338,7 +342,9 @@
       "remote": "Remote support",
       "changeRules": "Change approval",
       "chats": "Messages",
-      "extensions": "Extensions"
+      "extensions": "Extensions",
+      "accessRobot": "Access robot",
+      "printers": "Printers and groups"
     },
     "ad": {
       "title": "Active Directory: sync",
@@ -650,7 +656,9 @@
       "automation": "Engineer groups and rules that route and update requests automatically.",
       "templates": "Request templates with checklists, recurring requests and reply templates.",
       "assetTypes": "Equipment types and their fields for the asset register.",
-      "integrations": "API tokens and webhooks for external systems."
+      "integrations": "API tokens and webhooks for external systems.",
+      "accessRobot": "Automatic granting after approval, stop button, hourly limit, recent actions.",
+      "printers": "Printers from Assets: queues, PRN-… groups, AD check, export."
     },
     "directory": {
       "title": "Active Directory: changes",
@@ -678,7 +686,35 @@
       "groupHint": "Required: “Grant” adds the account to this group.",
       "groupOptional": "Optional.",
       "ownerHint": "An employee from the directory",
-      "active": "Show in the request form"
+      "active": "Show in the request form",
+      "import": "Import folders",
+      "importHint": "CSV with columns name;path;group. The group is a DN or a name, checked against AD. All resources get one owner.",
+      "preview": "Preview",
+      "importRun": "Create ({{count}})",
+      "imported": "Resources created: {{count}}",
+      "importStatus": {
+        "new": "Will be created",
+        "exists": "Already exists",
+        "duplicate": "Duplicate",
+        "group_not_found": "Group not found",
+        "group_ambiguous": "Several groups",
+        "invalid": "Invalid row"
+      },
+      "kindHint": {
+        "ad_group": "The robot adds the employee to the AD group.",
+        "printer": "A PRN-… group — the printer is mapped by policy.",
+        "share": "A folder with an access group; without a group, a checklist item for the engineer.",
+        "application": "An application with a group; the name is checked against PC inventory.",
+        "external": "An extension grants it: the robot sends a webhook, the extension replies via the API.",
+        "manual": "An engineer grants it: the robot adds a checklist item to the ticket."
+      },
+      "path": "Path",
+      "queue": "Print queue",
+      "program": "Application name",
+      "programHint": "As in the installed software list — to check it is on the PC.",
+      "extension": "Extension",
+      "extensionHint": "Only extensions with a webhook: they receive access.grant and access.revoke.",
+      "manualHint": "The robot adds a \"grant\" or \"revoke\" checklist item; ticking it completes the step."
     },
     "oidc": {
       "title": "OpenID Connect sign-in (SSO)",
@@ -726,6 +762,44 @@
       "privacy": "The model receives the texts of articles and tickets that the user can see. Use a server inside the organization network; with an http:// address the API key is sent in clear text.",
       "test": "Check the server",
       "testOk": "The model answered in {{ms}} ms"
+    },
+    "robot": {
+      "intro": "The robot grants and revokes approved access under its own identity, only within its permissions and allowed directory zones.",
+      "stopped": "Stopped",
+      "auto": "Grants after approval",
+      "manualOnly": "On the engineer's request",
+      "limitNow": "Last hour: {{n}} of {{max}}",
+      "stop": "Stop the robot",
+      "resume": "Start the robot",
+      "queued": "Queued",
+      "running": "Running",
+      "lastHour": "Last hour",
+      "failed": "Failed",
+      "autoGrant": "The robot grants access after approval",
+      "autoGrantHint": "When off, the robot grants only on \"Hand over to the robot\" in the ticket. Revoking (on request and on expiry) is always done by the robot.",
+      "maxPerHour": "Max steps per hour",
+      "recent": "Recent actions",
+      "recentEmpty": "The robot has not done anything yet."
+    },
+    "printers": {
+      "intro": "Printers from Assets with proposed queues and PRN-… groups. The groups are created by deploy/ad/new-printer-groups.ps1 from the export.",
+      "check": "Check in AD",
+      "export": "Export CSV",
+      "noType": "There is no \"Printer / MFP\" asset type.",
+      "empty": "There are no printers in Assets.",
+      "room": "Room",
+      "model": "Model",
+      "queue": "Queue",
+      "group": "Group",
+      "proposed": "proposed",
+      "hasResource": "Access resource exists",
+      "copyGroup": "Copy group",
+      "ad": {
+        "ok": "Group exists",
+        "found": "Found, not set",
+        "missing": "Group missing",
+        "absent": "To be created"
+      }
     }
   },
   "status": {
@@ -1525,13 +1599,16 @@
       "pending": "Awaiting approval",
       "approved": "Approved",
       "rejected": "Rejected",
-      "done": "Granted"
+      "done": "Granted",
+      "revoked": "Revoked"
     },
     "kind": {
       "ad_group": "AD group",
       "share": "Shared folder",
       "application": "Application",
-      "other": "Other"
+      "printer": "Printer",
+      "external": "External system",
+      "manual": "Manual"
     },
     "approver": "Approver",
     "decided": "Decision",
@@ -1554,7 +1631,48 @@
     "approve": "Approve",
     "reject": "Reject",
     "resourceHint": "If the resource is not listed, describe it in a request of another category.",
-    "titleDefault": "Access to “{{resource}}”"
+    "titleDefault": "Access to “{{resource}}”",
+    "delivery": {
+      "grant_queued": "Robot will grant",
+      "granting": "Robot is granting",
+      "revoke_queued": "Robot will revoke",
+      "revoking": "Robot is revoking"
+    },
+    "until": "Access until",
+    "untilOptional": "Access until (optional)",
+    "untilHint": "Temporary access: the robot revokes it on this day, with a reminder one day before.",
+    "revokedAt": "Revoked",
+    "revokeReason": {
+      "employee": "at the employee's request",
+      "owner": "by the resource owner",
+      "admin": "by an administrator",
+      "expired": "expired"
+    },
+    "programInstalled": "The application is installed on the PC",
+    "programMissing": "The application was not found on the PC",
+    "revoke": "Revoke access",
+    "revokeQueued": "The robot will revoke access",
+    "revokeConfirm": "Revoke access to \"{{resource}}\" from {{person}}? The robot will do it.",
+    "history": "History",
+    "historyEmpty": "Nothing has happened yet.",
+    "event": {
+      "queued": "Queued for the robot",
+      "grant": "Robot is granting",
+      "granted": "Granted",
+      "revoke": "Robot is revoking",
+      "revoked": "Revoked",
+      "failed": "Failed",
+      "expiry_warning": "Expiry reminder",
+      "expired": "Expired"
+    },
+    "robot": "Robot",
+    "owned": "Access granted to my resources",
+    "ownedHint": "Revoke access that is no longer needed — the robot will do it.",
+    "toRobot": "Hand over to the robot",
+    "robotQueued": "The robot will grant access",
+    "retry": "Retry",
+    "reset": "Reset step",
+    "resetHint": "The step is stuck (no extension response, the checklist item will not be checked): end it with an error and remove the checklist item."
   },
   "directory": {
     "confirm": "Confirm",

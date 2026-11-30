@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { api, ok, type Category, type ComputerRow, type Created, type FoundObject, type Person, type ResourceView, type Site, type TicketContext, type TicketTemplate } from "../../api/client";
 import { AssetPicker } from "./AssetPicker";
 import { usePersonAssets } from "./cardUtil";
+import { todayLocal, untilIso } from "./directoryUtil";
 import { KbSuggest } from "../kb/KbPages";
 import { AssistCategoryButton } from "./assist";
 import { can, useMe } from "../../session";
@@ -161,6 +162,7 @@ function Form({ cats, sites, ctx, onBehalf, initialCategory, onAgain }: { cats: 
   // «Запрос доступа»: один ресурс из каталога; согласует его владелец.
   const isAccess = cat?.code === "access";
   const [resource, setResource] = useState("");
+  const [until, setUntil] = useState("");
   const resources = useQuery({
     queryKey: ["access-resources"],
     queryFn: () => ok<ResourceView[]>(api.GET("/api/helpdesk/access/resources")),
@@ -196,6 +198,7 @@ function Form({ cats, sites, ctx, onBehalf, initialCategory, onAgain }: { cats: 
             channel: onBehalf ? channel : null,
             template_id: template || null,
             resource_id: isAccess ? resource || null : null,
+            access_until: isAccess ? untilIso(until) : null,
             asset_ids: assets.map((a) => a.id),
           },
         }),
@@ -339,6 +342,11 @@ function Form({ cats, sites, ctx, onBehalf, initialCategory, onAgain }: { cats: 
                 </option>
               ))}
             </Select>
+          </Field>
+        )}
+        {isAccess && (
+          <Field label={t("access.untilOptional")} hint={t("access.untilHint")}>
+            <Input type="date" value={until} min={todayLocal()} onChange={(e) => setUntil(e.target.value)} />
           </Field>
         )}
         <Field label={t("helpdesk.title")}>

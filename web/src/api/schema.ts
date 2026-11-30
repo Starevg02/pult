@@ -451,6 +451,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/helpdesk/access/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Импорт ресурсов «папка/диск»: предпросмотр (`dry_run`) или создание строк со статусом `new`. */
+        post: operations["import_resources"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/helpdesk/access/resources": {
         parameters: {
             query?: never;
@@ -479,6 +496,58 @@ export interface paths {
         /** Изменить ресурс. Новый владелец получает ожидающие согласования прежнего. */
         put: operations["update_resource"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/access/robot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Робот: настройки, очередь, последние действия. */
+        get: operations["get_robot"];
+        /** Настройки робота: автоматическая выдача и лимит. Остановку и запуск форма не меняет. */
+        put: operations["put_robot"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/access/robot/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** «Запустить робота» после остановки: очередь снова разбирается. */
+        post: operations["start_robot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/access/robot/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** «Остановить робота»: очередь замораживается, начатые шаги доходят до конца. */
+        post: operations["stop_robot"];
         delete?: never;
         options?: never;
         head?: never;
@@ -691,6 +760,40 @@ export interface paths {
         put: operations["update_group"];
         post?: never;
         delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/printers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Принтеры из «Оборудования»: предлагаемые очереди и группы, сверка с группами AD. */
+        get: operations["list_printers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/printers/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Выгрузка таблицы принтеров в CSV. */
+        get: operations["export_printers"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2431,6 +2534,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/helpdesk/access/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ответ расширения на вебхук «выдать/забрать доступ». Токен — `Authorization: Bearer pult_acc_…` из вебхука;
+         *     он одноразовый и действует 72 часа (после — 410).
+         */
+        post: operations["callback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/helpdesk/access/mine": {
         parameters: {
             query?: never;
@@ -2448,6 +2571,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/helpdesk/access/owned": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Владельцу ресурса: кому выдан доступ к его ресурсам (и кому уже забран). */
+        get: operations["owned_access"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/helpdesk/access/resources": {
         parameters: {
             query?: never;
@@ -2455,10 +2595,104 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Ресурсы для формы заявки — активные. */
+        /** Ресурсы для формы заявки — активные. Сотрудникам — без расширения и пути (это для администраторов). */
         get: operations["list_resources"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/access/{id}/grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** «Передать роботу»: согласованный доступ выдаст робот (группа AD, вебхук расширения или пункт чек-листа). */
+        post: operations["grant_access"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/access/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** История выдачи: кто, когда и как выдал и забрал доступ. */
+        get: operations["access_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/access/{id}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * «Сбросить шаг» (администратор ресурсов): шаг завис (нет ответа расширения, пункт чек-листа никто не отметит) —
+         *     снять его с ошибкой; невыполненный пункт чек-листа удаляется. Дальше — «Повторить».
+         */
+        post: operations["reset_access"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/access/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * «Повторить» шаг с ошибкой: согласованный — выдать снова, выданный — снова забрать.
+         *     Инженер, владелец ресурса или администратор ресурсов.
+         */
+        post: operations["retry_access"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/access/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * «Забрать доступ»: сотрудник — у себя, владелец — у своего ресурса, администратор ресурсов — у любого.
+         *     Забирает робот (его очередь, остановка и лимит — те же).
+         */
+        post: operations["revoke_access"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2525,7 +2759,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Решение владельца ресурса. Принимается один раз. */
+        /** Решение владельца ресурса. Принимается один раз. Включён робот — согласованный доступ он и выдаст. */
         post: operations["decide"];
         delete?: never;
         options?: never;
@@ -3597,7 +3831,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** «Выполнить»: согласованный доступ к группе AD — операция каталога. Повтор — та же операция. */
+        /** «Выполнить»: согласованный доступ через группу AD — операция каталога от имени инженера. Повтор — та же операция. */
         post: operations["execute_access"];
         delete?: never;
         options?: never;
@@ -5402,6 +5636,15 @@ export interface components {
         Accepted: {
             accepted: boolean;
         };
+        AccessCallback: {
+            message?: string | null;
+            /** @description Доступ выдан (забран) — `true`; не получилось — `false` и причина в `message`. */
+            ok: boolean;
+        };
+        AccessCallbackResult: {
+            /** @description Состояние запроса после ответа: `done`, `revoked` или прежнее (ошибка). */
+            status: string;
+        };
         AccessEntry: {
             /** @description `view`, `reveal`, `manage`. */
             level: string;
@@ -5410,6 +5653,19 @@ export interface components {
             /** Format: uuid */
             user_id?: string | null;
             user_name?: string | null;
+        };
+        AccessEventView: {
+            /** @description `queued`, `grant`, `granted`, `revoke`, `revoked`, `failed`, `expiry_warning`, `expired`. */
+            action: string;
+            by_name?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            details: Record<string, never>;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            operation_id?: string | null;
+            robot: boolean;
         };
         AccessInput: {
             level: string;
@@ -5430,12 +5686,23 @@ export interface components {
             /** Format: uuid */
             approver_id?: string | null;
             approver_name?: string | null;
+            /** @description Выдаётся группой AD: можно «Выполнить» вручную, робот работает через `group.add_member`. */
+            by_group: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             decided_at?: string | null;
             decided_by_name?: string | null;
             decision_comment?: string | null;
+            /** @description Шаг робота: `grant_queued`, `granting`, `revoke_queued`, `revoking`; пусто — шага нет. */
+            delivery?: string | null;
+            /** @description Ошибка последнего шага выдачи или отзыва. */
+            error?: string | null;
+            /**
+             * Format: date-time
+             * @description Временный доступ: когда робот заберёт его сам.
+             */
+            expires_at?: string | null;
             /** Format: date-time */
             granted_at?: string | null;
             /** Format: uuid */
@@ -5448,13 +5715,24 @@ export interface components {
              */
             person_id?: string | null;
             person_name?: string | null;
+            /** @description Программа: найдена ли она на ПК сотрудника по инвентаризации (только для программ с названием). */
+            program_installed?: boolean | null;
             /** Format: uuid */
             resource_id: string;
             resource_kind: string;
             resource_name: string;
+            /** Format: uuid */
+            resource_owner_id: string;
+            /** @description Путь папки или очередь принтера — для показа. */
+            resource_path?: string | null;
+            resource_program?: string | null;
+            /** @description `employee`, `owner`, `admin`, `expired`. */
+            revoke_reason?: string | null;
+            /** Format: date-time */
+            revoked_at?: string | null;
             /** Format: date-time */
             sent_at?: string | null;
-            /** @description `new`, `pending`, `approved`, `rejected`, `done`. */
+            /** @description `new`, `pending`, `approved`, `rejected`, `done`, `revoked`. */
             status: string;
             /** Format: int64 */
             ticket_number: number;
@@ -6558,7 +6836,12 @@ export interface components {
             items: components["schemas"]["NewItem"][];
         };
         ChecklistItem: {
-            /** @description Выполняется через каталог AD: `directory.enable`, `directory.disable`, `directory.add_member`. */
+            /** @description Шаг выдачи или отзыва доступа (ручной ресурс): отметить можно и в закрытой заявке, удалить нельзя. */
+            access_step: boolean;
+            /**
+             * @description Выполняется через каталог AD: `directory.enable`, `directory.disable`, `directory.add_member`;
+             *     `printers.room` — принтеры кабинета (список — в тексте пункта).
+             */
             action?: string | null;
             /** Format: uuid */
             assignee_id?: string | null;
@@ -6670,6 +6953,11 @@ export interface components {
             target_user?: string | null;
         };
         CreateTicket: {
+            /**
+             * Format: date-time
+             * @description «Запрос доступа»: временный доступ до этого срока.
+             */
+            access_until?: string | null;
             /** @description Оборудование из реестра (до 10). Сотрудник — только то, за которое отвечает заявитель. */
             asset_ids?: string[];
             /** Format: uuid */
@@ -6762,7 +7050,14 @@ export interface components {
         };
         Decision: {
             approve: boolean;
+            /** @description Согласовать бессрочно: снять срок, который просил заявитель. */
+            clear_expiry?: boolean;
             comment?: string | null;
+            /**
+             * Format: date-time
+             * @description Согласовать временный доступ: до этого срока (заменяет срок из заявки).
+             */
+            expires_at?: string | null;
         };
         /** @enum {string} */
         Density: "comfortable" | "compact";
@@ -8138,9 +8433,14 @@ export interface components {
             params?: Record<string, never> | null;
             /** Format: uuid */
             person_id?: string | null;
-            /** Format: uuid */
-            requested_by: string;
+            /**
+             * Format: uuid
+             * @description Кто запросил; пусто — робот исполнения.
+             */
+            requested_by?: string | null;
             requested_by_name?: string | null;
+            /** @description Операцию запросил робот исполнения. */
+            robot: boolean;
             /** @description `queued`, `running`, `done`, `failed`. */
             status: string;
             target_dn: string;
@@ -8318,6 +8618,43 @@ export interface components {
         };
         /** @enum {string} */
         PresenceMode: "auto" | "away" | "dnd" | "invisible";
+        PrinterRow: {
+            /**
+             * @description Сверка с AD: `ok` — группа есть; `missing` — группы из карточки нет; `found` — группа с предлагаемым
+             *     именем есть, но в карточке не указана (`found_dn`); `absent` — группы нет и в карточке пусто;
+             *     пусто — не проверялось.
+             */
+            ad?: string | null;
+            /** Format: uuid */
+            asset_id: string;
+            found_dn?: string | null;
+            /** @description Группа AD из карточки (DN). */
+            group_dn?: string | null;
+            ip?: string | null;
+            mac?: string | null;
+            model?: string | null;
+            name: string;
+            /** @description Предлагаемая группа: из карточки или `PRN-<очередь>`. */
+            proposed_group?: string | null;
+            /** @description Предлагаемая очередь: из карточки или `<кабинет>-<модель>`. */
+            proposed_queue?: string | null;
+            /** @description Очередь из карточки (`\\сервер\очередь`). */
+            queue?: string | null;
+            /**
+             * Format: uuid
+             * @description Ресурс «Запросов доступа» с этой группой.
+             */
+            resource_id?: string | null;
+            room?: string | null;
+            site_name?: string | null;
+        };
+        PrinterTable: {
+            /** @description Группы проверены в AD. */
+            checked: boolean;
+            /** @description Есть тип оборудования «Принтер / МФУ». */
+            has_type: boolean;
+            rows: components["schemas"]["PrinterRow"][];
+        };
         ProblemView: {
             cause: string;
             incidents: components["schemas"]["LinkedIncident"][];
@@ -8712,28 +9049,72 @@ export interface components {
             failed: number[];
             resolved: number;
         };
+        ResourceImport: {
+            /** @description Текст CSV: столбцы «название», «путь», «группа» (`name`, `path`, `group`), разделитель `;` или `,`. */
+            csv: string;
+            /** @description Только предпросмотр (по умолчанию). */
+            dry_run?: boolean;
+            /**
+             * Format: uuid
+             * @description Владелец всех импортируемых ресурсов.
+             */
+            owner_id: string;
+        };
+        ResourceImportResult: {
+            /** @description Создано ресурсов (0 — предпросмотр). */
+            created: number;
+            rows: components["schemas"]["ResourceImportRow"][];
+        };
+        ResourceImportRow: {
+            /** @description Группа, как в файле. */
+            group: string;
+            /** @description Найденная в AD группа. */
+            group_dn?: string | null;
+            /** @description Номер строки в файле (с заголовком). */
+            line: number;
+            name: string;
+            path?: string | null;
+            /** @description `new`, `exists`, `duplicate`, `group_not_found`, `group_ambiguous`, `invalid`. */
+            status: string;
+        };
         ResourceInput: {
             description?: string;
+            /** Format: uuid */
+            extension_id?: string | null;
             group_dn?: string | null;
             is_active?: boolean;
             kind: string;
             name: string;
             /** Format: uuid */
             owner_id: string;
+            path?: string | null;
+            program?: string | null;
         };
         ResourceView: {
             description: string;
-            /** @description Группа AD, в которую добавляет «Выполнить». */
+            /**
+             * Format: uuid
+             * @description Внешний ресурс: расширение, которое выдаёт доступ.
+             */
+            extension_id?: string | null;
+            extension_name?: string | null;
+            /** @description Группа AD, через которую выдаётся доступ. */
             group_dn?: string | null;
             /** Format: uuid */
             id: string;
             is_active: boolean;
-            /** @description `ad_group`, `share`, `application`, `other`. */
+            /** @description `ad_group`, `printer`, `share`, `application`, `external`, `manual`. */
             kind: string;
             name: string;
             /** Format: uuid */
             owner_id: string;
             owner_name?: string | null;
+            /** @description Для показа: путь папки или очередь принтера (`\\сервер\имя`). */
+            path?: string | null;
+            /** @description Программа: название в списке установленных — по нему проверяется инвентаризация ПК. */
+            program?: string | null;
+            /** @description Предупреждение администратору: группа не в «Группы, куда можно добавлять» — робот её не выдаст. */
+            warning?: string | null;
         };
         ResponseInput: {
             body: string;
@@ -8760,9 +9141,67 @@ export interface components {
         RevealedSecret: {
             value: string;
         };
+        RevokeInput: {
+            comment?: string | null;
+        };
         Revoked: {
             /** Format: int64 */
             closed: number;
+        };
+        RobotEvent: {
+            /** @description `grant`, `revoke`, `granted`, `revoked`, `failed`… */
+            action: string;
+            /** Format: date-time */
+            created_at: string;
+            details: Record<string, never>;
+            person_name?: string | null;
+            /** Format: uuid */
+            request_id: string;
+            resource_name: string;
+            /** Format: int64 */
+            ticket_number: number;
+        };
+        RobotSettings: {
+            /** @description «Робот выдаёт доступ после согласования»: шаг ставится сразу после решения владельца ресурса. */
+            auto_grant?: boolean;
+            /**
+             * Format: int32
+             * @description Не больше шагов (выдать или забрать) в час.
+             */
+            max_per_hour?: number;
+            /** @description «Остановить робота»: очередь заморожена. */
+            stopped?: boolean;
+        };
+        /** @description Форма настроек робота. Остановка и запуск — отдельные действия, форма их не меняет. */
+        RobotSettingsInput: {
+            auto_grant?: boolean;
+            /** Format: int32 */
+            max_per_hour?: number;
+        };
+        RobotStatus: {
+            /**
+             * Format: int64
+             * @description Запросы с ошибкой последнего шага.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Шагов за последний час (для лимита).
+             */
+            last_hour: number;
+            /**
+             * Format: int64
+             * @description Шаги в очереди.
+             */
+            queued: number;
+            /** @description Последние действия робота. */
+            recent: components["schemas"]["RobotEvent"][];
+            /**
+             * Format: int64
+             * @description Начатые шаги: операция каталога, вебхук или пункт чек-листа.
+             */
+            running: number;
+            settings: components["schemas"]["RobotSettings"];
         };
         RoleInfo: {
             code: string;
@@ -10485,6 +10924,29 @@ export interface operations {
             };
         };
     };
+    import_resources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceImport"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceImportResult"];
+                };
+            };
+        };
+    };
     admin_resources: {
         parameters: {
             query?: never;
@@ -10548,6 +11010,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResourceView"];
+                };
+            };
+        };
+    };
+    get_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotStatus"];
+                };
+            };
+        };
+    };
+    put_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RobotSettingsInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotStatus"];
+                };
+            };
+        };
+    };
+    start_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotStatus"];
+                };
+            };
+        };
+    };
+    stop_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotStatus"];
                 };
             };
         };
@@ -10938,6 +11480,48 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_printers: {
+        parameters: {
+            query?: {
+                /** @description Сверить группы с AD (чтение учёткой чтения). */
+                check?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrinterTable"];
+                };
+            };
+        };
+    };
+    export_printers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description CSV */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
             };
         };
     };
@@ -14155,7 +14739,65 @@ export interface operations {
             };
         };
     };
+    callback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessCallback"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessCallbackResult"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     my_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRequestView"][];
+                };
+            };
+        };
+    };
+    owned_access: {
         parameters: {
             query?: never;
             header?: never;
@@ -14189,6 +14831,115 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResourceView"][];
+                };
+            };
+        };
+    };
+    grant_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRequestView"];
+                };
+            };
+        };
+    };
+    access_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessEventView"][];
+                };
+            };
+        };
+    };
+    reset_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRequestView"];
+                };
+            };
+        };
+    };
+    retry_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRequestView"];
+                };
+            };
+        };
+    };
+    revoke_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessRequestView"];
                 };
             };
         };

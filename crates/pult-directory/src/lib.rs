@@ -9,11 +9,13 @@
 //!   ключ идемпотентности: повторный запрос и повторная доставка задачи не выполняют операцию дважды;
 //! - результат проверяется повторным чтением, в аудит пишется «было/стало»;
 //! - пароль — только по LDAPS, временный пароль показывается запросившему один раз;
-//! - нет обходных путей: API и очередь проверяют одни и те же разрешения ([`ops::authorize`]).
+//! - нет обходных путей: API и очередь проверяют одни и те же разрешения ([`ops::authorize`]);
+//! - робот исполнения (ADR-0008) запрашивает операции так же, со своей ролью «Робот» и явным списком разрешений.
 //!
 //! Вход, сессии, роли, аудит, очередь и пул контроллеров — из ядра и `pult-ad`/`pult-people`.
 
 pub mod api;
+pub mod groups;
 pub mod ops;
 pub mod zones;
 
@@ -22,7 +24,7 @@ use pult_core::Permission;
 pub mod perm {
     use pult_core::{
         Permission,
-        rbac::{ROLE_ENGINEER, ROLE_SUPERADMIN},
+        rbac::{ROLE_ENGINEER, ROLE_ROBOT, ROLE_SUPERADMIN},
     };
 
     pub const VIEW: Permission = Permission {
@@ -33,12 +35,12 @@ pub mod perm {
     pub const ADD_MEMBER: Permission = Permission {
         code: "directory.group.add_member",
         description: "Добавлять учётки в разрешённые группы AD",
-        default_roles: &[ROLE_SUPERADMIN],
+        default_roles: &[ROLE_SUPERADMIN, ROLE_ROBOT],
     };
     pub const REMOVE_MEMBER: Permission = Permission {
         code: "directory.group.remove_member",
         description: "Убирать учётки из разрешённых групп AD",
-        default_roles: &[ROLE_SUPERADMIN],
+        default_roles: &[ROLE_SUPERADMIN, ROLE_ROBOT],
     };
     pub const EDIT: Permission = Permission {
         code: "directory.user.edit",

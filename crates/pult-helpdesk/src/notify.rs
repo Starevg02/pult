@@ -112,6 +112,20 @@ pub enum Msg<'a> {
         approved: bool,
         comment: Option<&'a str>,
     },
+    /// Сотруднику: доступ выдан (временный — до срока).
+    AccessGranted {
+        resource: &'a str,
+        until: Option<&'a str>,
+    },
+    /// Сотруднику и владельцу ресурса: доступ забран.
+    AccessRevoked {
+        resource: &'a str,
+    },
+    /// Сотруднику и владельцу ресурса: временный доступ закончится через день.
+    AccessExpiring {
+        resource: &'a str,
+        until: &'a str,
+    },
 }
 
 /// Цвет письма по смыслу: полоса сверху, рамка текста, основная кнопка.
@@ -125,6 +139,9 @@ fn accent(m: &Msg<'_>) -> &'static str {
         Msg::Reopened { .. } => "#ea580c",
         Msg::SlaBreached | Msg::BadRating { .. } => "#dc2626",
         Msg::ApprovalRequested { .. } => "#7c3aed",
+        Msg::AccessGranted { .. } => "#16a34a",
+        Msg::AccessRevoked { .. } => "#64748b",
+        Msg::AccessExpiring { .. } => "#d97706",
         Msg::ApprovalDecided { approved, .. } => {
             if *approved {
                 "#16a34a"
@@ -234,6 +251,28 @@ pub fn render(lang: &str, m: &Msg<'_>, number: i64, title: &str, c: &Ctx) -> (St
             }
             .to_string(),
             comment.map(str::to_string).unwrap_or_else(|| l("Без комментария.", "No comment.").to_string()),
+        ),
+        Msg::AccessGranted { resource, until } => {
+            let mut b = format!("{} «{resource}».", l("Выдан доступ:", "Access granted:"));
+            if let Some(u) = until {
+                b.push_str(&format!(
+                    " {} {u}.",
+                    l("Доступ временный, действует до", "The access is temporary, valid until")
+                ));
+            }
+            (l("Доступ выдан", "Access granted").to_string(), b)
+        }
+        Msg::AccessRevoked { resource } => (
+            l("Доступ забран", "Access revoked").to_string(),
+            format!("{} «{resource}».", l("Забран доступ:", "Access revoked:")),
+        ),
+        Msg::AccessExpiring { resource, until } => (
+            l("Временный доступ скоро закончится", "Temporary access ends soon").to_string(),
+            format!(
+                "«{resource}»: {} {until}. {}",
+                l("доступ действует до", "the access is valid until"),
+                l("Продлить можно новой заявкой на портале.", "To extend it, submit a new request on the portal.")
+            ),
         ),
         Msg::Reopened { body } => (
             l("Заявка возвращена в работу", "Request reopened").to_string(),

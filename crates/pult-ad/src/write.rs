@@ -10,6 +10,13 @@ use ldap3::{Ldap, Mod, Scope, SearchEntry};
 use pult_core::Secret;
 use std::collections::{BTreeMap, HashSet};
 
+/// Что ищется в [`DcPool::lookup_groups`]: группа по DN или по имени (`cn`, `sAMAccountName`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupQuery {
+    Dn(String),
+    Name(String),
+}
+
 /// `ACCOUNTDISABLE` в `userAccountControl`.
 pub const UAC_ACCOUNT_DISABLE: u32 = 0x2;
 /// `DONT_EXPIRE_PASSWORD`.
@@ -325,6 +332,84 @@ impl DcPool {
             })
             .await?;
         Ok(ok)
+    }
+
+    /// DN групп с таким именем (`cn` или `sAMAccountName`), не больше двух: две — имя неоднозначно.
+    pub async fn group_dns_by_name(&self, name: &str) -> Result<Vec<String>, AdError> {
+        let g = ldap3::ldap_escape(name.trim());
+        let filter = format!("(&(objectCategory=group)(|(cn={g})(sAMAccountName={g})))");
+        let base = self.cfg.base_dn.clone();
+        let (_, dns) = self
+            .with_service_conn(|mut ldap| {
+                let filter = filter.clone();
+                let base = base.clone();
+                async move {
+                    let (rs, _) = ldap
+                        .search(&base, Scope::Subtree, &filter, vec!["cn"])
+                        .await
+                        .and_then(|r| r.success())
+                        .map_err(to_ad)?;
+                    let _ = ldap.unbind().await;
+                    Ok(rs.into_iter().take(2).map(|e| SearchEntry::construct(e).dn).collect::<Vec<_>>())
+                }
+            })
+            .await?;
+        Ok(dns)
+    }
+
+    /// Сверка многих групп через одно подключение: для DN — есть ли группа (`[dn]` или пусто),
+    /// для имени — DN найденных групп, не больше двух. Вся сверка — не дольше `limit`.
+    pub async fn lookup_groups(
+        &self,
+        items: &[GroupQuery],
+        limit: std::time::Duration,
+    ) -> Result<Vec<Vec<String>>, AdError> {
+        match tokio::time::timeout(limit, self.lookup_groups_inner(items)).await {
+            Ok(r) => r,
+            Err(_) => Err(AdError::Ldap { rc: 0, text: "AD не ответил вовремя".into() }),
+        }
+    }
+
+    async fn lookup_groups_inner(&self, items: &[GroupQuery]) -> Result<Vec<Vec<String>>, AdError> {
+        let items = items.to_vec();
+        let base = self.cfg.base_dn.clone();
+        let (_, out) = self
+            .with_service_conn(|mut ldap| {
+                let items = items.clone();
+                let base = base.clone();
+                async move {
+                    let mut out = Vec::with_capacity(items.len());
+                    for it in &items {
+                        let found = match it {
+                            GroupQuery::Dn(dn) => {
+                                let res = ldap
+                                    .search(dn, Scope::Base, "(objectClass=group)", vec!["cn"])
+                                    .await
+                                    .map_err(to_ad)?;
+                                match res.success() {
+                                    Ok((rs, _)) if !rs.is_empty() => vec![dn.clone()],
+                                    _ => Vec::new(),
+                                }
+                            }
+                            GroupQuery::Name(name) => {
+                                let g = ldap3::ldap_escape(name.trim());
+                                let filter = format!("(&(objectCategory=group)(|(cn={g})(sAMAccountName={g})))");
+                                let (rs, _) = ldap
+                                    .search(&base, Scope::Subtree, &filter, vec!["cn"])
+                                    .await
+                                    .and_then(|r| r.success())
+                                    .map_err(to_ad)?;
+                                rs.into_iter().take(2).map(|e| SearchEntry::construct(e).dn).collect()
+                            }
+                        };
+                        out.push(found);
+                    }
+                    let _ = ldap.unbind().await;
+                    Ok(out)
+                }
+            })
+            .await?;
+        Ok(out)
     }
 
     /// Изменить учётку `dn`: прочитать, изменить (если ещё не так), прочитать снова — на одном DC.

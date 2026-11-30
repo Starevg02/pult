@@ -31,4 +31,25 @@ export function groupName(dn: string): string {
   return m?.[1] ? m[1].replace(/\\(.)/g, "$1") : dn;
 }
 
-export const accessTone: Record<string, Tone> = { new: "muted", pending: "accent", approved: "ok", rejected: "bad", done: "ok" };
+export const accessTone: Record<string, Tone> = { new: "muted", pending: "accent", approved: "ok", rejected: "bad", done: "ok", revoked: "muted" };
+
+/** Дата из поля `type="date"` — конец дня по местному времени, в ISO; пусто — без срока. */
+export function untilIso(day: string): string | null {
+  return day ? new Date(`${day}T23:59:00`).toISOString() : null;
+}
+
+/** `YYYY-MM-DD` по местному времени (для поля `type="date"`). */
+function ymd(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** Срок из ISO — местная дата для поля `type="date"` (не UTC: в UTC конец дня может уйти на соседнюю дату). */
+export function localDay(iso: string): string {
+  return ymd(new Date(iso));
+}
+
+/** Сегодня по местному времени — `min` для поля срока. */
+export function todayLocal(): string {
+  return ymd(new Date());
+}

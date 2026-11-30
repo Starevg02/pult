@@ -10,6 +10,120 @@ automatically.
 格式：[Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号：[SemVer](https://semver.org/lang/zh-CN/)。
 1.0 版本之前，设置和 API 可能出现不兼容的变更；数据库迁移始终自动执行。
 
+## Не выпущено · Unreleased · 未发布
+
+### Русский
+
+**Робот исполнения: выдача и отзыв доступа** (ADR-0008, этап Р1)
+
+- **Типы ресурсов доступа:** группа AD, принтер (группа `PRN-…`), папка (путь и группа), программа (группа и
+  название — в «Мои доступы» видно, установлена ли она на ПК), внешняя система (вебхук расширению, ответ через
+  API), вручную (пункт чек-листа). Тип «Прочее» с группой AD стал «Папкой» (доступ выдаётся той же группой),
+  без группы — «Вручную».
+- **Робот** выдаёт согласованный доступ от своего имени: системная роль «Робот» только с разрешениями
+  `directory.group.add_member` и `directory.group.remove_member`, те же проверки прав и областей AD, что у человека.
+  В аудите — робот, ресурс, запрос и кто согласовал.
+- **«Настройки → Робот исполнения»:** «Робот выдаёт доступ после согласования» (по умолчанию выключено),
+  «Остановить робота», лимит шагов в час, последние действия. В заявке — «Передать роботу».
+- **«Забрать доступ»** — сотрудник в «Мои доступы», владелец ресурса в «Согласованиях». Состояние «Выдан /
+  Забран / ошибка» и история выдачи.
+- **Временный доступ:** «Доступ до» в заявке или при согласовании; за сутки — напоминание сотруднику и владельцу,
+  в срок робот забирает доступ сам.
+- **Принтеры:** у типа «Принтер / МФУ» поля MAC, очередь печати и группа AD. «Настройки → Принтеры и группы»:
+  предлагаемые очереди и группы `PRN-…`, сверка с AD, выгрузка CSV. Скрипт `deploy/ad/new-printer-groups.ps1`
+  создаёт недостающие группы (по умолчанию — предпросмотр). Пункт чек-листа «Подключить принтеры кабинета».
+- **Импорт папок из CSV** с предпросмотром и сверкой групп с AD; `deploy/ad/export-gpp-shortcuts.ps1` выгружает
+  ярлыки папок из GPO (только чтение).
+- **Надёжность выдачи:**
+  - Отзыв идёт тем путём, которым доступ выдан (группа, тип, расширение запоминаются при выдаче): правка ресурса
+    его не ломает.
+  - Если та же группа выдана сотруднику по другой действующей заявке (продление, принтер и папка с одной группой),
+    отзыв закрывает запрос без изменения AD — в ленте видно, по какой заявке группа остаётся.
+  - Перед выдачей робот проверяет, что запрос согласован, заявка открыта и ресурс включён; закрытую заявку робот
+    не переоткрывает — пункт чек-листа шага доступа можно отметить и в ней.
+  - Расширение отвечает на вебхук в течение 72 часов (позже — `410`), иначе шаг завершается ошибкой. Вебхук
+    доступа несёт `sent_at` в подписанном теле и заголовок `X-Pult-Timestamp`.
+  - «Повторить» шаг с ошибкой — инженер, владелец ресурса или администратор ресурсов; «Сбросить шаг», если он
+    завис, — администратор ресурсов. Неудачный отзыв по сроку повторяется сам (до трёх раз, не чаще раза в час),
+    о нём узнают владелец ресурса и администраторы ресурсов.
+  - Заявителю — обобщённая причина ошибки, полный текст — инженеру, владельцу и администратору ресурсов.
+  - Владелец может согласовать бессрочно, стерев срок из заявки. Сотрудник забирает у себя не больше 20 доступов
+    в час. Форма настроек робота не запускает остановленного робота — для этого «Запустить робота».
+- Группы ресурсов должны быть в «Active Directory: изменения → Группы, куда можно добавлять»; ресурс с другой
+  группой сохраняется с предупреждением.
+
+### English
+
+**Access robot: granting and revoking access** (ADR-0008, stage R1)
+
+- **Access resource types:** AD group, printer (`PRN-…` group), shared folder (path and group), application (group
+  and name — "My access" shows whether it is installed on the PC), external system (webhook to an extension, reply
+  via the API), manual (checklist item). The "Other" type with an AD group became "Shared folder" (granted by the
+  same group); without a group it became "Manual".
+- **The robot** grants approved access under its own identity: the system role "Robot" has only
+  `directory.group.add_member` and `directory.group.remove_member`, with the same permission and AD scope checks as a
+  person. The audit log records the robot, resource, request and approver.
+- **"Settings → Access robot":** "The robot grants access after approval" (off by default), "Stop the robot",
+  hourly step limit, recent actions. In the ticket: "Hand over to the robot".
+- **"Revoke access"** — by the employee in "My access" and by the resource owner in "Approvals". Granted / revoked /
+  error state and grant history.
+- **Temporary access:** "Access until" in the ticket or at approval; a reminder to the employee and the owner one day
+  before; the robot revokes access on the date.
+- **Printers:** the "Printer / MFP" type gets MAC, print queue and AD group fields. "Settings → Printers and groups":
+  proposed queues and `PRN-…` groups, AD check, CSV export. `deploy/ad/new-printer-groups.ps1` creates missing groups
+  (preview by default). Checklist item "Connect the office printers".
+- **Folder import from CSV** with a preview and an AD group check; `deploy/ad/export-gpp-shortcuts.ps1` exports folder
+  shortcuts from a GPO (read-only).
+- **Reliable delivery:**
+  - Access is revoked the way it was granted (the group, type and extension are recorded at grant time), so editing a
+    resource does not break revocation.
+  - If the same group is granted to the employee by another active request (an extension, a printer and a folder
+    sharing a group), revocation closes the request without changing AD; the ticket feed shows which request keeps
+    the group.
+  - Before granting, the robot checks that the request is approved, the ticket is open and the resource is enabled;
+    it does not reopen closed tickets, and the access step checklist item can be checked in a closed ticket.
+  - An extension must reply to the webhook within 72 hours (later replies get `410`), otherwise the step fails. Access
+    webhooks carry `sent_at` in the signed body and an `X-Pult-Timestamp` header.
+  - "Retry" a failed step: an engineer, the resource owner or a resource administrator; "Reset step" when it is stuck:
+    a resource administrator. A failed revocation on the end date is retried automatically (up to three times, at
+    most once an hour), and the resource owner and resource administrators are notified.
+  - The requester sees a generic error; the full text is shown to engineers, the owner and resource administrators.
+  - The owner can approve without an end date by clearing the date from the request. An employee can revoke at most
+    20 of their own accesses per hour. The robot settings form does not start a stopped robot: use "Start the robot".
+- Resource groups must be listed in "Active Directory: changes → Groups that accounts may be added to"; a resource
+  with another group is saved with a warning.
+
+### 中文
+
+**执行机器人：授予和收回访问**（ADR-0008，阶段 R1）
+
+- **访问资源类型：** AD 组、打印机（`PRN-…` 组）、共享文件夹（路径和组）、应用程序（组和名称——“我的访问权限”中显示
+  电脑上是否已安装）、外部系统（向扩展发送 Webhook，通过 API 回复）、手动（检查项）。带 AD 组的“其他”类型改为
+  “共享文件夹”（仍通过同一组授予），无组的改为“手动”。
+- **机器人**以自身身份授予已审批的访问：系统角色“机器人”仅有 `directory.group.add_member` 和
+  `directory.group.remove_member`，权限和 AD 范围检查与人工相同。审计记录机器人、资源、请求和审批人。
+- **“设置 → 执行机器人”：** “审批后由机器人授予访问”（默认关闭）、“停止机器人”、每小时步骤限额、最近操作。
+  工单中新增“交给机器人”。
+- **“收回访问”**——员工在“我的访问权限”中、资源负责人在“审批”中操作。显示已授予 / 已收回 / 错误状态及授予历史。
+- **临时访问：** 在工单中或审批时设置“访问截止”；提前一天提醒员工和负责人，到期由机器人自动收回。
+- **打印机：** “打印机 / 多功能一体机”类型新增 MAC、打印队列和 AD 组字段。“设置 → 打印机和组”：建议的队列和
+  `PRN-…` 组、AD 核对、CSV 导出。`deploy/ad/new-printer-groups.ps1` 创建缺少的组（默认仅预览）。检查项“连接办公室打印机”。
+- **从 CSV 导入文件夹**，带预览和 AD 组核对；`deploy/ad/export-gpp-shortcuts.ps1` 从 GPO 导出文件夹快捷方式（只读）。
+- **可靠的授予与收回：**
+  - 按授予时的方式收回（授予时记录组、类型和扩展）：修改资源不会影响收回。
+  - 如果同一组已通过该员工的另一个有效请求授予（续期、共用一个组的打印机和文件夹），收回时只关闭请求、不更改 AD，
+    工单动态中显示由哪个工单保留该组。
+  - 授予前机器人检查请求已审批、工单未关闭、资源已启用；机器人不会重新打开已关闭的工单，访问步骤的检查项在已关闭
+    工单中也可勾选。
+  - 扩展须在 72 小时内回复 Webhook（逾期返回 `410`），否则步骤失败。访问 Webhook 在签名正文中包含 `sent_at`，
+    并带有 `X-Pult-Timestamp` 头。
+  - 失败的步骤可“重试”（工程师、资源负责人或资源管理员）；卡住的步骤可“重置步骤”（资源管理员）。到期收回失败会自动
+    重试（最多三次，每小时最多一次），并通知资源负责人和资源管理员。
+  - 申请人只看到概括的错误原因，完整文本仅工程师、负责人和资源管理员可见。
+  - 负责人清除请求中的日期即可无限期批准。员工每小时最多收回自己的 20 项访问。机器人设置表单不会启动已停止的
+    机器人——请使用“启动机器人”。
+- 资源组必须列在“AD 目录：写入 → 允许将账户添加到的组”中；使用其他组的资源可以保存，但会显示警告。
+
 ## 0.3.2 — объекты AD из заявки и исправления аудита · AD objects from a ticket and audit fixes · 工单中的 AD 对象操作与审计修复
 
 ### Русский

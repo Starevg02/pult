@@ -402,7 +402,6 @@ Pult: синхронизация с AD не удалась	Pult: AD synchronizat
 Выберите ресурс, к которому нужен доступ.	Choose the resource you need access to.
 Выполнение прервалось: пароль мог измениться. Проверьте учётку и запросите сброс заново.	The run was interrupted and the password may have changed. Check the account and request a new reset.
 Группа AD — DN вида CN=…,OU=…,DC=…	The AD group must be a DN like CN=…,OU=…,DC=…
-Для группы AD укажите её DN.	Enter the DN of the AD group.
 Добавлять учётки в разрешённые группы AD	Add accounts to allowed AD groups
 Запись в AD не настроена: укажите учётку записи в разделе «Настройки → Active Directory: изменения».	Writing to AD is not configured: set the writer account in “Settings → Active Directory: changes”.
 Запрос отправлен на согласование владельцу ресурса «{resource}»: {}.	Sent for approval to the owner of “{resource}”: {}.
@@ -425,7 +424,6 @@ Pult: синхронизация с AD не удалась	Pult: AD synchronizat
 Ресурс с таким названием уже есть.	A resource with this name already exists.
 Сбрасывать пароль учёток AD в разрешённых OU	Reset passwords of AD accounts in allowed OUs
 Сначала нужно согласование владельца ресурса.	The resource owner has to approve first.
-Тип ресурса — группа AD, папка, приложение или прочее.	The resource type must be an AD group, a shared folder, an application or other.
 У запросившего больше нет права на эту операцию или учётка вне разрешённой области.	The requester no longer has permission for this operation, or the account is outside the allowed scope.
 У пункта нет действия каталога.	This checklist item has no directory action.
 У сотрудника нет учётки AD.	The employee has no AD account.
@@ -446,7 +444,6 @@ Pult: синхронизация с AD не удалась	Pult: AD synchronizat
 Учётки нет в AD.	The account is not in AD.
 Это не DN: {s}	Not a DN: {s}
 Это не запрос доступа.	This is not an access request.
-Этот ресурс выдаётся вручную: выполните и закройте заявку.	This resource is granted manually: do it and close the request.
 включение учётки	enabling the account
 добавление в группу	adding to a group
 неизвестная операция {kind}	unknown operation {kind}
@@ -875,3 +872,59 @@ GIF не правится.	A GIF cannot be edited.
 Сервер сейчас принимает другие аватары. Повторите через минуту.	The server is busy receiving other avatars. Try again in a minute.
 не удалось прочитать userAccountControl учётки	could not read the account's userAccountControl
 Дождитесь окончания своих загрузок.	Wait for your current uploads to finish.
+MAC-адрес	MAC address
+Очередь печати	Print queue
+Группа AD	AD group
+Подключить принтеры кабинета	Connect the office printers
+Робот	Robot
+Роль «Робот» — только у робота исполнения, людям её не выдают.	The “Robot” role belongs to the execution robot only and is not given to people.
+Такой ключ идемпотентности зарезервирован.	This idempotency key is reserved.
+Администратор забирает доступ: робот заберёт его.	An administrator is revoking the access: the robot will revoke it.
+Владелец ресурса забирает доступ: робот заберёт его.	The resource owner is revoking the access: the robot will revoke it.
+Сотрудник попросил забрать доступ: робот заберёт его.	The employee asked to revoke the access: the robot will revoke it.
+Временный доступ к «{}» закончится {until}.	Temporary access to “{}” ends at {until}.
+Выдать доступ к «{}»: {person}	Grant access to “{}”: {person}
+Забрать доступ к «{}»: {person}	Revoke access to “{}”: {person}
+Для внешнего ресурса выберите расширение.	Choose the extension for an external resource.
+Для группы AD и принтера укажите DN группы.	Enter the group DN for an AD group or a printer.
+Доступ к «{name}» выдан до {u}.	Access to “{name}” granted until {u}.
+Доступ к «{name}» выдан.	Access to “{name}” granted.
+Доступ к «{name}» забран.	Access to “{name}” revoked.
+Доступ сейчас не выдан или уже забирается.	The access is not granted now or is already being revoked.
+Заявка #{}: робот выдаёт доступ к «{}» после согласования владельцем ресурса.	Request #{}: the robot grants access to “{}” after the resource owner approved it.
+Заявка #{}: робот забирает доступ к «{}».	Request #{}: the robot revokes access to “{}”.
+Лимит робота — от 1 до 1000 шагов в час.	The robot limit must be from 1 to 1000 steps per hour.
+Не больше 1000 строк за один импорт.	No more than 1000 rows per import.
+Сотрудник, учётка или группа не найдены.	The employee, account or group was not found.
+Не удалось выдать доступ к «{name}»: {}	Could not grant access to “{name}”: {}
+Не удалось забрать доступ к «{name}»: {}	Could not revoke access to “{name}”: {}
+Нужны столбцы «название», «путь», «группа».	The columns “name”, “path” and “group” are required.
+Ошибка без описания.	Error without a description.
+Пункт — шаг выдачи доступа: выполните его и отметьте, удалить нельзя.	This item is an access step: do it and check it off, it cannot be deleted.
+Расширение выключено или без вебхука.	The extension is disabled or has no webhook.
+Расширение не найдено или у него нет вебхука.	The extension was not found or has no webhook.
+Расширение не приняло вебхук: {e}	The extension did not accept the webhook: {e}
+Расширение ресурса не установлено, выключено или без вебхука.	The resource extension is not installed, is disabled or has no webhook.
+Расширение сообщило об ошибке без описания.	The extension reported an error without a description.
+Срок доступа — в будущем и не дальше 5 лет.	The access end date must be in the future and within 5 years.
+Тип ресурса — группа AD, принтер, папка, программа, внешний или ручной.	The resource type must be an AD group, a printer, a folder, a program, external or manual.
+У внешнего и ручного ресурса нет группы AD.	External and manual resources have no AD group.
+У робота нет права на это действие или группа вне разрешённой области (роль «Робот», «Настройки → Active Directory: изменения»).	The robot has no permission for this action or the group is outside the allowed scope (the “Robot” role, “Settings → Active Directory: changes”).
+Файл больше 1 МБ.	The file is larger than 1 MB.
+Шаг уже у робота.	The robot already has this step.
+Этот ресурс выдаётся без группы AD: нажмите «Передать роботу» — он создаст пункт чек-листа или вызовет расширение.	This resource is not granted through an AD group: click “Hand over to the robot” — it will add a checklist item or call the extension.
+в «Оборудовании» принтеров нет	no printers in “Equipment”
+Расширение не ответило за 72 часа: проверьте в его системе и нажмите «Повторить».	The extension did not respond within 72 hours: check its system and click “Retry”.
+Робот не выдаёт доступ: запрос не согласован владельцем ресурса.	The robot does not grant access: the resource owner has not approved the request.
+Робот не выдаёт доступ: заявка закрыта.	The robot does not grant access: the request is closed.
+Робот не выдаёт доступ: ресурс выключен.	The robot does not grant access: the resource is disabled.
+Доступ к «{name}» по этой заявке закрыт; группа в AD остаётся по заявке #{kept} — её не меняли.	Access to “{name}” under this request is closed; the AD group stays because of request #{kept}, so AD was not changed.
+У робота нет шага по этому запросу.	The robot has no step for this request.
+Операция каталога ещё выполняется: дождитесь её итога.	The directory operation is still running: wait for its result.
+Шаг сброшен администратором ресурсов: проверьте, выдан ли доступ на самом деле, и нажмите «Повторить».	The step was reset by a resource administrator: check whether access was actually granted and click “Retry”.
+Группа не входит в «Группы, куда можно добавлять» (Настройки → Active Directory): робот и инженер не смогут выдать доступ, пока её не добавят.	The group is not in “Groups that accounts may be added to” (Settings → Active Directory): the robot and engineers cannot grant access until it is added.
+Не удалось выполнить шаг выдачи — инженер разбирается.	The access step failed — an engineer is looking into it.
+Слишком много отзывов за час. Повторите позже.	Too many revocations in an hour. Try again later.
+Повторять нечего: шага с ошибкой нет.	Nothing to retry: there is no failed step.
+Файл не в кодировке UTF-8: сохраните его как «CSV UTF-8» и загрузите снова.	The file is not in UTF-8: save it as “CSV UTF-8” and upload it again.
+AD не ответил вовремя	AD did not respond in time

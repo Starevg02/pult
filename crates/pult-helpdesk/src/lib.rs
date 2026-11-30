@@ -1,6 +1,7 @@
 //! Helpdesk: заявки, назначение, лента, почта, массовые сбои.
 
 pub mod access;
+pub mod access_import;
 pub mod admin;
 pub mod api;
 pub mod assignment;
@@ -20,8 +21,10 @@ pub mod kb;
 pub mod monitoring;
 pub mod notify;
 pub mod objects;
+pub mod printers;
 pub mod public;
 pub mod reports;
+pub mod robot;
 pub mod rules;
 pub mod schedule;
 pub mod service;

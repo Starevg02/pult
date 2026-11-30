@@ -348,6 +348,8 @@ pub struct NewTicket {
     pub recurring_id: Option<Uuid>,
     /// Категория «Запрос доступа»: к какому ресурсу.
     pub resource_id: Option<Uuid>,
+    /// Временный доступ: до какого срока.
+    pub access_until: Option<OffsetDateTime>,
     /// Оборудование из реестра, выбранное в форме (`objects::attach_assets`).
     pub asset_ids: Vec<Uuid>,
     /// Проблема или изменение (`itil`): тип не из категории, форма категории не заполняется.
@@ -668,7 +670,7 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
         t.priority = p;
     }
     if let Some(resource) = resource {
-        crate::access::open(&mut tx, &t, who, resource).await?;
+        crate::access::open(&mut tx, &t, who, resource, n.access_until).await?;
     }
     if let Some(tp) = &tpl {
         crate::checklist::insert(&mut tx, &t, who, &tp.checklist, true).await?;

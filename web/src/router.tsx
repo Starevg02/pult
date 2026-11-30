@@ -33,7 +33,8 @@ import { ProfilePage } from "./pages/ProfilePage";
 import { UserPage } from "./pages/people/UserPage";
 import { FeedPage } from "./pages/people/FeedPage";
 import { ApprovalsPage, MyAccessPage } from "./pages/access/AccessPages";
-import { AccessResourcesPage, DirectoryAdminPage } from "./pages/admin/DirectoryPages";
+import { DirectoryAdminPage } from "./pages/admin/DirectoryPages";
+import { AccessResourcesPage, AccessRobotPage, PrintersPage } from "./pages/admin/AccessAdminPages";
 import { ComputersPage, DevicePage } from "./pages/remote/RemotePages";
 import { RemoteAdminPage } from "./pages/admin/RemoteAdminPage";
 
@@ -142,6 +143,8 @@ const routeTree = rootRoute.addChildren([
   page("/admin/ad", AdPage),
   page("/admin/directory", only("directory", DirectoryAdminPage)),
   page("/admin/access-resources", only("helpdesk", AccessResourcesPage)),
+  page("/admin/access-robot", only("helpdesk", AccessRobotPage)),
+  page("/admin/printers", only("helpdesk", PrintersPage)),
   page("/admin/helpdesk", only("helpdesk", HelpdeskAdminPage)),
   page("/admin/users", UsersPage),
   page("/admin/roles", RolesPage),

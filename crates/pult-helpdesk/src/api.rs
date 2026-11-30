@@ -93,6 +93,8 @@ where
             .merge(crate::service::routes())
             .merge(crate::reports::routes())
             .merge(crate::access::routes())
+            .merge(crate::access_import::routes())
+            .merge(crate::printers::routes())
             .merge(crate::vault::routes())
             .merge(crate::assist::routes())
             .merge(crate::cmdb::routes())
@@ -313,6 +315,10 @@ pub struct CreateTicket {
     pub channel: Option<String>,
     /// «Запрос доступа»: ресурс из каталога.
     pub resource_id: Option<Uuid>,
+    /// «Запрос доступа»: временный доступ до этого срока.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub access_until: Option<time::OffsetDateTime>,
     /// Шаблон заявки: тема, описание, категория, группа и чек-лист из него.
     pub template_id: Option<Uuid>,
     /// Оборудование из реестра (до 10). Сотрудник — только то, за которое отвечает заявитель.
@@ -383,6 +389,7 @@ async fn create_ticket(
             files_owner: Some(user.user_id),
             template_id: b.template_id,
             resource_id: b.resource_id,
+            access_until: b.access_until,
             asset_ids: b.asset_ids,
             ..Default::default()
         },

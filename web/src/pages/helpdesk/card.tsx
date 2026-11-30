@@ -234,11 +234,12 @@ export function Checklist({ d }: { d: TicketDetail }) {
       <ul className="space-y-1">
         {items.map((i) => (
           <li key={i.id} className="flex items-start gap-2">
+            {/* Шаг доступа отмечают и в закрытой заявке: робот её не переоткрывает. */}
             <input
               type="checkbox"
               className="mt-1"
               checked={!!i.done_at}
-              disabled={!d.can_work || !open || toggle.isPending}
+              disabled={!d.can_work || (!open && !(i.access_step && !i.done_at)) || toggle.isPending}
               onChange={(e) => toggle.mutate({ id: i.id, done: e.target.checked })}
               aria-label={i.title}
             />
@@ -252,12 +253,12 @@ export function Checklist({ d }: { d: TicketDetail }) {
                 </span>
               )}
             </span>
-            {d.can_work && directory && open && i.action && !i.done_at && (
+            {d.can_work && directory && open && i.action?.startsWith("directory.") && !i.done_at && (
               <Button className="px-2 py-0.5 text-xs" onClick={() => setRunning({ id: i.id, action: i.action ?? "", title: i.title })}>
                 {t("directory.run")}
               </Button>
             )}
-            {d.can_work && open && (
+            {d.can_work && open && !i.access_step && (
               <button type="button" aria-label={t("common.remove")} className="text-xs text-muted hover:text-bad" onClick={() => remove.mutate(i.id)}>
                 ✕
               </button>

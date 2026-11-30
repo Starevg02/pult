@@ -1,15 +1,20 @@
 //! Запросы доступа и действия каталога AD из заявки.
 //!
-//! - Каталог ресурсов: группа AD, общая папка, приложение, прочее; у каждого ровно один владелец.
-//! - Заявка категории «Запрос доступа» — один ресурс; назначается по обычным правилам.
+//! - Каталог ресурсов: группа AD, принтер (группа `PRN-…`), папка или диск, программа (выдаются через группу AD),
+//!   внешний (вебхук расширения) и ручной (пункт чек-листа); у каждого ровно один владелец.
+//! - Заявка категории «Запрос доступа» — один ресурс; назначается по обычным правилам. Можно попросить временный
+//!   доступ (`access_until`); владелец может задать срок при согласовании.
 //! - Исполнитель отправляет на согласование; владелец решает в «Согласованиях»;
 //!   владелец недоступен — заявка ждёт; смена владельца переносит ожидающие.
-//! - Согласованный доступ к группе AD — кнопка «Выполнить»: операция каталога, повторное чтение, итог в ленте.
+//! - Согласованный доступ выдаёт робот исполнения ([`crate::robot`], если включено) или инженер:
+//!   «Выполнить» (операция каталога от его имени) либо «Передать роботу».
+//! - «Забрать доступ»: сотрудник, владелец ресурса или администратор ресурсов; забирает робот.
 //! - Пункты чек-листа с действием каталога и быстрые действия карточки идут тем же путём (`pult-directory`).
 
 use crate::{
     checklist,
     notify::{self, Msg},
+    robot::{self, Outcome, Step},
     tickets::{self, NewComment, T, Who},
 };
 use axum::{
@@ -22,12 +27,13 @@ use pult_core::{
     audit::{self, Entry, Source},
     l10n::{self, tr_to},
     rbac::ROLE_SUPERADMIN,
+    settings,
 };
 use pult_directory::ops::{self, Kind, NewOperation, OperationView, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -41,7 +47,8 @@ pub const RESOURCES: Permission = Permission {
     default_roles: &[ROLE_SUPERADMIN],
 };
 
-const KINDS: &[&str] = &["ad_group", "share", "application", "other"];
+/// Типы ресурсов.
+pub const KINDS: &[&str] = &["ad_group", "printer", "share", "application", "external", "manual"];
 
 pub fn routes<S>() -> OpenApiRouter<S>
 where
@@ -58,7 +65,14 @@ where
         .routes(routes!(list_approvals))
         .routes(routes!(decide))
         .routes(routes!(my_access))
+        .routes(routes!(owned_access))
+        .routes(routes!(grant_access))
+        .routes(routes!(revoke_access))
+        .routes(routes!(retry_access))
+        .routes(routes!(reset_access))
+        .routes(routes!(access_history))
         .routes(routes!(run_checklist_item))
+        .merge(robot::routes())
 }
 
 // ------------------------------------------------------------------ Ресурсы
@@ -73,28 +87,60 @@ pub(crate) struct Resource {
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub struct ResourceView {
     pub id: Uuid,
-    /// `ad_group`, `share`, `application`, `other`.
+    /// `ad_group`, `printer`, `share`, `application`, `external`, `manual`.
     pub kind: String,
     pub name: String,
     pub description: String,
-    /// Группа AD, в которую добавляет «Выполнить».
+    /// Группа AD, через которую выдаётся доступ.
     pub group_dn: Option<String>,
+    /// Для показа: путь папки или очередь принтера (`\\сервер\имя`).
+    pub path: Option<String>,
+    /// Программа: название в списке установленных — по нему проверяется инвентаризация ПК.
+    pub program: Option<String>,
+    /// Внешний ресурс: расширение, которое выдаёт доступ.
+    pub extension_id: Option<Uuid>,
+    pub extension_name: Option<String>,
     pub owner_id: Uuid,
     pub owner_name: Option<String>,
     pub is_active: bool,
+    /// Предупреждение администратору: группа не в «Группы, куда можно добавлять» — робот её не выдаст.
+    #[sqlx(skip)]
+    pub warning: Option<String>,
 }
 
-const RES_VIEW: &str = "SELECT r.id, r.kind, r.name, r.description, r.group_dn, r.owner_id,
-        nullif(trim(concat_ws(' ', p.last_name, p.first_name)), '') AS owner_name, r.is_active
-   FROM access_resources r JOIN persons p ON p.id = r.owner_id";
+/// Группа ресурса вне области записи каталога: сохранить можно, но выдать робот и инженер не смогут.
+async fn with_warnings(core: &Core, mut v: Vec<ResourceView>) -> ApiResult<Vec<ResourceView>> {
+    let zones: pult_directory::zones::DirectorySettings = settings::load(&core.db).await?;
+    for r in &mut v {
+        if let Some(g) = &r.group_dn
+            && robot::by_group(&r.kind, Some(g))
+            && !zones.group_allowed(g)
+        {
+            let msg = "Группа не входит в «Группы, куда можно добавлять» (Настройки → Active Directory): робот и инженер не смогут выдать доступ, пока её не добавят.";
+            r.warning = Some(l10n::tr(msg).into_owned());
+        }
+    }
+    Ok(v)
+}
 
-#[derive(Debug, Deserialize, ToSchema)]
+const RES_VIEW: &str = "SELECT r.id, r.kind, r.name, r.description, r.group_dn, r.path, r.program, r.extension_id,
+        x.name AS extension_name, r.owner_id,
+        nullif(trim(concat_ws(' ', p.last_name, p.first_name)), '') AS owner_name, r.is_active
+   FROM access_resources r JOIN persons p ON p.id = r.owner_id LEFT JOIN extensions x ON x.id = r.extension_id";
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ResourceInput {
     pub kind: String,
     pub name: String,
     #[serde(default)]
     pub description: String,
     pub group_dn: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub program: Option<String>,
+    #[serde(default)]
+    pub extension_id: Option<Uuid>,
     pub owner_id: Uuid,
     #[serde(default = "yes")]
     pub is_active: bool,
@@ -116,39 +162,68 @@ pub(crate) async fn check_resource(tx: &mut Transaction<'_, Postgres>, id: Optio
         .ok_or_else(|| ApiError::bad_request("invalid_ticket", "Ресурс не найден."))
 }
 
+/// Срок временного доступа: в будущем и не дальше 5 лет.
+pub(crate) fn check_until(at: Option<OffsetDateTime>, now: OffsetDateTime) -> ApiResult<Option<OffsetDateTime>> {
+    match at {
+        Some(at) if at <= now || at > now + Duration::days(5 * 366) => {
+            Err(ApiError::bad_request("invalid_until", "Срок доступа — в будущем и не дальше 5 лет."))
+        }
+        other => Ok(other),
+    }
+}
+
 /// Новая заявка «Запрос доступа»: запрос в статусе «новый», ресурс — в заявке.
-pub(crate) async fn open(tx: &mut Transaction<'_, Postgres>, t: &T, who: &Who, r: Resource) -> ApiResult<()> {
+pub(crate) async fn open(
+    tx: &mut Transaction<'_, Postgres>,
+    t: &T,
+    who: &Who,
+    r: Resource,
+    until: Option<OffsetDateTime>,
+) -> ApiResult<()> {
+    let until = check_until(until, OffsetDateTime::now_utc())?;
     sqlx::query("UPDATE tickets SET resource_id = $2 WHERE id = $1").bind(t.id).bind(r.id).execute(&mut **tx).await?;
-    sqlx::query("INSERT INTO access_requests (ticket_id, resource_id, person_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO access_requests (ticket_id, resource_id, person_id, expires_at) VALUES ($1, $2, $3, $4)")
         .bind(t.id)
         .bind(r.id)
         .bind(t.requester_id)
+        .bind(until)
         .execute(&mut **tx)
         .await?;
-    tickets::audit_rec(tx, who, "access.request", t, json!({"resource": r.name, "owner": r.owner_id})).await?;
+    tickets::audit_rec(tx, who, "access.request", t, json!({"resource": r.name, "owner": r.owner_id, "until": until}))
+        .await?;
     Ok(())
 }
 
-/// Ресурсы для формы заявки — активные.
+/// Ресурсы для формы заявки — активные. Сотрудникам — без расширения и пути (это для администраторов).
 #[utoipa::path(get, path = "/api/helpdesk/access/resources", tag = "helpdesk", responses((status = 200, body = Vec<ResourceView>)))]
 async fn list_resources(State(core): State<Core>, _user: CurrentUser) -> ApiResult<Json<Vec<ResourceView>>> {
-    Ok(Json(
-        sqlx::query_as(&format!("{RES_VIEW} WHERE r.is_active ORDER BY r.name")).fetch_all(&core.db).await?, // SAFE: константа
-    ))
+    let mut rows: Vec<ResourceView> =
+        sqlx::query_as(&format!("{RES_VIEW} WHERE r.is_active ORDER BY r.name")).fetch_all(&core.db).await?; // SAFE: константа
+    for r in &mut rows {
+        r.extension_id = None;
+        r.extension_name = None;
+        r.path = None;
+    }
+    Ok(Json(rows))
 }
 
 /// Все ресурсы, с неактивными — для админки.
 #[utoipa::path(get, path = "/api/admin/helpdesk/access/resources", tag = "helpdesk", responses((status = 200, body = Vec<ResourceView>)))]
 async fn admin_resources(State(core): State<Core>, user: CurrentUser) -> ApiResult<Json<Vec<ResourceView>>> {
     user.require(&RESOURCES)?;
-    Ok(Json(sqlx::query_as(&format!("{RES_VIEW} ORDER BY r.is_active DESC, r.name")).fetch_all(&core.db).await?)) // SAFE: константа
+    let rows = sqlx::query_as(&format!("{RES_VIEW} ORDER BY r.is_active DESC, r.name")).fetch_all(&core.db).await?; // SAFE: константа
+    Ok(Json(with_warnings(&core, rows).await?))
 }
 
-fn validated(b: ResourceInput) -> ApiResult<ResourceInput> {
+fn text(v: Option<String>, max: usize) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(|s| s.chars().take(max).collect())
+}
+
+pub(crate) fn validated(b: ResourceInput) -> ApiResult<ResourceInput> {
     if !KINDS.contains(&b.kind.as_str()) {
         return Err(ApiError::bad_request(
             "invalid_resource",
-            "Тип ресурса — группа AD, папка, приложение или прочее.",
+            "Тип ресурса — группа AD, принтер, папка, программа, внешний или ручной.",
         ));
     }
     let name = b.name.trim().to_string();
@@ -161,11 +236,23 @@ fn validated(b: ResourceInput) -> ApiResult<ResourceInput> {
     {
         return Err(ApiError::bad_request("invalid_resource", "Группа AD — DN вида CN=…,OU=…,DC=…"));
     }
-    if b.kind == "ad_group" && group_dn.is_none() {
-        return Err(ApiError::bad_request("invalid_resource", "Для группы AD укажите её DN."));
+    match b.kind.as_str() {
+        "ad_group" | "printer" if group_dn.is_none() => {
+            return Err(ApiError::bad_request("invalid_resource", "Для группы AD и принтера укажите DN группы."));
+        }
+        "external" | "manual" if group_dn.is_some() => {
+            return Err(ApiError::bad_request("invalid_resource", "У внешнего и ручного ресурса нет группы AD."));
+        }
+        "external" if b.extension_id.is_none() => {
+            return Err(ApiError::bad_request("invalid_resource", "Для внешнего ресурса выберите расширение."));
+        }
+        _ => {}
     }
+    let path = if matches!(b.kind.as_str(), "printer" | "share") { text(b.path, 500) } else { None };
+    let program = if b.kind == "application" { text(b.program, 300) } else { None };
+    let extension_id = if b.kind == "external" { b.extension_id } else { None };
     let description = b.description.trim().chars().take(2000).collect();
-    Ok(ResourceInput { name, group_dn, description, ..b })
+    Ok(ResourceInput { name, group_dn, description, path, program, extension_id, ..b })
 }
 
 async fn check_owner(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> ApiResult<()> {
@@ -174,6 +261,21 @@ async fn check_owner(tx: &mut Transaction<'_, Postgres>, owner: Uuid) -> ApiResu
         .fetch_one(&mut **tx)
         .await?;
     if ok { Ok(()) } else { Err(ApiError::bad_request("invalid_resource", "Владелец не найден.")) }
+}
+
+/// Расширение внешнего ресурса установлено и получает вебхуки.
+async fn check_extension(tx: &mut Transaction<'_, Postgres>, ext: Option<Uuid>) -> ApiResult<()> {
+    let Some(ext) = ext else { return Ok(()) };
+    let ok: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM extensions WHERE id = $1 AND webhook_id IS NOT NULL)")
+            .bind(ext)
+            .fetch_one(&mut **tx)
+            .await?;
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request("invalid_resource", "Расширение не найдено или у него нет вебхука."))
+    }
 }
 
 fn unique_name(e: sqlx::Error) -> ApiError {
@@ -185,8 +287,46 @@ fn unique_name(e: sqlx::Error) -> ApiError {
     }
 }
 
-async fn resource_view(db: &sqlx::PgPool, id: Uuid) -> ApiResult<ResourceView> {
-    Ok(sqlx::query_as(&format!("{RES_VIEW} WHERE r.id = $1")).bind(id).fetch_one(db).await?) // SAFE: константа
+async fn resource_view(core: &Core, id: Uuid) -> ApiResult<ResourceView> {
+    let v = sqlx::query_as(&format!("{RES_VIEW} WHERE r.id = $1")).bind(id).fetch_one(&core.db).await?; // SAFE: константа
+    Ok(with_warnings(core, vec![v]).await?.remove(0))
+}
+
+/// Новый ресурс в той же транзакции (форма и импорт из CSV).
+pub(crate) async fn insert_resource(
+    tx: &mut Transaction<'_, Postgres>,
+    user: &CurrentUser,
+    b: &ResourceInput,
+    source: &'static str,
+) -> ApiResult<Uuid> {
+    check_owner(tx, b.owner_id).await?;
+    check_extension(tx, b.extension_id).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO access_resources (kind, name, description, group_dn, path, program, extension_id, owner_id, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+    )
+    .bind(&b.kind)
+    .bind(&b.name)
+    .bind(&b.description)
+    .bind(&b.group_dn)
+    .bind(&b.path)
+    .bind(&b.program)
+    .bind(b.extension_id)
+    .bind(b.owner_id)
+    .bind(b.is_active)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(unique_name)?;
+    audit::record(
+        &mut **tx,
+        &user.actor,
+        Entry::new("access.resource.create", Source::Portal).object("access_resource", id).details(json!({
+            "name": b.name, "kind": b.kind, "group_dn": b.group_dn, "path": b.path, "program": b.program,
+            "extension": b.extension_id, "owner": b.owner_id, "source": source,
+        })),
+    )
+    .await?;
+    Ok(id)
 }
 
 #[utoipa::path(post, path = "/api/admin/helpdesk/access/resources", tag = "helpdesk", request_body = ResourceInput,
@@ -199,30 +339,9 @@ async fn create_resource(
     user.require(&RESOURCES)?;
     let b = validated(b)?;
     let mut tx = core.db.begin().await?;
-    check_owner(&mut tx, b.owner_id).await?;
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO access_resources (kind, name, description, group_dn, owner_id, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-    )
-    .bind(&b.kind)
-    .bind(&b.name)
-    .bind(&b.description)
-    .bind(&b.group_dn)
-    .bind(b.owner_id)
-    .bind(b.is_active)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(unique_name)?;
-    audit::record(
-        &mut *tx,
-        &user.actor,
-        Entry::new("access.resource.create", Source::Portal)
-            .object("access_resource", id)
-            .details(json!({"name": b.name, "kind": b.kind, "group_dn": b.group_dn, "owner": b.owner_id})),
-    )
-    .await?;
+    let id = insert_resource(&mut tx, &user, &b, "form").await?;
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(resource_view(&core.db, id).await?)))
+    Ok((StatusCode::CREATED, Json(resource_view(&core, id).await?)))
 }
 
 /// Изменить ресурс. Новый владелец получает ожидающие согласования прежнего.
@@ -246,8 +365,10 @@ async fn update_resource(
         .await?
         .ok_or(ApiError::NotFound)?;
     check_owner(&mut tx, b.owner_id).await?;
+    check_extension(&mut tx, b.extension_id).await?;
     sqlx::query(
-        "UPDATE access_resources SET kind = $2, name = $3, description = $4, group_dn = $5, owner_id = $6, is_active = $7
+        "UPDATE access_resources SET kind = $2, name = $3, description = $4, group_dn = $5, owner_id = $6, is_active = $7,
+                path = $8, program = $9, extension_id = $10
           WHERE id = $1",
     )
     .bind(id)
@@ -257,16 +378,22 @@ async fn update_resource(
     .bind(&b.group_dn)
     .bind(b.owner_id)
     .bind(b.is_active)
+    .bind(&b.path)
+    .bind(&b.program)
+    .bind(b.extension_id)
     .execute(&mut *tx)
     .await
     .map_err(unique_name)?;
     // Владелец согласовывал конкретную группу: сменилась группа или тип — прежнее согласование не действует.
+    // Шаг выдачи, который робот ещё не начал, снимается вместе с ним.
     let mut reset = 0;
-    if before.group_dn != b.group_dn || before.kind != b.kind {
+    if before.group_dn != b.group_dn || before.kind != b.kind || before.extension_id != b.extension_id {
         let tickets: Vec<Uuid> = sqlx::query_scalar(
             "UPDATE access_requests SET status = 'new', approver_id = NULL, decided_by = NULL, decided_at = NULL,
-                    decision_comment = NULL
-              WHERE resource_id = $1 AND status IN ('pending', 'approved') AND operation_id IS NULL RETURNING ticket_id",
+                    decision_comment = NULL, pending = NULL
+              WHERE resource_id = $1 AND status IN ('pending', 'approved') AND operation_id IS NULL
+                AND dispatched_at IS NULL
+              RETURNING ticket_id",
         )
         .bind(id)
         .fetch_all(&mut *tx)
@@ -297,7 +424,7 @@ async fn update_resource(
             ask_owner(&mut tx, &t, b.owner_id, &b.name, &c).await?;
         }
     }
-    let d = audit::diff(&json!(before), &json!(resource_view_input(&b, id)));
+    let d = audit::diff(&json!(before), &json!(resource_view_input(&b, id, before.warning.as_deref())));
     audit::record(
         &mut *tx,
         &user.actor,
@@ -307,12 +434,13 @@ async fn update_resource(
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(resource_view(&core.db, id).await?))
+    Ok(Json(resource_view(&core, id).await?))
 }
 
-fn resource_view_input(b: &ResourceInput, id: Uuid) -> Value {
+fn resource_view_input(b: &ResourceInput, id: Uuid, warning: Option<&str>) -> Value {
     json!({"id": id, "kind": b.kind, "name": b.name, "description": b.description, "group_dn": b.group_dn,
-           "owner_id": b.owner_id, "is_active": b.is_active})
+           "path": b.path, "program": b.program, "extension_id": b.extension_id,
+           "owner_id": b.owner_id, "is_active": b.is_active, "warning": warning})
 }
 
 // ------------------------------------------------------------------ Запросы и согласования
@@ -325,11 +453,21 @@ pub struct AccessRequestView {
     pub resource_id: Uuid,
     pub resource_name: String,
     pub resource_kind: String,
+    /// Путь папки или очередь принтера — для показа.
+    pub resource_path: Option<String>,
+    pub resource_program: Option<String>,
+    pub resource_owner_id: Uuid,
+    /// Выдаётся группой AD: можно «Выполнить» вручную, робот работает через `group.add_member`.
+    pub by_group: bool,
     /// Кому нужен доступ.
     pub person_id: Option<Uuid>,
     pub person_name: Option<String>,
-    /// `new`, `pending`, `approved`, `rejected`, `done`.
+    /// `new`, `pending`, `approved`, `rejected`, `done`, `revoked`.
     pub status: String,
+    /// Шаг робота: `grant_queued`, `granting`, `revoke_queued`, `revoking`; пусто — шага нет.
+    pub delivery: Option<String>,
+    /// Ошибка последнего шага выдачи или отзыва.
+    pub error: Option<String>,
     pub approver_id: Option<Uuid>,
     pub approver_name: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -344,19 +482,39 @@ pub struct AccessRequestView {
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub granted_at: Option<OffsetDateTime>,
+    /// Временный доступ: когда робот заберёт его сам.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub expires_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub revoked_at: Option<OffsetDateTime>,
+    /// `employee`, `owner`, `admin`, `expired`.
+    pub revoke_reason: Option<String>,
+    /// Программа: найдена ли она на ПК сотрудника по инвентаризации (только для программ с названием).
+    pub program_installed: Option<bool>,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: OffsetDateTime,
 }
 
 const REQ_VIEW: &str = "SELECT q.id, t.number AS ticket_number, t.title AS ticket_title, q.resource_id,
-        r.name AS resource_name, r.kind AS resource_kind, q.person_id,
-        nullif(trim(concat_ws(' ', pp.last_name, pp.first_name)), '') AS person_name, q.status, q.approver_id,
+        r.name AS resource_name, r.kind AS resource_kind, r.path AS resource_path, r.program AS resource_program,
+        r.owner_id AS resource_owner_id,
+        (r.kind IN ('ad_group', 'printer', 'share', 'application') AND r.group_dn IS NOT NULL) AS by_group, q.person_id,
+        nullif(trim(concat_ws(' ', pp.last_name, pp.first_name)), '') AS person_name, q.status,
+        CASE WHEN q.pending IS NULL THEN NULL WHEN q.dispatched_at IS NULL THEN q.pending || '_queued'
+             WHEN q.pending = 'grant' THEN 'granting' ELSE 'revoking' END AS delivery,
+        q.error, q.approver_id,
         nullif(trim(concat_ws(' ', ap.last_name, ap.first_name)), '') AS approver_name, q.sent_at, q.decided_at,
         (SELECT coalesce(nullif(trim(concat_ws(' ', dp.last_name, dp.first_name)), ''), da.display_name, da.sam_account_name)
            FROM users du JOIN ad_accounts da ON da.id = du.ad_account_id
            LEFT JOIN persons dp ON dp.id = du.person_id WHERE du.id = q.decided_by) AS decided_by_name,
-        q.decision_comment, q.operation_id, q.granted_at, q.created_at
+        q.decision_comment, q.operation_id, q.granted_at, q.expires_at, q.revoked_at, q.revoke_reason,
+        CASE WHEN r.kind = 'application' AND r.program IS NOT NULL THEN EXISTS (
+            SELECT 1 FROM device_sessions s JOIN device_software ds ON ds.device_id = s.device_id
+             WHERE s.account_id = pp.ad_account_id AND strpos(lower(ds.name), lower(r.program)) > 0) END AS program_installed,
+        q.created_at
    FROM access_requests q
    JOIN tickets t ON t.id = q.ticket_id
    JOIN access_resources r ON r.id = q.resource_id
@@ -365,6 +523,23 @@ const REQ_VIEW: &str = "SELECT q.id, t.number AS ticket_number, t.title AS ticke
 
 async fn request_view(ex: impl sqlx::PgExecutor<'_>, id: Uuid) -> ApiResult<AccessRequestView> {
     Ok(sqlx::query_as(&format!("{REQ_VIEW} WHERE q.id = $1")).bind(id).fetch_one(ex).await?) // SAFE: константа
+}
+
+/// Текст ошибки шага (AD, расширение) видят инженер, владелец ресурса и администратор ресурсов;
+/// остальным, в том числе заявителю, — обобщённая причина.
+fn sees_errors(user: &CurrentUser, owner: Uuid) -> bool {
+    Who::from_user(user).engineer || user.person_id == Some(owner) || user.grants.has(&RESOURCES)
+}
+
+fn generic_error() -> String {
+    l10n::tr("Не удалось выполнить шаг выдачи — инженер разбирается.").into_owned()
+}
+
+fn redacted(user: &CurrentUser, mut v: AccessRequestView) -> AccessRequestView {
+    if v.error.is_some() && !sees_errors(user, v.resource_owner_id) {
+        v.error = Some(generic_error());
+    }
+    v
 }
 
 /// Заявка, которую пользователь видит (без блокировки: операции каталога ссылаются на неё своими транзакциями).
@@ -389,7 +564,7 @@ async fn ticket_access(
         .fetch_optional(&core.db)
         .await?;
     Ok(Json(match id {
-        Some(id) => Some(request_view(&core.db, id).await?),
+        Some(id) => Some(redacted(&user, request_view(&core.db, id).await?)),
         None => None,
     }))
 }
@@ -505,9 +680,16 @@ async fn list_approvals(State(core): State<Core>, user: CurrentUser) -> ApiResul
 pub struct Decision {
     pub approve: bool,
     pub comment: Option<String>,
+    /// Согласовать временный доступ: до этого срока (заменяет срок из заявки).
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub expires_at: Option<OffsetDateTime>,
+    /// Согласовать бессрочно: снять срок, который просил заявитель.
+    #[serde(default)]
+    pub clear_expiry: bool,
 }
 
-/// Решение владельца ресурса. Принимается один раз.
+/// Решение владельца ресурса. Принимается один раз. Включён робот — согласованный доступ он и выдаст.
 #[utoipa::path(post, path = "/api/helpdesk/approvals/{id}", tag = "helpdesk", params(("id" = Uuid, Path)),
     request_body = Decision, responses((status = 200, body = AccessRequestView), (status = 409, body = pult_core::error::ErrorBody)))]
 async fn decide(
@@ -518,6 +700,8 @@ async fn decide(
 ) -> ApiResult<Json<AccessRequestView>> {
     let who = Who::from_user(&user);
     let comment = b.comment.map(|c| c.trim().chars().take(2000).collect::<String>()).filter(|c| !c.is_empty());
+    let until = if b.approve { check_until(b.expires_at, OffsetDateTime::now_utc())? } else { None };
+    let clear = b.approve && b.clear_expiry && until.is_none();
     let c = notify::ctx(&core).await?;
     let lang = l10n::default_lang(&core.db).await;
     let mut tx = core.db.begin().await?;
@@ -539,12 +723,16 @@ async fn decide(
     still_valid(&t, active)?;
     let new = if b.approve { "approved" } else { "rejected" };
     sqlx::query(
-        "UPDATE access_requests SET status = $2, decided_by = $3, decided_at = now(), decision_comment = $4 WHERE id = $1",
+        "UPDATE access_requests SET status = $2, decided_by = $3, decided_at = now(), decision_comment = $4,
+                expires_at = CASE WHEN $6 THEN NULL ELSE coalesce($5, expires_at) END
+          WHERE id = $1",
     )
     .bind(id)
     .bind(new)
     .bind(user.user_id)
     .bind(&comment)
+    .bind(until)
+    .bind(clear)
     .execute(&mut *tx)
     .await?;
     let head = if b.approve {
@@ -564,7 +752,19 @@ async fn decide(
         let m = Msg::ApprovalDecided { approved: b.approve, comment: comment.as_deref() };
         notify::to_user(&mut tx, u, "helpdesk.approval_decided", &t, &m, &c).await?;
     }
-    tickets::audit_rec(&mut tx, &who, "access.decide", &t, json!({"request": id, "decision": new})).await?;
+    let s: robot::RobotSettings = settings::load(&mut *tx).await?;
+    let auto = b.approve && s.auto_grant;
+    if auto {
+        robot::queue(&mut tx, id, Step::Grant, Some(user.user_id), json!({"auto": true})).await?;
+    }
+    tickets::audit_rec(
+        &mut tx,
+        &who,
+        "access.decide",
+        &t,
+        json!({"request": id, "decision": new, "until": until, "clear_expiry": clear, "robot": auto}),
+    )
+    .await?;
     tickets::ping(&mut tx, &t).await?;
     tx.commit().await?;
     Ok(Json(request_view(&core.db, id).await?))
@@ -574,11 +774,299 @@ async fn decide(
 #[utoipa::path(get, path = "/api/helpdesk/access/mine", tag = "helpdesk", responses((status = 200, body = Vec<AccessRequestView>)))]
 async fn my_access(State(core): State<Core>, user: CurrentUser) -> ApiResult<Json<Vec<AccessRequestView>>> {
     let Some(person) = user.person_id else { return Ok(Json(Vec::new())) };
-    Ok(Json(
+    let rows: Vec<AccessRequestView> =
         sqlx::query_as(&format!("{REQ_VIEW} WHERE q.person_id = $1 ORDER BY q.created_at DESC LIMIT 200")) // SAFE: константа
             .bind(person)
             .fetch_all(&core.db)
-            .await?,
+            .await?;
+    Ok(Json(rows.into_iter().map(|v| redacted(&user, v)).collect()))
+}
+
+/// Владельцу ресурса: кому выдан доступ к его ресурсам (и кому уже забран).
+#[utoipa::path(get, path = "/api/helpdesk/access/owned", tag = "helpdesk", responses((status = 200, body = Vec<AccessRequestView>)))]
+async fn owned_access(State(core): State<Core>, user: CurrentUser) -> ApiResult<Json<Vec<AccessRequestView>>> {
+    let Some(person) = user.person_id else { return Ok(Json(Vec::new())) };
+    Ok(Json(
+        sqlx::query_as(&format!(
+            "{REQ_VIEW} WHERE r.owner_id = $1 AND (q.status IN ('done', 'revoked') OR q.pending IS NOT NULL) \
+             ORDER BY (q.status = 'done') DESC, coalesce(q.revoked_at, q.granted_at, q.created_at) DESC LIMIT 500" // SAFE: константа
+        ))
+        .bind(person)
+        .fetch_all(&core.db)
+        .await?,
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct Party {
+    ticket_number: i64,
+    person_id: Option<Uuid>,
+    owner_id: Uuid,
+    approver_id: Option<Uuid>,
+}
+
+/// Кто этот пользователь для запроса: `employee`, `owner`, `admin` (ведёт ресурсы) или никто.
+fn party_role(user: &CurrentUser, p: &Party) -> Option<&'static str> {
+    if user.person_id.is_some() && user.person_id == p.person_id {
+        Some("employee")
+    } else if user.person_id == Some(p.owner_id) {
+        Some("owner")
+    } else if user.grants.has(&RESOURCES) {
+        Some("admin")
+    } else {
+        None
+    }
+}
+
+async fn party(ex: impl sqlx::PgExecutor<'_>, id: Uuid, lock: bool) -> ApiResult<Party> {
+    let sql = if lock {
+        "SELECT t.number AS ticket_number, q.person_id, r.owner_id, q.approver_id FROM access_requests q
+           JOIN tickets t ON t.id = q.ticket_id JOIN access_resources r ON r.id = q.resource_id
+          WHERE q.id = $1 FOR UPDATE OF q"
+    } else {
+        "SELECT t.number AS ticket_number, q.person_id, r.owner_id, q.approver_id FROM access_requests q
+           JOIN tickets t ON t.id = q.ticket_id JOIN access_resources r ON r.id = q.resource_id
+          WHERE q.id = $1"
+    };
+    sqlx::query_as(sql).bind(id).fetch_optional(ex).await?.ok_or(ApiError::NotFound)
+}
+
+/// Сколько раз в час сотрудник может забрать доступ у себя.
+const SELF_REVOKES: i64 = 20;
+
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct RevokeInput {
+    pub comment: Option<String>,
+}
+
+/// «Забрать доступ»: сотрудник — у себя, владелец — у своего ресурса, администратор ресурсов — у любого.
+/// Забирает робот (его очередь, остановка и лимит — те же).
+#[utoipa::path(post, path = "/api/helpdesk/access/{id}/revoke", tag = "helpdesk", params(("id" = Uuid, Path)),
+    request_body = RevokeInput, responses((status = 200, body = AccessRequestView)))]
+async fn revoke_access(
+    State(core): State<Core>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(b): Json<RevokeInput>,
+) -> ApiResult<Json<AccessRequestView>> {
+    let comment = b.comment.map(|c| c.trim().chars().take(2000).collect::<String>()).filter(|c| !c.is_empty());
+    let lang = l10n::default_lang(&core.db).await;
+    let mut tx = core.db.begin().await?;
+    let p = party(&mut *tx, id, true).await?;
+    let reason = party_role(&user, &p).ok_or(ApiError::Forbidden)?;
+    let (status, pending): (String, Option<String>) =
+        sqlx::query_as("SELECT status, pending FROM access_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if status != "done" || pending.is_some() {
+        return Err(ApiError::bad_request("invalid_state", "Доступ сейчас не выдан или уже забирается."));
+    }
+    if reason == "employee" {
+        // Свои отзывы — не больше SELF_REVOKES в час: общий лимит робота остаётся другим.
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM access_events
+              WHERE by_user = $1 AND action = 'queued' AND details->>'reason' = 'employee'
+                AND created_at > now() - interval '1 hour'",
+        )
+        .bind(user.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if recent >= SELF_REVOKES {
+            return Err(ApiError::TooManyRequests {
+                message: "Слишком много отзывов за час. Повторите позже.".into(),
+                retry_after_secs: 600,
+            });
+        }
+    }
+    sqlx::query(
+        "UPDATE access_requests SET revoke_reason = $2, revoke_requested_by = $3, revoke_comment = $4 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(reason)
+    .bind(user.user_id)
+    .bind(&comment)
+    .execute(&mut *tx)
+    .await?;
+    robot::queue(&mut tx, id, Step::Revoke, Some(user.user_id), json!({"reason": reason})).await?;
+    let t: T =
+        sqlx::query_as(&tickets::select_t("WHERE number = $1")).bind(p.ticket_number).fetch_one(&mut *tx).await?;
+    let head = match reason {
+        "employee" => "Сотрудник попросил забрать доступ: робот заберёт его.",
+        "owner" => "Владелец ресурса забирает доступ: робот заберёт его.",
+        _ => "Администратор забирает доступ: робот заберёт его.",
+    };
+    let head = tr_to(lang, head).into_owned();
+    let body = match &comment {
+        Some(c) => format!("{head}\n\n{c}"),
+        None => head,
+    };
+    let who = Who::from_user(&user);
+    tickets::insert_comment(&mut tx, t.id, &who, &NewComment { body, internal: false, ..Default::default() }).await?;
+    tickets::audit_rec(&mut tx, &who, "access.revoke", &t, json!({"request": id, "reason": reason})).await?;
+    tickets::ping(&mut tx, &t).await?;
+    tx.commit().await?;
+    Ok(Json(request_view(&core.db, id).await?))
+}
+
+/// «Передать роботу»: согласованный доступ выдаст робот (группа AD, вебхук расширения или пункт чек-листа).
+#[utoipa::path(post, path = "/api/helpdesk/access/{id}/grant", tag = "helpdesk", params(("id" = Uuid, Path)),
+    responses((status = 200, body = AccessRequestView)))]
+async fn grant_access(
+    State(core): State<Core>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AccessRequestView>> {
+    let who = Who::from_user(&user);
+    if !who.engineer {
+        return Err(ApiError::Forbidden);
+    }
+    let mut tx = core.db.begin().await?;
+    // Сначала запрос, потом заявка — в том же порядке, что у робота.
+    let p = party(&mut *tx, id, true).await?;
+    let t = tickets::lock(&mut tx, p.ticket_number, &who).await?;
+    let (status, pending, active): (String, Option<String>, bool) = sqlx::query_as(
+        "SELECT q.status, q.pending, r.is_active FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
+          WHERE q.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if status != "approved" {
+        return Err(ApiError::bad_request("not_approved", "Сначала нужно согласование владельца ресурса."));
+    }
+    if pending.is_some() {
+        return Err(ApiError::bad_request("robot_busy", "Шаг уже у робота."));
+    }
+    still_valid(&t, active)?;
+    robot::queue(&mut tx, id, Step::Grant, Some(user.user_id), json!({})).await?;
+    tickets::audit_rec(&mut tx, &who, "access.grant", &t, json!({"request": id, "robot": true})).await?;
+    tickets::ping(&mut tx, &t).await?;
+    tx.commit().await?;
+    Ok(Json(request_view(&core.db, id).await?))
+}
+
+/// «Повторить» шаг с ошибкой: согласованный — выдать снова, выданный — снова забрать.
+/// Инженер, владелец ресурса или администратор ресурсов.
+#[utoipa::path(post, path = "/api/helpdesk/access/{id}/retry", tag = "helpdesk", params(("id" = Uuid, Path)),
+    responses((status = 200, body = AccessRequestView)))]
+async fn retry_access(
+    State(core): State<Core>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AccessRequestView>> {
+    let who = Who::from_user(&user);
+    let mut tx = core.db.begin().await?;
+    // Сначала запрос, потом заявка — как у робота.
+    let p = party(&mut *tx, id, true).await?;
+    let manages = user.person_id == Some(p.owner_id) || user.grants.has(&RESOURCES);
+    if !manages && !who.engineer {
+        return Err(ApiError::Forbidden);
+    }
+    let t: T = if manages {
+        sqlx::query_as(&tickets::select_t("WHERE number = $1 FOR UPDATE"))
+            .bind(p.ticket_number)
+            .fetch_one(&mut *tx)
+            .await?
+    } else {
+        tickets::lock(&mut tx, p.ticket_number, &who).await?
+    };
+    let (status, pending, error, active): (String, Option<String>, Option<String>, bool) = sqlx::query_as(
+        "SELECT q.status, q.pending, q.error, r.is_active FROM access_requests q
+           JOIN access_resources r ON r.id = q.resource_id WHERE q.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if pending.is_some() || error.is_none() {
+        return Err(ApiError::bad_request("invalid_state", "Повторять нечего: шага с ошибкой нет."));
+    }
+    let step = match status.as_str() {
+        "approved" => {
+            still_valid(&t, active)?;
+            Step::Grant
+        }
+        "done" => Step::Revoke,
+        _ => return Err(ApiError::bad_request("invalid_state", "Повторять нечего: шага с ошибкой нет.")),
+    };
+    robot::queue(&mut tx, id, step, Some(user.user_id), json!({"retry": true})).await?;
+    tickets::audit_rec(&mut tx, &who, "access.retry", &t, json!({"request": id, "step": step.code()})).await?;
+    tickets::ping(&mut tx, &t).await?;
+    tx.commit().await?;
+    Ok(Json(request_view(&core.db, id).await?))
+}
+
+/// «Сбросить шаг» (администратор ресурсов): шаг завис (нет ответа расширения, пункт чек-листа никто не отметит) —
+/// снять его с ошибкой; невыполненный пункт чек-листа удаляется. Дальше — «Повторить».
+#[utoipa::path(post, path = "/api/helpdesk/access/{id}/reset", tag = "helpdesk", params(("id" = Uuid, Path)),
+    responses((status = 200, body = AccessRequestView)))]
+async fn reset_access(
+    State(core): State<Core>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AccessRequestView>> {
+    user.require(&RESOURCES)?;
+    let lang = l10n::default_lang(&core.db).await;
+    let c = notify::ctx(&core).await?;
+    let mut tx = core.db.begin().await?;
+    let p = party(&mut *tx, id, true).await?;
+    robot::reset_step(&mut tx, id, user.user_id, lang, &c).await?;
+    let t: T =
+        sqlx::query_as(&tickets::select_t("WHERE number = $1")).bind(p.ticket_number).fetch_one(&mut *tx).await?;
+    tickets::audit_rec(&mut tx, &Who::from_user(&user), "access.reset", &t, json!({"request": id})).await?;
+    tx.commit().await?;
+    Ok(Json(request_view(&core.db, id).await?))
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
+pub struct AccessEventView {
+    pub id: Uuid,
+    /// `queued`, `grant`, `granted`, `revoke`, `revoked`, `failed`, `expiry_warning`, `expired`.
+    pub action: String,
+    pub by_name: Option<String>,
+    pub robot: bool,
+    pub operation_id: Option<Uuid>,
+    #[schema(value_type = Object)]
+    pub details: Value,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String, format = DateTime)]
+    pub created_at: OffsetDateTime,
+}
+
+/// История выдачи: кто, когда и как выдал и забрал доступ.
+#[utoipa::path(get, path = "/api/helpdesk/access/{id}/history", tag = "helpdesk", params(("id" = Uuid, Path)),
+    responses((status = 200, body = Vec<AccessEventView>)))]
+async fn access_history(
+    State(core): State<Core>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<AccessEventView>>> {
+    let p = party(&core.db, id, false).await?;
+    let approver = user.person_id.is_some() && user.person_id == p.approver_id;
+    if party_role(&user, &p).is_none() && !approver && !Who::from_user(&user).engineer {
+        return Err(ApiError::Forbidden);
+    }
+    let full = sees_errors(&user, p.owner_id);
+    let rows: Vec<AccessEventView> = sqlx::query_as(
+            "SELECT e.id, e.action,
+                    (SELECT coalesce(nullif(trim(concat_ws(' ', bp.last_name, bp.first_name)), ''), ba.display_name, ba.sam_account_name)
+                       FROM users bu JOIN ad_accounts ba ON ba.id = bu.ad_account_id
+                       LEFT JOIN persons bp ON bp.id = bu.person_id WHERE bu.id = e.by_user) AS by_name,
+                    e.robot, e.operation_id, e.details, e.created_at
+               FROM access_events e WHERE e.request_id = $1 ORDER BY e.created_at, e.id",
+    )
+    .bind(id)
+    .fetch_all(&core.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|mut e| {
+                if !full && e.action == "failed" && e.details.get("message").is_some_and(|m| !m.is_null()) {
+                    e.details["message"] = json!(generic_error());
+                }
+                e
+            })
+            .collect(),
     ))
 }
 
@@ -593,6 +1081,7 @@ struct ExecRow {
     is_active: bool,
     operation_id: Option<Uuid>,
     operation_status: Option<String>,
+    pending: Option<String>,
 }
 
 /// Запрос ещё в силе: заявка открыта, ресурс не выключен.
@@ -606,7 +1095,7 @@ fn still_valid(t: &T, resource_active: bool) -> ApiResult<()> {
     Ok(())
 }
 
-/// «Выполнить»: согласованный доступ к группе AD — операция каталога. Повтор — та же операция.
+/// «Выполнить»: согласованный доступ через группу AD — операция каталога от имени инженера. Повтор — та же операция.
 #[utoipa::path(post, path = "/api/helpdesk/tickets/{number}/access/execute", tag = "helpdesk", params(("number" = i64, Path)),
     responses((status = 202, body = OperationView)))]
 async fn execute_access(
@@ -621,7 +1110,7 @@ async fn execute_access(
     let t = visible(&core, &who, number).await?;
     let row: Option<ExecRow> = sqlx::query_as(
         "SELECT q.id, q.status, q.person_id, r.kind, r.name, r.group_dn, r.is_active, q.operation_id,
-                (SELECT o.status FROM directory_operations o WHERE o.id = q.operation_id) AS operation_status
+                (SELECT o.status FROM directory_operations o WHERE o.id = q.operation_id) AS operation_status, q.pending
            FROM access_requests q JOIN access_resources r ON r.id = q.resource_id WHERE q.ticket_id = $1",
     )
     .bind(t.id)
@@ -637,6 +1126,7 @@ async fn execute_access(
         is_active,
         operation_id,
         operation_status,
+        pending,
     }) = row
     else {
         return Err(ApiError::bad_request("not_access", "Это не запрос доступа."));
@@ -650,11 +1140,14 @@ async fn execute_access(
     if !matches!(status.as_str(), "approved" | "done") {
         return Err(ApiError::bad_request("not_approved", "Сначала нужно согласование владельца ресурса."));
     }
+    if pending.is_some() {
+        return Err(ApiError::bad_request("robot_busy", "Шаг уже у робота."));
+    }
     still_valid(&t, is_active)?;
-    let (Some(group), "ad_group") = (group, kind.as_str()) else {
+    let Some(group) = group.filter(|g| robot::by_group(&kind, Some(g))) else {
         return Err(ApiError::bad_request(
             "manual_resource",
-            "Этот ресурс выдаётся вручную: выполните и закройте заявку.",
+            "Этот ресурс выдаётся без группы AD: нажмите «Передать роботу» — он создаст пункт чек-листа или вызовет расширение.",
         ));
     };
     let Some(person) = person else {
@@ -680,12 +1173,18 @@ async fn execute_access(
         },
     )
     .await?;
-    sqlx::query("UPDATE access_requests SET operation_id = $2 WHERE id = $1 AND operation_id IS NOT DISTINCT FROM $3")
-        .bind(id)
-        .bind(op.id)
-        .bind(operation_id)
-        .execute(&core.db)
-        .await?;
+    // Путь выдачи запоминается: отзыв пойдёт из этой группы, даже если ресурс потом изменят.
+    sqlx::query(
+        "UPDATE access_requests SET operation_id = $2, granted_kind = $4, granted_group_dn = $5, granted_extension_id = NULL
+          WHERE id = $1 AND operation_id IS NOT DISTINCT FROM $3",
+    )
+    .bind(id)
+    .bind(op.id)
+    .bind(operation_id)
+    .bind(&kind)
+    .bind(&op.group_dn)
+    .execute(&core.db)
+    .await?;
     Ok((StatusCode::ACCEPTED, Json(op.localized())))
 }
 
@@ -779,7 +1278,7 @@ async fn run_checklist_item(
 // ------------------------------------------------------------------ Итог операции в заявке
 
 /// Фоновая задача `directory.operation`: выполнить операцию каталога и отразить итог в заявке —
-/// комментарий в ленте, запрос доступа «выдан», пункт чек-листа выполнен. Итог пишется ровно один раз
+/// комментарий в ленте, запрос доступа «выдан»/«забран», пункт чек-листа выполнен. Итог пишется ровно один раз
 /// (`reported_at`): если задача упала после записи в AD, повтор допишет итог, но не продублирует его.
 pub async fn run_operation(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Value> {
     let f = ops::execute(core, op, last_attempt).await?;
@@ -825,20 +1324,51 @@ fn outcome(v: &OperationView) -> String {
     format!("{text} Проверено повторным чтением из AD.")
 }
 
-async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
+/// Операция «Выполнить» действительно выдаёт этот доступ: та же операция или добавление того же сотрудника
+/// в группу ресурса. Ключ `access:…` может занять кто угодно с правом записи — по одному ключу запрос не закрывается.
+async fn grants_request(tx: &mut Transaction<'_, Postgres>, req: Uuid, v: &OperationView) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
+                         WHERE q.id = $1
+                           AND (q.operation_id = $2
+                                OR ($5 = 'group.add_member' AND q.person_id = $4
+                                    AND lower($3) IN (lower(r.group_dn), lower(q.granted_group_dn)))))",
+    )
+    .bind(req)
+    .bind(v.id)
+    .bind(&v.group_dn)
+    .bind(v.person_id)
+    .bind(&v.kind)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub(crate) async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
     if !matches!(v.status.as_str(), "done" | "failed") {
         return Ok(());
     }
     let lang = l10n::default_lang(&core.db).await;
+    let c = notify::ctx(core).await?;
     let mut tx = core.db.begin().await?;
-    let row: Option<(Option<Uuid>, Option<Uuid>, Uuid)> = sqlx::query_as(
+    // Порядок блокировок — как у робота: запрос доступа, потом заявка.
+    let req = sqlx::query_scalar::<_, String>("SELECT idempotency_key FROM directory_operations WHERE id = $1")
+        .bind(v.id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .and_then(|k| robot::link(&k));
+    if let Some((req, _, _)) = req {
+        sqlx::query("SELECT 1 FROM access_requests WHERE id = $1 FOR UPDATE").bind(req).execute(&mut *tx).await?;
+    }
+    // Заявка, пункт чек-листа, кто запросил, ключ идемпотентности.
+    type Reported = (Option<Uuid>, Option<Uuid>, Option<Uuid>, String);
+    let row: Option<Reported> = sqlx::query_as(
         "UPDATE directory_operations SET reported_at = now() WHERE id = $1 AND reported_at IS NULL
-         RETURNING ticket_id, checklist_item_id, requested_by",
+         RETURNING ticket_id, checklist_item_id, requested_by, idempotency_key",
     )
     .bind(v.id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((ticket, item, by)) = row else {
+    let Some((ticket, item, by, key)) = row else {
         // Итог уже в заявке.
         return Ok(());
     };
@@ -856,27 +1386,42 @@ async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
         tickets::event(
             &mut tx,
             t.id,
-            Some(by),
+            by,
             "directory.operation",
             Value::Null,
-            json!({"kind": v.kind, "status": v.status}),
+            json!({"kind": v.kind, "status": v.status, "robot": v.robot}),
         )
         .await?;
         tickets::ping(&mut tx, &t).await?;
     }
-    if v.status == "done" {
-        sqlx::query("UPDATE access_requests SET status = 'done', granted_at = now() WHERE operation_id = $1 AND status = 'approved'")
-            .bind(v.id)
-            .execute(&mut *tx)
-            .await?;
-        if let Some(item) = item {
-            sqlx::query(
-                "UPDATE ticket_checklist_items SET done_at = now(), done_by = $2 WHERE id = $1 AND done_at IS NULL",
-            )
-            .bind(item)
-            .bind(by)
-            .execute(&mut *tx)
-            .await?;
+    if v.status == "done"
+        && let Some(item) = item
+    {
+        sqlx::query(
+            "UPDATE ticket_checklist_items SET done_at = now(), done_by = $2 WHERE id = $1 AND done_at IS NULL",
+        )
+        .bind(item)
+        .bind(by)
+        .execute(&mut *tx)
+        .await?;
+    }
+    // Запрос доступа: робот — по своему ключу, «Выполнить» — если операция и правда выдаёт этот доступ.
+    if let Some((req, step, seq)) = robot::link(&key) {
+        let genuine = match seq {
+            Some(_) => v.robot,
+            None => grants_request(&mut tx, req, v).await?,
+        };
+        if genuine {
+            let o = Outcome {
+                ok: v.status == "done",
+                message: v.error.as_deref().map(|e| tr_to(lang, e).into_owned()),
+                operation: Some(v.id),
+                group_dn: (v.kind == "group.add_member").then(|| v.group_dn.clone()).flatten(),
+                by,
+                robot: v.robot,
+                kept: None,
+            };
+            robot::complete(&mut tx, req, step, seq, o, lang, &c).await?;
         }
     }
     tx.commit().await?;
@@ -899,8 +1444,9 @@ mod tests {
             params: None,
             ticket_number: None,
             basis: String::new(),
-            requested_by: Uuid::nil(),
+            requested_by: Some(Uuid::nil()),
             requested_by_name: None,
+            robot: false,
             before: None,
             after: None,
             changed: Some(changed),
@@ -930,13 +1476,40 @@ mod tests {
             name: " Бухгалтерия ".into(),
             description: String::new(),
             group_dn: Some("CN=Buh,OU=Groups,DC=x".into()),
+            path: Some("\\\\fs\\buh".into()),
+            program: Some("1C".into()),
+            extension_id: Some(Uuid::nil()),
             owner_id: Uuid::nil(),
             is_active: true,
         };
-        assert_eq!(validated(base()).unwrap().name, "Бухгалтерия");
+        let ok = validated(base()).unwrap();
+        assert_eq!(ok.name, "Бухгалтерия");
+        assert!(ok.path.is_none() && ok.program.is_none() && ok.extension_id.is_none(), "лишние поля — не для группы");
         assert!(validated(ResourceInput { group_dn: None, ..base() }).is_err(), "группе нужен DN");
         assert!(validated(ResourceInput { group_dn: Some("Бухгалтерия".into()), ..base() }).is_err());
         assert!(validated(ResourceInput { kind: "share".into(), group_dn: None, ..base() }).is_ok());
-        assert!(validated(ResourceInput { kind: "printer".into(), ..base() }).is_err());
+        let share = validated(ResourceInput { kind: "share".into(), ..base() }).unwrap();
+        assert_eq!(share.path.as_deref(), Some("\\\\fs\\buh"));
+        assert!(validated(ResourceInput { kind: "printer".into(), ..base() }).is_ok());
+        assert!(validated(ResourceInput { kind: "printer".into(), group_dn: None, ..base() }).is_err());
+        let app = validated(ResourceInput { kind: "application".into(), group_dn: None, ..base() }).unwrap();
+        assert_eq!(app.program.as_deref(), Some("1C"));
+        assert!(validated(ResourceInput { kind: "external".into(), ..base() }).is_err(), "внешний — без группы");
+        let ext = validated(ResourceInput { kind: "external".into(), group_dn: None, ..base() }).unwrap();
+        assert_eq!(ext.extension_id, Some(Uuid::nil()));
+        assert!(
+            validated(ResourceInput { kind: "external".into(), group_dn: None, extension_id: None, ..base() }).is_err()
+        );
+        assert!(validated(ResourceInput { kind: "manual".into(), group_dn: None, ..base() }).is_ok());
+        assert!(validated(ResourceInput { kind: "other".into(), ..base() }).is_err(), "«прочее» стало «ручным»");
+    }
+
+    #[test]
+    fn access_until_limits() {
+        let now = OffsetDateTime::UNIX_EPOCH + Duration::days(20_000);
+        assert_eq!(check_until(None, now).unwrap(), None);
+        assert!(check_until(Some(now - Duration::hours(1)), now).is_err(), "в прошлом");
+        assert!(check_until(Some(now + Duration::days(30)), now).is_ok());
+        assert!(check_until(Some(now + Duration::days(6 * 366)), now).is_err(), "дальше 5 лет");
     }
 }

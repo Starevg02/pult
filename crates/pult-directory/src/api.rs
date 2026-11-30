@@ -250,7 +250,7 @@ pub(crate) async fn get_operation(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<OperationView>> {
     let v = ops::view(&core.db, id).await?;
-    if v.requested_by != user.user_id {
+    if v.requested_by != Some(user.user_id) {
         user.require(&perm::VIEW)?;
     }
     Ok(Json(v.localized()))

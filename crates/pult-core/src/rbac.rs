@@ -14,6 +14,8 @@ pub const ROLE_ENGINEER: &str = "engineer";
 pub const ROLE_PHONEBOOK_EDITOR: &str = "phonebook_editor";
 pub const ROLE_SUPERADMIN: &str = "superadmin";
 pub const ROLE_AUDITOR: &str = "auditor";
+/// Робот исполнения (ADR-0008): системная роль с явным списком разрешений. Людям не выдаётся.
+pub const ROLE_ROBOT: &str = "robot";
 
 /// Разрешения ядра.
 pub mod perm {
@@ -91,6 +93,18 @@ pub async fn load_grants(db: &PgPool, user_id: uuid::Uuid) -> Result<Grants, sql
     Ok(g)
 }
 
+/// Разрешения робота исполнения: только то, что отмечено у роли «Робот» в «Роли и права». Ни роли
+/// «Сотрудник», ни суперадминистратора у робота нет.
+pub async fn robot_grants(db: &PgPool) -> Result<Grants, sqlx::Error> {
+    let permissions: Vec<String> = sqlx::query_scalar(
+        "SELECT rp.permission FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code = $1",
+    )
+    .bind(ROLE_ROBOT)
+    .fetch_all(db)
+    .await?;
+    Ok(Grants { roles: BTreeSet::from([ROLE_ROBOT.to_string()]), permissions: permissions.into_iter().collect() })
+}
+
 /// Выдаёт системным ролям разрешения по умолчанию — только разрешениям, которые появились
 /// впервые. Если администратор снял разрешение с роли, при следующем старте оно не вернётся.
 pub async fn seed_defaults(db: &PgPool, all: &[Permission]) -> Result<usize, sqlx::Error> {
@@ -139,5 +153,8 @@ mod tests {
         assert!(g.has(&perm::AUDIT_VIEW) && !g.has(&perm::ROLES_MANAGE));
         g.roles.insert(ROLE_SUPERADMIN.into());
         assert!(g.has(&perm::ROLES_MANAGE));
+        // Роль робота не даёт ничего сверх своих разрешений.
+        let robot = Grants { roles: BTreeSet::from([ROLE_ROBOT.to_string()]), permissions: BTreeSet::new() };
+        assert!(!robot.is_superadmin() && !robot.has(&perm::AUDIT_VIEW));
     }
 }

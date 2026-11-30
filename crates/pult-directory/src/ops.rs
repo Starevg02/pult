@@ -1,5 +1,6 @@
 //! Операции каталога (ADR-0002):
 //! - [`request`] — проверки (основание, заявка, права, область), ключ идемпотентности, задача в той же транзакции;
+//!   [`request_robot`] — то же от имени робота исполнения (ADR-0008): права — роли «Робот», не суперпользователя;
 //! - [`execute`] — фоновая задача: снова проверяет права запросившего, пишет учёткой записи, читает результат,
 //!   пишет аудит «было/стало»; повторная доставка выполненной операции ничего не делает;
 //! - [`reveal`] — временный пароль запросившему, один раз;
@@ -260,6 +261,17 @@ pub enum Target {
     Account(Uuid),
 }
 
+/// Кто запрашивает операцию: пользователь или робот исполнения (ADR-0008). Робот проходит те же проверки
+/// права и области, что человек; его разрешения — у системной роли «Робот».
+#[derive(Debug, Clone, Copy)]
+pub enum Requester<'a> {
+    User(&'a CurrentUser),
+    Robot,
+}
+
+/// Ключи операций робота: пользователь такой ключ занять не может.
+pub const ROBOT_KEY_PREFIX: &str = "robot:";
+
 /// Новая операция: от API, «Выполнить» в запросе доступа или пункта чек-листа.
 #[derive(Debug, Clone)]
 pub struct NewOperation {
@@ -291,8 +303,11 @@ pub struct OperationView {
     pub params: Option<Value>,
     pub ticket_number: Option<i64>,
     pub basis: String,
-    pub requested_by: Uuid,
+    /// Кто запросил; пусто — робот исполнения.
+    pub requested_by: Option<Uuid>,
     pub requested_by_name: Option<String>,
+    /// Операцию запросил робот исполнения.
+    pub robot: bool,
     /// Состояние учётки до и после: `enabled`, `locked`, `must_change_password`, `password_never_expires`,
     /// `account_expires`, `groups`, `attributes`.
     #[schema(value_type = Option<Object>)]
@@ -315,7 +330,7 @@ pub struct OperationView {
 }
 
 const VIEW: &str = "SELECT o.id, o.kind, o.status, p.id AS person_id, a.sam_account_name AS login, o.target_dn, o.group_dn, o.params,
-        t.number AS ticket_number, o.basis, o.requested_by,
+        t.number AS ticket_number, o.basis, o.requested_by, o.robot,
         (SELECT coalesce(nullif(trim(concat_ws(' ', rp.last_name, rp.first_name)), ''), ra.display_name, ra.sam_account_name)
            FROM users ru JOIN ad_accounts ra ON ra.id = ru.ad_account_id
            LEFT JOIN persons rp ON rp.id = ru.person_id WHERE ru.id = o.requested_by) AS requested_by_name,
@@ -352,6 +367,20 @@ async fn writer(db: &sqlx::PgPool, domain: Uuid) -> Result<Option<(String, Vec<u
 
 /// Запросить операцию. Повтор с тем же ключом от того же пользователя — та же операция.
 pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResult<OperationView> {
+    submit(core, Requester::User(who), n).await
+}
+
+/// Запросить операцию от имени робота исполнения: права — роли «Робот», область — та же, что у людей.
+/// Повтор с тем же ключом — та же операция.
+pub async fn request_robot(core: &Core, n: NewOperation) -> ApiResult<OperationView> {
+    if n.kind == Kind::ResetPassword {
+        // Временный пароль некому показать.
+        return Err(ApiError::Forbidden);
+    }
+    submit(core, Requester::Robot, n).await
+}
+
+async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<OperationView> {
     // Выключенный каталог не пишет в AD и через заявки (выдача доступа, пункты чек-листа).
     if !pult_core::org::module_enabled(core, pult_core::org::Gated::Directory).await {
         return Err(ApiError::NotFound);
@@ -359,6 +388,9 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
     let key = n.idempotency_key.trim();
     if !(8..=200).contains(&key.chars().count()) {
         return Err(ApiError::bad_request("invalid_operation", "Ключ идемпотентности — от 8 до 200 символов."));
+    }
+    if matches!(who, Requester::User(_)) && key.starts_with(ROBOT_KEY_PREFIX) {
+        return Err(ApiError::bad_request("invalid_operation", "Такой ключ идемпотентности зарезервирован."));
     }
     if let Some(op) = existing(core, who, key).await? {
         return Ok(op);
@@ -403,7 +435,10 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
     let Some((account, dn)) = target else {
         return Err(ApiError::bad_request("no_account", "У сотрудника нет учётки AD."));
     };
-    if !n.own_allowed && is_own(&core.db, who.user_id, account).await? {
+    if let Requester::User(u) = who
+        && !n.own_allowed
+        && is_own(&core.db, u.user_id, account).await?
+    {
         // Разделение обязанностей: свою учётку (пароль, группы, включение) меняет коллега, а не сам оператор.
         // Исключение — согласованный владельцем ресурса запрос доступа: решение уже принял другой человек.
         return Err(ApiError::Forbidden);
@@ -417,7 +452,15 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
         None
     };
     let params = normalize(&core.db, n.kind, n.params).await?;
-    authorize(&who.grants, &s, n.kind, &dn, group.as_deref(), &params)?;
+    let grants = match who {
+        Requester::User(u) => u.grants.clone(),
+        Requester::Robot => rbac::robot_grants(&core.db).await?,
+    };
+    authorize(&grants, &s, n.kind, &dn, group.as_deref(), &params)?;
+    let (requested_by, robot) = match who {
+        Requester::User(u) => (Some(u.user_id), false),
+        Requester::Robot => (None, true),
+    };
     let params_json = matches!(n.kind, Kind::Update | Kind::SetFlags)
         .then(|| serde_json::to_value(&params))
         .transpose()
@@ -426,8 +469,8 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
     let mut tx = core.db.begin().await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO directory_operations (idempotency_key, kind, account_id, target_dn, group_dn, ticket_id,
-                                           checklist_item_id, basis, requested_by, params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                                           checklist_item_id, basis, requested_by, params, robot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(key)
@@ -438,8 +481,9 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
     .bind(n.ticket_id)
     .bind(n.checklist_item_id)
     .bind(basis)
-    .bind(who.user_id)
+    .bind(requested_by)
     .bind(&params_json)
+    .bind(robot)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = id else {
@@ -467,17 +511,18 @@ async fn is_own(db: &sqlx::PgPool, user: Uuid, account: Uuid) -> Result<bool, sq
 }
 
 /// Операция с этим ключом: своя — вернуть, чужая — отказ (ключ не открывает чужие операции).
-async fn existing(core: &Core, who: &CurrentUser, key: &str) -> ApiResult<Option<OperationView>> {
-    let row: Option<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT id, requested_by FROM directory_operations WHERE idempotency_key = $1")
+async fn existing(core: &Core, who: Requester<'_>, key: &str) -> ApiResult<Option<OperationView>> {
+    let row: Option<(Uuid, Option<Uuid>, bool)> =
+        sqlx::query_as("SELECT id, requested_by, robot FROM directory_operations WHERE idempotency_key = $1")
             .bind(key)
             .fetch_optional(&core.db)
             .await?;
-    match row {
-        Some((id, by)) if by == who.user_id => Ok(Some(view(&core.db, id).await?)),
-        Some(_) => Err(ApiError::Forbidden),
-        None => Ok(None),
-    }
+    let Some((id, by, robot)) = row else { return Ok(None) };
+    let own = match who {
+        Requester::User(u) => by == Some(u.user_id),
+        Requester::Robot => robot,
+    };
+    if own { Ok(Some(view(&core.db, id).await?)) } else { Err(ApiError::Forbidden) }
 }
 
 /// Итог задачи. `fresh` — операция завершилась именно сейчас (комментарий в заявку пишется один раз).
@@ -493,7 +538,8 @@ struct Claimed {
     dn: String,
     group: Option<String>,
     params: Params,
-    requested_by: Uuid,
+    requested_by: Option<Uuid>,
+    robot: bool,
     basis: String,
     ticket_number: Option<i64>,
 }
@@ -506,7 +552,8 @@ struct ClaimRow {
     target_dn: String,
     group_dn: Option<String>,
     params: Option<Value>,
-    requested_by: Uuid,
+    requested_by: Option<Uuid>,
+    robot: bool,
     basis: String,
     number: Option<i64>,
 }
@@ -544,6 +591,9 @@ impl OperationView {
     pub fn localized(mut self) -> Self {
         self.error = self.error.map(|e| pult_core::l10n::tr(&e).into_owned());
         self.basis = pult_core::l10n::tr(&self.basis).into_owned();
+        if self.robot {
+            self.requested_by_name = Some(pult_core::l10n::tr("Робот").into_owned());
+        }
         self
     }
 }
@@ -555,7 +605,7 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
     prune_secrets(&core.db).await?;
     let mut tx = core.db.begin().await?;
     let row: Option<ClaimRow> = sqlx::query_as(
-        "SELECT o.status, o.kind, o.account_id, o.target_dn, o.group_dn, o.params, o.requested_by, o.basis, t.number
+        "SELECT o.status, o.kind, o.account_id, o.target_dn, o.group_dn, o.params, o.requested_by, o.robot, o.basis, t.number
            FROM directory_operations o LEFT JOIN tickets t ON t.id = o.ticket_id
           WHERE o.id = $1 FOR UPDATE OF o",
     )
@@ -570,6 +620,7 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
         group_dn: group,
         params,
         requested_by,
+        robot,
         basis,
         number: ticket_number,
     }) = row
@@ -586,7 +637,7 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
         Some(v) => serde_json::from_value(v).map_err(ApiError::internal)?,
         None => Params::default(),
     };
-    let c = Claimed { kind, account, dn, group, params, requested_by, basis, ticket_number };
+    let c = Claimed { kind, account, dn, group, params, requested_by, robot, basis, ticket_number };
     if status == "running" && kind == Kind::ResetPassword {
         // Прошлая попытка оборвалась на середине: пароль мог смениться, второй раз не сбрасываем.
         tx.commit().await?;
@@ -634,12 +685,20 @@ impl From<sqlx::Error> for Perform {
 
 /// Проверить права, записать, прочитать. Пароль (для сброса) — зашифрованный, для показа запросившему.
 async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<Vec<u8>>), Perform> {
-    // Права проверяются снова: между запросом и выполнением их могли отозвать (или отключить пользователя).
-    let active: bool = sqlx::query_scalar("SELECT coalesce((SELECT is_active FROM users WHERE id = $1), false)")
-        .bind(c.requested_by)
-        .fetch_one(&core.db)
-        .await?;
-    let grants = if active { rbac::load_grants(&core.db, c.requested_by).await? } else { Grants::default() };
+    // Права проверяются снова: между запросом и выполнением их могли отозвать (или отключить пользователя);
+    // у робота — снять разрешение с роли «Робот».
+    let grants = match c.requested_by {
+        _ if c.robot => rbac::robot_grants(&core.db).await?,
+        Some(user) => {
+            let active: bool =
+                sqlx::query_scalar("SELECT coalesce((SELECT is_active FROM users WHERE id = $1), false)")
+                    .bind(user)
+                    .fetch_one(&core.db)
+                    .await?;
+            if active { rbac::load_grants(&core.db, user).await? } else { Grants::default() }
+        }
+        None => Grants::default(),
+    };
     let s: DirectorySettings = settings::load(&core.db).await?;
     if authorize(&grants, &s, c.kind, &c.dn, c.group.as_deref(), &c.params).is_err() {
         return Err(Perform::Failed(
@@ -746,12 +805,13 @@ async fn finish(
     if let Ok(a) = &result {
         store_state(&mut *tx, c.account, &a.after).await?;
     }
-    let actor = Actor { user_id: Some(c.requested_by), ..Actor::default() };
+    let actor = Actor { user_id: c.requested_by, ..Actor::default() };
     audit::record(
         &mut *tx,
         &actor,
         Entry::new(c.kind.audit_action(), Source::Job).object("ad_account", c.account).details(json!({
             "operation": op,
+            "robot": c.robot,
             "ticket": c.ticket_number,
             "basis": c.basis,
             "group": c.group,
@@ -819,7 +879,7 @@ fn temp_password() -> ApiResult<Secret> {
 /// Показать временный пароль запросившему — один раз; потом он стирается.
 pub async fn reveal(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Secret> {
     let mut tx = core.db.begin().await?;
-    let row: Option<(Uuid, Option<Vec<u8>>)> = sqlx::query_as(
+    let row: Option<(Option<Uuid>, Option<Vec<u8>>)> = sqlx::query_as(
         "SELECT requested_by, secret FROM directory_operations
           WHERE id = $1 AND (finished_at IS NULL OR finished_at >= now() - interval '1 day') FOR UPDATE",
     )
@@ -827,7 +887,7 @@ pub async fn reveal(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Secre
     .fetch_optional(&mut *tx)
     .await?;
     let Some((by, secret)) = row else { return Err(ApiError::NotFound) };
-    if by != who.user_id {
+    if by != Some(who.user_id) {
         return Err(ApiError::Forbidden);
     }
     let Some(secret) = secret else { return Err(ApiError::Gone) };

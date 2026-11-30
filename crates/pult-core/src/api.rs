@@ -362,6 +362,7 @@ fn system_role_name(code: &str) -> Option<&'static str> {
         "phonebook_editor" => "Редактор справочника",
         "superadmin" => "Суперадминистратор",
         "auditor" => "Аудитор",
+        "robot" => "Робот",
         _ => return None,
     })
 }
@@ -520,6 +521,13 @@ async fn put_user_roles(
         body.roles.iter().filter(|r| r.as_str() != crate::rbac::ROLE_EMPLOYEE).cloned().collect();
     after.sort();
     after.dedup();
+    // Роль робота исполнения людям не выдаётся: её разрешения — для автоматической выдачи доступа.
+    if after.iter().any(|r| r == crate::rbac::ROLE_ROBOT) {
+        return Err(ApiError::bad_request(
+            "robot_role",
+            "Роль «Робот» — только у робота исполнения, людям её не выдают.",
+        ));
+    }
     let touches_super = before.iter().any(|r| r == ROLE_SUPERADMIN) != after.iter().any(|r| r == ROLE_SUPERADMIN);
     if touches_super && !user.grants.is_superadmin() {
         return Err(ApiError::Forbidden);
