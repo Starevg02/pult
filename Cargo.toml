@@ -37,7 +37,7 @@ clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.16", default-features = false }
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "ipnetwork", "tls-rustls", "postgres", "uuid", "time", "migrate", "macros"] }
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -51,14 +51,14 @@ uuid = { version = "1", features = ["v7", "serde"] }
 time = { version = "0.3", features = ["serde"] }
 async-trait = "0.1"
 rust-embed = { version = "8", features = ["mime-guess"] }
-utoipa = { version = "5", features = ["axum_extras", "uuid", "time"] }
-utoipa-axum = "0.2"
+utoipa = { version = "6", features = ["axum_extras", "uuid", "time"] }
+utoipa-axum = "0.3"
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "time", "winauth"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 # Таймер для hyper: без него ограничение на чтение заголовков не действует.
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
-base64 = "0.22"
+base64 = "0.23"
 ring = "0.17"
 # Вход в Asterisk AMI по MD5-вызову (протокол AMI; для паролей не используется).
 md-5 = "0.10"

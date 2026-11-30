@@ -5522,7 +5522,7 @@ export interface components {
             accounts: number;
             /** Format: int64 */
             active_accounts: number;
-            domain?: null | components["schemas"]["DomainView"];
+            domain?: components["schemas"]["DomainView"] | null;
             health: components["schemas"]["AdHealth"];
             runs: components["schemas"]["SyncRun"][];
         };
@@ -5574,7 +5574,7 @@ export interface components {
             /** @description Полное DNS-имя ПК. */
             fqdn?: string | null;
             hostname: string;
-            inventory?: null | components["schemas"]["HardwareInventory"];
+            inventory?: components["schemas"]["HardwareInventory"] | null;
             /** @description IP-адреса ПК, как их видит агент. */
             ip_addrs?: string[];
             os: string;
@@ -6236,7 +6236,7 @@ export interface components {
             chat: components["schemas"]["ChatItem"];
             /** @description Действующие участники (бывшему участнику не показываются). */
             members: components["schemas"]["ChatMember"][];
-            pinned_message?: null | components["schemas"]["ChatQuote"];
+            pinned_message?: components["schemas"]["ChatQuote"] | null;
             /**
              * Format: date-time
              * @description До какого момента мои сообщения прочитаны собеседником (в группе — хотя бы одним участником).
@@ -6369,11 +6369,11 @@ export interface components {
             files: components["schemas"]["ChatFile"][];
             /** @description Переслано: автор исходного сообщения. */
             forwarded_from_name?: string | null;
-            gif?: null | components["schemas"]["ChatKlipyGif"];
+            gif?: components["schemas"]["ChatKlipyGif"] | null;
             /** Format: uuid */
             id: string;
             reactions: components["schemas"]["ChatReaction"][];
-            reply?: null | components["schemas"]["ChatQuote"];
+            reply?: components["schemas"]["ChatQuote"] | null;
             /**
              * Format: uuid
              * @description Ответ на сообщение этого же чата.
@@ -6623,7 +6623,7 @@ export interface components {
             connection_id: string;
             /** @description Пользователь увидит запрос согласия (без `/noConsentPrompt`). */
             consent_required: boolean;
-            mode?: null | components["schemas"]["ShadowMode"];
+            mode?: components["schemas"]["ShadowMode"] | null;
             /** Format: int32 */
             session_id?: number | null;
             target_user?: string | null;
@@ -6647,7 +6647,7 @@ export interface components {
             hostname: string;
             /** Format: uuid */
             id: string;
-            mode?: null | components["schemas"]["ShadowMode"];
+            mode?: components["schemas"]["ShadowMode"] | null;
             result?: Record<string, never> | null;
             /** @description `issued` (ждём helper), `expired` (helper не забрал ссылку), `opened`, `started`, `failed`. */
             status: string;
@@ -6691,7 +6691,7 @@ export interface components {
             title: string;
         };
         Created: {
-            after_hours?: null | components["schemas"]["AfterHours"];
+            after_hours?: components["schemas"]["AfterHours"] | null;
             assignee_name?: string | null;
             /** Format: int64 */
             number: number;
@@ -6763,7 +6763,7 @@ export interface components {
             domain_name?: string | null;
             /** Format: date-time */
             enrolled_at: string;
-            inventory?: null | components["schemas"]["DeviceInventory"];
+            inventory?: components["schemas"]["DeviceInventory"] | null;
             os?: string | null;
             /** @description Правила политики: `deny`, `consent_required`. */
             rules: string[];
@@ -7419,7 +7419,7 @@ export interface components {
             id: string;
             /** @description Открыть в браузере — запустится helper. */
             link: string;
-            mode?: null | components["schemas"]["ShadowMode"];
+            mode?: components["schemas"]["ShadowMode"] | null;
             /** Format: int32 */
             session_id?: number | null;
             target_user?: string | null;
@@ -7436,9 +7436,9 @@ export interface components {
             title?: string | null;
         };
         ItilRecord: {
-            change?: null | components["schemas"]["ChangeView"];
+            change?: components["schemas"]["ChangeView"] | null;
             kind: string;
-            problem?: null | components["schemas"]["ProblemView"];
+            problem?: components["schemas"]["ProblemView"] | null;
         };
         /** @description Вложение статьи (или черновика из заявки). */
         KbFile: {
@@ -7656,7 +7656,7 @@ export interface components {
             permissions?: string[];
             publisher?: string;
             version: string;
-            webhook?: null | components["schemas"]["ManifestWebhook"];
+            webhook?: components["schemas"]["ManifestWebhook"] | null;
         };
         ManifestLink: {
             /** @description Кому показывать: код права; пусто — всем вошедшим. */
@@ -7878,7 +7878,7 @@ export interface components {
              * @description ПК; без него — ПК из заявки.
              */
             device_id?: string | null;
-            mode?: null | components["schemas"]["ShadowMode"];
+            mode?: components["schemas"]["ShadowMode"] | null;
             /**
              * Format: int32
              * @description Сессия для `shadow`; без неё — сессия заявителя.
@@ -7967,7 +7967,7 @@ export interface components {
             unread: number;
         };
         ObjectCard: {
-            asset?: null | components["schemas"]["Asset"];
+            asset?: components["schemas"]["Asset"] | null;
             detail?: string | null;
             /** @description История оборудования: выдача, возврат, передача, правки. Для других объектов — пусто. */
             events: components["schemas"]["AssetEvent"][];
@@ -8289,7 +8289,7 @@ export interface components {
             last_login_at?: string | null;
             locale: string;
             login: string;
-            person?: null | components["schemas"]["ProfilePerson"];
+            person?: components["schemas"]["ProfilePerson"] | null;
             prefs: components["schemas"]["UserPrefs"];
             roles: components["schemas"]["ProfileRole"][];
             /** @description `ivanov@corp.example` из AD. */
@@ -8572,7 +8572,7 @@ export interface components {
              * @description Через сколько секунд прислать следующий отчёт.
              */
             next_report_secs: number;
-            update?: null | components["schemas"]["AgentUpdate"];
+            update?: components["schemas"]["AgentUpdate"] | null;
             /** @description Прислать оборудование и программы в следующем отчёте: у портала их нет или они старше суток. */
             want_inventory?: boolean;
         };
@@ -8921,7 +8921,7 @@ export interface components {
             admin_login: string;
             /** Format: password */
             admin_password: string;
-            domain?: null | components["schemas"]["SetupDomain"];
+            domain?: components["schemas"]["SetupDomain"] | null;
         };
         /** @description Домен в мастере: то, что знает администратор, остальное выводится. */
         SetupDomain: {
@@ -9042,7 +9042,7 @@ export interface components {
             controller: string;
             disabled: number;
             enabled: number;
-            kind?: null | components["schemas"]["Kind"];
+            kind?: components["schemas"]["Kind"] | null;
             linked: number;
             persons_created: number;
             seen: number;
@@ -9146,7 +9146,7 @@ export interface components {
         /** @enum {string} */
         Theme: "system" | "light" | "dark";
         TicketContext: {
-            after_hours?: null | components["schemas"]["AfterHours"];
+            after_hours?: components["schemas"]["AfterHours"] | null;
             /** @description Оборудование, за которое отвечает сотрудник: выбрать в форме. */
             assets: components["schemas"]["FoundObject"][];
             computer_name?: string | null;
@@ -9353,7 +9353,7 @@ export interface components {
         };
         /** @description Сертификат портала. */
         TlsStatus: {
-            info?: null | components["schemas"]["TlsInfo"];
+            info?: components["schemas"]["TlsInfo"] | null;
             /** @description `true` — сертификатом управляет портал, его можно заменить здесь. */
             managed: boolean;
         };
@@ -9437,7 +9437,7 @@ export interface components {
             can_post: boolean;
             display_name: string;
             is_me: boolean;
-            person?: null | components["schemas"]["ProfilePerson"];
+            person?: components["schemas"]["ProfilePerson"] | null;
             presence: components["schemas"]["Presence"];
             status_emoji?: string | null;
             status_text?: string | null;
@@ -16044,7 +16044,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": null | components["schemas"]["AccessRequestView"];
+                    "application/json": components["schemas"]["AccessRequestView"] | null;
                 };
             };
         };

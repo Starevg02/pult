@@ -12,3 +12,7 @@ updates:
     directory: /web
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # TypeScript 7 пока не поддерживают typescript-eslint и openapi-typescript (peer: до 6.0).
+      - dependency-name: typescript
+        versions: [">=7"]
