@@ -220,7 +220,7 @@ pub fn registry(api: &ApiState) -> Result<Registry, RegistryError> {
                 .as_str()
                 .and_then(|s| s.parse::<sqlx::types::Uuid>().ok())
                 .ok_or_else(|| ApiError::internal("задача каталога без операции"))?;
-            pult_helpdesk::access::run_operation(&st.core, op).await?;
+            pult_helpdesk::access::run_operation(&st.core, op, job.attempt >= job.max_attempts).await?;
             Ok(())
         }
     })?;

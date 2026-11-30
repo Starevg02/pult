@@ -132,8 +132,9 @@ pub struct FlagsInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Expiry {
-    /// Момент, с которого учётка не действует (AD: `accountExpires`); `null` — бессрочно.
-    #[serde(default, with = "time::serde::rfc3339::option")]
+    /// Момент, с которого учётка не действует (AD: `accountExpires`); `null` — бессрочно. Поле обязательно:
+    /// пустой объект — скорее ошибка клиента, чем просьба снять срок.
+    #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub at: Option<OffsetDateTime>,
 }
@@ -214,7 +215,7 @@ async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiResult<Params
                 let Some((attr, max)) = editable_attr(&name) else {
                     return Err(bad(format!("Атрибут {name} нельзя править через Pult.")));
                 };
-                let value = value.trim().to_string();
+                let mut value = value.trim().to_string();
                 if value.chars().any(char::is_control) {
                     return Err(bad(format!("{attr}: недопустимые символы.")));
                 }
@@ -222,15 +223,17 @@ async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiResult<Params
                     return Err(bad(format!("{attr}: не длиннее {max} символов.")));
                 }
                 if attr == "manager" && !value.is_empty() {
-                    let known: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (SELECT 1 FROM ad_accounts WHERE lower(dn) = lower($1) AND NOT is_missing)",
+                    // DN — как его вернул AD при синхронизации: повторное чтение сравнит его точно.
+                    let known: Option<String> = sqlx::query_scalar(
+                        "SELECT dn FROM ad_accounts WHERE lower(dn) = lower($1) AND NOT is_missing LIMIT 1",
                     )
                     .bind(&value)
-                    .fetch_one(db)
+                    .fetch_optional(db)
                     .await?;
-                    if !known {
+                    let Some(dn) = known else {
                         return Err(bad("Руководитель — DN учётки из каталога AD.".into()));
-                    }
+                    };
+                    value = dn;
                 }
                 out.insert(attr.to_string(), value);
             }
@@ -545,8 +548,10 @@ impl OperationView {
     }
 }
 
-/// Выполнить операцию (фоновая задача `directory.operation`).
-pub async fn execute(core: &Core, op: Uuid) -> ApiResult<Finished> {
+/// Выполнить операцию (фоновая задача `directory.operation`). `last_attempt` — попыток задачи больше не
+/// будет: тогда нет связи с контроллерами — уже итог «не выполнена», а не возврат в очередь (иначе операция
+/// осталась бы «в очереди» навсегда, и повторить её было бы нельзя).
+pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Finished> {
     prune_secrets(&core.db).await?;
     let mut tx = core.db.begin().await?;
     let row: Option<ClaimRow> = sqlx::query_as(
@@ -593,6 +598,11 @@ pub async fn execute(core: &Core, op: Uuid) -> ApiResult<Finished> {
 
     match perform(core, &c).await {
         Ok((applied, secret)) => finish(core, op, &c, Ok(applied), secret).await,
+        Err(Perform::Retry(e)) if last_attempt => {
+            tracing::warn!(operation = %op, error = %e, "операция каталога: попытки исчерпаны");
+            let msg = "Нет связи с контроллерами домена: попытки исчерпаны. Запросите операцию заново.";
+            finish(core, op, &c, Err(msg.to_string()), None).await
+        }
         Err(Perform::Retry(e)) => {
             // Нет связи с контроллерами: вернуть в очередь, задача повторится.
             sqlx::query("UPDATE directory_operations SET status = 'queued' WHERE id = $1")
@@ -712,9 +722,11 @@ async fn finish(
     // Пароль, который не подтвердился, не показываем.
     let secret = secret.filter(|_| status == "done");
     let mut tx = core.db.begin().await?;
-    sqlx::query(
+    // Итог пишется один раз: если операцию уже завершил другой исполнитель (задача пережила аренду), его
+    // «до» и аудит не затираем вторым прогоном, который увидел бы «уже так».
+    let updated = sqlx::query(
         "UPDATE directory_operations SET status = $2, before = $3, after = $4, changed = $5, verified = $6, error = $7,
-                secret = $8, finished_at = now() WHERE id = $1",
+                secret = $8, finished_at = now() WHERE id = $1 AND status IN ('queued', 'running')",
     )
     .bind(op)
     .bind(status)
@@ -725,7 +737,12 @@ async fn finish(
     .bind(&error)
     .bind(&secret)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        tx.rollback().await?;
+        return Ok(Finished { view: view(&core.db, op).await?, fresh: false });
+    }
     if let Ok(a) = &result {
         store_state(&mut *tx, c.account, &a.after).await?;
     }

@@ -6,7 +6,7 @@ import { api, ApiError, ok, type Me, type SetupStatus } from "./api/client";
 import { asLang, LANGUAGES, setLanguage } from "./i18n";
 import { LoginHelpForm } from "./pages/helpdesk/PublicPages";
 import { SetupWizard } from "./pages/SetupWizard";
-import { useMe, useModule, useOrg } from "./session";
+import { newSession, useMe, useModule, useOrg } from "./session";
 import { Button, Field, Input, Spinner } from "./ui";
 
 const loginCodes = [
@@ -48,7 +48,7 @@ export function LoginPage() {
   const setup = useQuery({ queryKey: ["setup"], queryFn: () => ok<SetupStatus>(api.GET("/api/setup/status")), retry: false });
   const domain = useMutation({
     mutationFn: () => ok(api.GET("/api/auth/kerberos")),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["me"] }),
+    onSuccess: () => newSession(qc),
   });
   const domainCode = domain.error instanceof ApiError ? domain.error.code : null;
   const domainKnown = domainCode && (kerberosCodes as readonly string[]).includes(domainCode) ? (domainCode as (typeof kerberosCodes)[number]) : null;
@@ -66,7 +66,7 @@ export function LoginPage() {
     onSuccess: async () => {
       setPassword("");
       setOtp("");
-      await qc.invalidateQueries({ queryKey: ["me"] });
+      await newSession(qc);
     },
     onError: (e) => {
       const c = e instanceof ApiError ? e.code : null;

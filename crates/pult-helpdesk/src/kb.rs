@@ -260,6 +260,8 @@ async fn sync_files(
                   SELECT $1, f.id FROM files f
                    WHERE f.id = ANY($2) AND f.uploaded_by = $3
                      AND NOT EXISTS (SELECT 1 FROM ticket_attachments t WHERE t.file_id = f.id)
+                     -- Файл одной статьи: доступ к нему решается по её аудитории и статусу.
+                     AND NOT EXISTS (SELECT 1 FROM kb_attachments k WHERE k.file_id = f.id AND k.article_id <> $1)
                   ON CONFLICT DO NOTHING";
     sqlx::query(attach).bind(article).bind(&wanted).bind(user).execute(&mut **tx).await?;
     // Картинки из текста — по возможности: чужая ссылка просто не станет вложением.
@@ -662,6 +664,18 @@ async fn draft_from_ticket(
         taken.push(new);
         body = body.replace(&old.to_string(), &new.to_string());
         files.push(KbFile { id: new, is_image: crate::files::is_inline_image(&mime), name, mime, size });
+    }
+    // Копии вложений скачиваются уже как свои файлы: без этой записи чтение чужой заявки через черновик
+    // прошло бы мимо журнала (прямое скачивание вложения чужой заявки инженером журналируется).
+    if !files.is_empty() {
+        audit::record(
+            &mut *tx,
+            &user.actor,
+            Entry::new("kb.draft_from_ticket", Source::Portal)
+                .object("ticket", id)
+                .details(json!({"number": number, "files": files.iter().map(|f| f.id).collect::<Vec<_>>()})),
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(Draft { title, body, source_ticket_number: number, files }))

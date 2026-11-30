@@ -6,6 +6,39 @@ use sqlx::PgExecutor;
 /// Предел файла по умолчанию (настройка Helpdesk «Размер вложения», общая для заявок и сообщений).
 pub const DEFAULT_MAX_FILE_MB: u32 = 25;
 
+/// Одновременных загрузок одного пользователя (вложения заявок и сообщений вместе): медленные загрузки
+/// одного не занимают места всех.
+const UPLOADS_PER_USER: usize = 2;
+static UPLOADING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<uuid::Uuid, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Место загрузки пользователя; освобождается при завершении запроса (в том числе по ошибке).
+pub struct UserUpload(uuid::Uuid);
+
+impl UserUpload {
+    pub fn start(user: uuid::Uuid) -> Option<Self> {
+        let mut busy = UPLOADING.lock().unwrap_or_else(|e| e.into_inner());
+        let n = busy.entry(user).or_default();
+        if *n >= UPLOADS_PER_USER {
+            return None;
+        }
+        *n += 1;
+        Some(Self(user))
+    }
+}
+
+impl Drop for UserUpload {
+    fn drop(&mut self) {
+        let mut busy = UPLOADING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = busy.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                busy.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// Разрешённое расширение: тип и сигнатура содержимого (пусто — текст и форматы без сигнатуры).
 const ALLOWED: &[(&str, &str, &[u8])] = &[
     ("png", "image/png", b"\x89PNG"),

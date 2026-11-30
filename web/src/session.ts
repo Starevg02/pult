@@ -1,7 +1,18 @@
 // Текущий пользователь и выход (данные; компоненты входа — в auth.tsx).
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, type QueryClient } from "@tanstack/react-query";
 import { api, ok, type Me, type Modules, type OrgSettings } from "./api/client";
 import { currentEndpoint, unsubscribeBrowser } from "./push";
+
+/** Событие «новый вход»: модули с данными вне react-query (черновики чата) забывают прежнего сотрудника. */
+export const SESSION_EVENT = "pult:session";
+
+/** Вход после истёкшего сеанса — без перезагрузки страницы, и войти мог уже другой сотрудник: данные
+ * прежнего (чаты, заявки, черновики) не должны ему показаться даже на миг. */
+export async function newSession(qc: QueryClient) {
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+  window.dispatchEvent(new Event(SESSION_EVENT));
+  await qc.invalidateQueries({ queryKey: ["me"] });
+}
 
 export function useMe() {
   return useQuery({

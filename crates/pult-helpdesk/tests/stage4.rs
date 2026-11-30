@@ -222,7 +222,7 @@ async fn stage4_acceptance() {
     let run = |op: &Value| {
         let core = st.core.clone();
         let op: Uuid = op["id"].as_str().unwrap().parse().unwrap();
-        async move { pult_helpdesk::access::run_operation(&core, op).await.unwrap() }
+        async move { pult_helpdesk::access::run_operation(&core, op, false).await.unwrap() }
     };
 
     let mut admin = Browser::login(&app, "admin").await;

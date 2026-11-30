@@ -135,8 +135,8 @@ pub fn validate(core: &Core, v: Value) -> ApiResult<Manifest> {
             return Err(bad("События вебхука — коды вида `created`, `status`."));
         }
         // В событии — номер, тема и статус заявки: расширение должно просить это право явно,
-        // чтобы администратор видел его при установке.
-        if !w.events.is_empty() && !m.permissions.iter().any(|p| p == crate::perm::WORK.code) {
+        // чтобы администратор видел его при установке. Пустой список событий — это «все события».
+        if !m.permissions.iter().any(|p| p == crate::perm::WORK.code) {
             return Err(bad(
                 "Вебхук получает номера, темы и статусы заявок: добавьте в права расширения «helpdesk.ticket.work».",
             ));

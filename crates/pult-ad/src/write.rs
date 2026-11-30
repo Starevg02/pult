@@ -99,7 +99,7 @@ impl AccountState {
     }
 
     pub fn in_group(&self, group_dn: &str) -> bool {
-        self.member_of.iter().any(|g| g.eq_ignore_ascii_case(group_dn))
+        self.member_of.iter().any(|g| crate::dn::same_dn(g, group_dn))
     }
 }
 
@@ -221,26 +221,35 @@ async fn read_state(ldap: &mut Ldap, dn: &str) -> Result<Option<AccountState>, A
         Err(ldap3::LdapError::LdapResult { result }) if result.rc == 32 => Vec::new(),
         Err(e) => return Err(to_ad(e)),
     };
-    Ok(entries.into_iter().next().map(|e| {
-        let e = SearchEntry::construct(e);
-        let num = |a: &str| e.attrs.get(a).and_then(|v| v.first()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-        AccountState {
-            dn: e.dn.clone(),
-            user_account_control: u32::try_from(num("userAccountControl")).unwrap_or(0),
-            lockout_time: num("lockoutTime"),
-            pwd_last_set: num("pwdLastSet"),
-            last_logon: num("lastLogonTimestamp"),
-            member_of: e.attrs.get("memberOf").cloned().unwrap_or_default(),
-            protected: num("adminCount") != 0,
-            account_expires: num("accountExpires"),
-            attributes: EDITABLE_ATTRS
-                .iter()
-                .filter_map(|(a, _)| {
-                    let v = e.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(a))?.1.first()?;
-                    (!v.is_empty()).then(|| ((*a).to_string(), v.clone()))
-                })
-                .collect(),
-        }
+    let Some(e) = entries.into_iter().next() else {
+        return Ok(None);
+    };
+    let e = SearchEntry::construct(e);
+    let num = |a: &str| e.attrs.get(a).and_then(|v| v.first()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    // Флаги пишутся целиком (`userAccountControl` = прежнее значение ± бит): не прочитав их, записали бы
+    // поверх настоящих флагов почти пустое значение.
+    let uac =
+        e.attrs.get("userAccountControl").and_then(|v| v.first()).and_then(|s| s.parse::<u32>().ok()).ok_or_else(
+            || AdError::Ldap {
+                rc: 50, text: "не удалось прочитать userAccountControl учётки".into()
+            },
+        )?;
+    Ok(Some(AccountState {
+        dn: e.dn.clone(),
+        user_account_control: uac,
+        lockout_time: num("lockoutTime"),
+        pwd_last_set: num("pwdLastSet"),
+        last_logon: num("lastLogonTimestamp"),
+        member_of: e.attrs.get("memberOf").cloned().unwrap_or_default(),
+        protected: num("adminCount") != 0,
+        account_expires: num("accountExpires"),
+        attributes: EDITABLE_ATTRS
+            .iter()
+            .filter_map(|(a, _)| {
+                let v = e.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(a))?.1.first()?;
+                (!v.is_empty()).then(|| ((*a).to_string(), v.clone()))
+            })
+            .collect(),
     }))
 }
 

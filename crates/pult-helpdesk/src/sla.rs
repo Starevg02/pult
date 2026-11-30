@@ -208,6 +208,7 @@ pub async fn check(core: &Core) -> ApiResult<usize> {
         "SELECT number FROM tickets WHERE status = ANY($1) AND sla_paused_at IS NULL AND (
              (sla_warned_at IS NULL AND (resolve_warn_at <= now() OR (taken_at IS NULL AND response_warn_at <= now())))
           OR (sla_breached_at IS NULL AND (resolve_due_at <= now() OR (taken_at IS NULL AND response_due_at <= now()))))
+          ORDER BY least(resolve_warn_at, response_warn_at) NULLS LAST, number
           LIMIT 500",
     )
     .bind(OPEN_STATUSES)
@@ -756,10 +757,13 @@ async fn delete_policy(State(core): State<Core>, user: CurrentUser, Path(id): Pa
 
 /// Пересчитать сроки открытых заявок после правки политик или календаря.
 pub async fn recompute_open(core: &Core) -> ApiResult<usize> {
-    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tickets WHERE status = ANY($1) LIMIT 5000")
-        .bind(OPEN_STATUSES)
-        .fetch_all(&core.db)
-        .await?;
+    // Самые свежие первыми: если открытых больше предела, старые (давно просроченные) подождут следующего
+    // пересчёта, а новые получат правильные сроки сразу.
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tickets WHERE status = ANY($1) ORDER BY created_at DESC LIMIT 5000")
+            .bind(OPEN_STATUSES)
+            .fetch_all(&core.db)
+            .await?;
     let mut n = 0;
     for id in &ids {
         let mut tx = core.db.begin().await?;

@@ -867,3 +867,11 @@ GIF не правится.	A GIF cannot be edited.
 изменение карточки учётки	editing account details
 изменение флагов учётки	changing account flags
 исключение из группы	removal from group
+Картинка не прочиталась или больше 1024 точек по стороне.	The image could not be read or is larger than 1024 pixels per side.
+Массовую заявку нельзя объединить как дубль: отмените её.	A major ticket cannot be merged as a duplicate: cancel it instead.
+Нет связи с контроллерами домена: попытки исчерпаны. Запросите операцию заново.	No connection to the domain controllers and no attempts left. Request the operation again.
+Открыто слишком много вкладок портала: закройте лишние.	Too many portal tabs are open: close the ones you do not need.
+Пересланное сообщение не правится.	A forwarded message cannot be edited.
+Сервер сейчас принимает другие аватары. Повторите через минуту.	The server is busy receiving other avatars. Try again in a minute.
+не удалось прочитать userAccountControl учётки	could not read the account's userAccountControl
+Дождитесь окончания своих загрузок.	Wait for your current uploads to finish.

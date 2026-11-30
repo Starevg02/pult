@@ -166,6 +166,8 @@ pub async fn enqueue_superadmins(db: &PgPool, subject: &str, body_text: &str) ->
     )
     .fetch_all(db)
     .await?;
+    // Адрес из AD может быть кривым («a@b c»): одно такое письмо не должно лишать оповещения остальных.
+    let to: Vec<String> = to.into_iter().filter(|t| t.parse::<Mailbox>().is_ok()).collect();
     if to.is_empty() {
         return Ok(None);
     }

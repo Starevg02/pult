@@ -1071,7 +1071,7 @@ async fn quotes(core: &Core, chat: Uuid, ids: &[Uuid], upto: Option<OffsetDateTi
 fn message_sql(filter: &str) -> String {
     format!(
         "SELECT {MESSAGE_COLS}, {NAME} AS author_name,
-                (x.author_id = $2 AND $3 AND x.gif IS NULL
+                (x.author_id = $2 AND $3 AND x.gif IS NULL AND x.forwarded_from IS NULL
                  AND x.created_at > now() - make_interval(mins => {EDIT_MINUTES}::int)) AS editable
            FROM chat_messages x JOIN users u ON u.id = x.author_id {PEOPLE}
           WHERE x.chat_id = $1 {filter}"
@@ -1273,6 +1273,11 @@ async fn chat_upload_file(
     }
     m.require_unlocked()?;
     upload_quota(&core.db, user.user_id, 0, false).await?;
+    // Свои две загрузки за раз: иначе один сотрудник медленными загрузками занял бы все места сервера.
+    let _mine = pult_core::files::UserUpload::start(user.user_id).ok_or_else(|| ApiError::TooManyRequests {
+        message: "Дождитесь окончания своих загрузок.".into(),
+        retry_after_secs: 10,
+    })?;
     let _slot = UPLOADS.try_acquire().map_err(|_| ApiError::TooManyRequests {
         message: "Сервер сейчас принимает много файлов. Повторите через минуту.".into(),
         retry_after_secs: 60,
@@ -1441,9 +1446,9 @@ async fn chat_edit_message(
     m.require_unlocked()?;
     let body = clean_body(&b.body)?;
     let mut tx = core.db.begin().await?;
-    let row: Option<(Uuid, Vec<u8>, i32, OffsetDateTime, bool, bool)> = sqlx::query_as(
+    let row: Option<(Uuid, Vec<u8>, i32, OffsetDateTime, bool, bool, bool)> = sqlx::query_as(
         "SELECT author_id, body, version, coalesce(edited_at, created_at),
-                created_at > now() - make_interval(mins => $3::int), gif IS NOT NULL
+                created_at > now() - make_interval(mins => $3::int), gif IS NOT NULL, forwarded_from IS NOT NULL
            FROM chat_messages WHERE id = $1 AND chat_id = $2 FOR UPDATE",
     )
     .bind(message)
@@ -1451,12 +1456,18 @@ async fn chat_edit_message(
     .bind(EDIT_MINUTES as i32)
     .fetch_optional(&mut *tx)
     .await?;
-    let (author, old, version, since, fresh, gif) = row.ok_or(ApiError::NotFound)?;
+    let (author, old, version, since, fresh, gif, forwarded) = row.ok_or(ApiError::NotFound)?;
     if author != user.user_id {
         return Err(ApiError::Forbidden);
     }
     if gif {
         return Err(ApiError::Refused { code: "not_editable", message: "GIF не правится.".into() });
+    }
+    // Пересланное — чужие слова с подписью «переслано от …»: правка подменила бы их от имени автора.
+    if forwarded {
+        return Err(ApiError::Refused {
+            code: "not_editable", message: "Пересланное сообщение не правится.".into()
+        });
     }
     if !fresh {
         return Err(ApiError::Refused {
@@ -1996,32 +2007,23 @@ async fn chat_admin_assign_owner(
     if locked {
         sqlx::query("UPDATE chats SET locked = false WHERE id = $1").bind(id).execute(&mut *tx).await?;
         log_member(&mut *tx, id, b.user_id, Some(user.user_id), "unlocked").await?;
-        let members: Vec<Uuid> =
-            sqlx::query_scalar("SELECT user_id FROM chat_members WHERE chat_id = $1 AND left_at IS NULL")
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await?;
-        for u in members {
-            notify::notify(&mut *tx, u, kind::UNLOCKED, json!({"chat": id, "title": title})).await?;
-        }
-    } else {
-        if b.user_id != user.user_id {
-            notify::notify(&mut *tx, b.user_id, kind::OWNER, json!({"chat": id, "title": title})).await?;
-        }
-        // Владельца назначил суперадминистратор (в том числе себя): участники должны об этом знать —
-        // новый владелец читает всю историю чата.
-        let others: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT user_id FROM chat_members
-              WHERE chat_id = $1 AND left_at IS NULL AND user_id <> $2 AND user_id <> $3",
-        )
-        .bind(id)
-        .bind(b.user_id)
-        .bind(user.user_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        for u in others {
-            notify::notify(&mut *tx, u, kind::OWNER_CHANGED, json!({"chat": id, "title": title})).await?;
-        }
+    }
+    if b.user_id != user.user_id {
+        notify::notify(&mut *tx, b.user_id, kind::OWNER, json!({"chat": id, "title": title})).await?;
+    }
+    // Владельца назначил суперадминистратор (в том числе себя, в том числе в заблокированном чате): участники
+    // должны об этом знать — новый владелец читает всю историю чата.
+    let others: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM chat_members
+          WHERE chat_id = $1 AND left_at IS NULL AND user_id <> $2 AND user_id <> $3",
+    )
+    .bind(id)
+    .bind(b.user_id)
+    .bind(user.user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for u in others {
+        notify::notify(&mut *tx, u, kind::OWNER_CHANGED, json!({"chat": id, "title": title})).await?;
     }
     audit::record(
         &mut *tx,

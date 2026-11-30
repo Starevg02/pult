@@ -9,6 +9,7 @@
 //! - неверный пароль не повторяется на другом DC (не удваиваем счётчик блокировки в домене).
 
 pub mod config;
+pub mod dn;
 pub mod errors;
 pub mod failover;
 pub mod pool;

@@ -22,45 +22,14 @@ impl pult_core::settings::SettingsGroup for DirectorySettings {
     const KEY: &'static str = "directory";
 }
 
-/// Части DN (RDN) по неэкранированным запятым: `CN=Smith\, John` — одна часть, а не две.
-/// Без этого объект `CN=a,OU=Admins\,OU=Users,DC=x` (OU «Admins,OU=Users» в корне домена)
-/// сошёл бы за учётку внутри `OU=Users,DC=x`.
-fn rdns(dn: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = dn.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                cur.push(c);
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            ',' => out.push(std::mem::take(&mut cur)),
-            _ => cur.push(c),
-        }
-    }
-    out.push(cur);
-    out.into_iter().map(|p| p.trim().to_lowercase()).collect()
-}
-
-/// `CN=Иванов,OU=Users,DC=x` внутри `OU=Users,DC=x`. Сравнение без учёта регистра и пробелов у запятых.
-pub fn within(dn: &str, ou: &str) -> bool {
-    let (d, o) = (rdns(dn), rdns(ou));
-    !o.is_empty() && !o[0].is_empty() && d.len() > o.len() && d[d.len() - o.len()..] == o[..]
-}
-
-pub fn same_dn(a: &str, b: &str) -> bool {
-    rdns(a) == rdns(b)
-}
+pub use pult_ad::dn::{same_dn, within};
 
 /// Похоже на DN: каждая часть — `тип=значение`, без управляющих символов, не длиннее 500 символов.
 pub fn is_dn(s: &str) -> bool {
     !s.is_empty()
         && s.chars().count() <= 500
         && !s.chars().any(char::is_control)
-        && rdns(s).iter().all(|p| p.split_once('=').is_some_and(|(t, _)| !t.trim().is_empty()))
+        && pult_ad::dn::parts(s).iter().all(|p| p.split_once('=').is_some_and(|(t, _)| !t.trim().is_empty()))
 }
 
 impl DirectorySettings {

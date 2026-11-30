@@ -35,37 +35,9 @@ const UPLOAD_BODY_LIMIT: usize = 105 * 1024 * 1024;
 /// Одновременных загрузок файлов на сервер (каждая держит файл в памяти до записи на диск).
 const UPLOADS_AT_ONCE: usize = 8;
 static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(UPLOADS_AT_ONCE);
-/// Одновременных загрузок одного пользователя: медленные загрузки одного не занимают места всех.
-const UPLOADS_PER_USER: usize = 2;
-static UPLOADING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Uuid, usize>>> =
-    std::sync::LazyLock::new(Default::default);
-
-/// Место загрузки пользователя; освобождается при завершении запроса (в том числе по ошибке).
-struct UserUpload(Uuid);
-
-impl UserUpload {
-    fn start(user: Uuid) -> Option<Self> {
-        let mut busy = UPLOADING.lock().unwrap_or_else(|e| e.into_inner());
-        let n = busy.entry(user).or_default();
-        if *n >= UPLOADS_PER_USER {
-            return None;
-        }
-        *n += 1;
-        Some(Self(user))
-    }
-}
-
-impl Drop for UserUpload {
-    fn drop(&mut self) {
-        let mut busy = UPLOADING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = busy.get_mut(&self.0) {
-            *n -= 1;
-            if *n == 0 {
-                busy.remove(&self.0);
-            }
-        }
-    }
-}
+use pult_core::files::UserUpload;
+/// Скачивание читает файл (до 100 МБ) в память целиком: одновременно — не больше стольких.
+static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 /// Квота неприкреплённых файлов пользователя за сутки.
 const UNATTACHED_MAX_FILES: i64 = 50;
 const UNATTACHED_MAX_MB: i64 = 500;
@@ -290,7 +262,7 @@ async fn list_tickets(
             AND ($7::uuid IS NULL OR t.category_id = $7)
             AND ($8::text IS NULL OR t.number = $9
                  OR t.search_tsv @@ websearch_to_tsquery('russian', $8)
-                 OR pult_norm(concat_ws(' ', p.last_name, p.first_name)) LIKE '%' || pult_norm($8) || '%')
+                 OR pult_norm(concat_ws(' ', p.last_name, p.first_name)) LIKE '%' || replace(replace(replace(pult_norm($8), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!')
           ORDER BY {col} {dir}, t.number DESC
           LIMIT $10 OFFSET $11" // SAFE: col и dir — из белого списка выше, SLA_STATE — константа
     );
@@ -1403,6 +1375,10 @@ async fn download_file(
         )
         .await?;
     }
+    let _slot = DOWNLOADS.try_acquire().map_err(|_| ApiError::TooManyRequests {
+        message: "Сервер сейчас отдаёт много файлов. Повторите через минуту.".into(),
+        retry_after_secs: 30,
+    })?;
     let data = tokio::fs::read(files::path_of(&st, &f.sha256)).await.map_err(|_| ApiError::NotFound)?;
     let kind = if files::is_inline_image(&f.mime) { "inline" } else { "attachment" };
     Ok((

@@ -606,7 +606,9 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
                 Some(_) => {}
             }
         }
-    } else {
+    } else if who.engineer {
+        // Имя ПК «как есть» — только от инженера: право «заявка за сотрудника» без работы с заявками не должно
+        // давать основание для действий инженера на выбранном ПК.
         device_id = pult_people::computers::device_by_name(&core.db, computer.as_deref()).await?;
     }
     let mut t: T = sqlx::query_as(&format!(
@@ -850,6 +852,8 @@ pub async fn comment(core: &Core, who: &Who, number: i64, input: NewComment) -> 
     let input = NewComment { body: body.to_string(), ..input };
     let comment_id = insert_comment(&mut tx, t.id, who, &input).await?;
     crate::rules::fire_with(&mut tx, &t, crate::rules::Trigger::Commented, Some(&input.body)).await?;
+    // Правило могло сменить исполнителя или приоритет: дальше — уже с ними (взять в работу, уведомить).
+    t = sqlx::query_as(&select_t("WHERE id = $1")).bind(t.id).fetch_one(&mut *tx).await?;
     attach(&mut tx, t.id, Some(comment_id), &input.files, input.files_owner).await?;
     crate::card::log_work(&mut tx, &t, who, input.minutes, Some(comment_id)).await?;
     let action = if input.internal { "ticket.note" } else { "ticket.reply" };
@@ -1028,6 +1032,13 @@ pub async fn resolve(core: &Core, who: &Who, number: i64, r: Resolution<'_>) -> 
     let id = resolve_one(&mut tx, &mut t, who, body, files, close_at, &code, &c).await?;
     crate::card::log_work(&mut tx, &t, who, r.minutes, Some(id)).await?;
     for mut ch in children {
+        // Связанная заявка решается вместе с основной, только если её саму можно решить: изменение без
+        // согласования и заявка с невыполненными обязательными пунктами остаются открытыми.
+        if crate::checklist::ensure_done(&mut tx, &ch).await.is_err()
+            || crate::itil::ensure_approved(&mut tx, &ch).await.is_err()
+        {
+            continue;
+        }
         resolve_one(&mut tx, &mut ch, who, body, &[], close_at, &code, &c).await?;
     }
     if t.is_major {

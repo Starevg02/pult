@@ -200,17 +200,22 @@ export function AccountPanel({ d }: { d: TicketDetail }) {
   );
 }
 
-const DAY = 24 * 60 * 60 * 1000;
+/** `accountExpires` — начало дня после последнего рабочего (как в ADUC «Конец дня»): последний день — на
+ * календарный день раньше. Не «минус 24 часа»: при переходе на летнее время это был бы ещё предыдущий день. */
+function dayBefore(expires: string): Date {
+  const d = new Date(expires);
+  d.setDate(d.getDate() - 1);
+  return d;
+}
 
-/** `accountExpires` — начало дня после последнего рабочего (как в ADUC «Конец дня»): показываем последний день. */
 function lastDay(expires: string): string {
-  return new Date(new Date(expires).getTime() - DAY).toISOString();
+  return dayBefore(expires).toISOString();
 }
 
 /** Дата `YYYY-MM-DD` для поля ввода — последний день по местному времени. */
 function lastDayInput(expires: string | null | undefined): string {
   if (!expires) return "";
-  const d = new Date(new Date(expires).getTime() - DAY);
+  const d = dayBefore(expires);
   const p = (x: number) => String(x).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }

@@ -7049,7 +7049,8 @@ export interface components {
         Expiry: {
             /**
              * Format: date-time
-             * @description Момент, с которого учётка не действует (AD: `accountExpires`); `null` — бессрочно.
+             * @description Момент, с которого учётка не действует (AD: `accountExpires`); `null` — бессрочно. Поле обязательно:
+             *     пустой объект — скорее ошибка клиента, чем просьба снять срок.
              */
             at?: string | null;
         };

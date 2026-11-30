@@ -624,7 +624,8 @@ async fn chat_acceptance() {
     let owner = format!("/api/admin/chats/{group}/owner");
     assert_eq!(admin.post(&owner, json!({"user_id": si_id, "previous": "x"})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(admin.post(&owner, json!({"user_id": si_id, "previous": "member"})).await.0, StatusCode::NO_CONTENT);
-    assert!(si.kinds().await.contains(&"chat.unlocked".to_string()));
+    // Новому владельцу — «вы владелец», остальным — «назначен новый владелец» (он читает всю историю).
+    assert!(si.kinds().await.contains(&"chat.owner".to_string()));
     assert_eq!(si.bodies(&group).await, ["Собрание в 11", "Без Козлова"]);
     // Себя — тоже можно; это в аудите.
     let admin_id = admin.me().await;

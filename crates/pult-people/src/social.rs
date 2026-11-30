@@ -56,6 +56,70 @@ pub const AVATAR_BODY_LIMIT: usize = GIF_INPUT_MAX_BYTES / 3 * 4 + 64 * 1024;
 /// Одновременно уменьшается не больше двух GIF: работа для процессора, а не для очереди запросов. Место
 /// держит сама работа (а не запрос): оборванный запрос не освобождает его, пока GIF ещё уменьшается.
 static GIF_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Одновременно принимается не больше четырёх аватаров: тело — до 20 МБ строкой и столько же после
+/// декодирования, без предела параллельные запросы съели бы память сервера.
+static AVATAR_UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// JPEG, PNG и WebP браузер присылает 256×256; больше 1024 точек по стороне — не аватар (и не картинка,
+/// которую стоит раскрывать в браузере каждого коллеги).
+const STILL_MAX_SIDE: u32 = 1024;
+
+/// Слой для `PUT /api/me/avatar`: место берётся до чтения тела запроса.
+pub async fn avatar_upload_slot(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, ApiError> {
+    let _slot = AVATAR_UPLOADS.try_acquire().map_err(|_| ApiError::TooManyRequests {
+        message: "Сервер сейчас принимает другие аватары. Повторите через минуту.".into(),
+        retry_after_secs: 60,
+    })?;
+    Ok(next.run(req).await)
+}
+
+/// Ширина и высота JPEG, PNG или WebP по заголовку файла, без распаковки.
+fn still_size(data: &[u8], mime: &str) -> Option<(u32, u32)> {
+    let be16 = |i: usize| Some(u32::from(u16::from_be_bytes([*data.get(i)?, *data.get(i + 1)?])));
+    let le16 = |i: usize| Some(u32::from(u16::from_le_bytes([*data.get(i)?, *data.get(i + 1)?])));
+    let le24 = |i: usize| Some(u32::from_le_bytes([*data.get(i)?, *data.get(i + 1)?, *data.get(i + 2)?, 0]));
+    match mime {
+        "image/png" => {
+            (data.get(12..16)? == b"IHDR").then_some(())?;
+            let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
+            let h = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
+            Some((w, h))
+        }
+        "image/jpeg" => {
+            let mut i = 2;
+            loop {
+                if *data.get(i)? != 0xFF {
+                    return None;
+                }
+                let m = *data.get(i + 1)?;
+                match m {
+                    0xFF => i += 1,
+                    0x01 | 0xD0..=0xD7 => i += 2,
+                    0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Some((be16(i + 7)?, be16(i + 5)?)),
+                    0xD9 | 0xDA => return None,
+                    _ => i += 2 + usize::try_from(be16(i + 2)?).ok()?,
+                }
+            }
+        }
+        "image/webp" => match data.get(12..16)? {
+            b"VP8 " => {
+                (data.get(23..26)? == [0x9d, 0x01, 0x2a]).then_some(())?;
+                Some((le16(26)? & 0x3fff, le16(28)? & 0x3fff))
+            }
+            b"VP8L" => {
+                (*data.get(20)? == 0x2f).then_some(())?;
+                let b = data.get(21..25)?;
+                let (b0, b1, b2, b3) = (u32::from(b[0]), u32::from(b[1]), u32::from(b[2]), u32::from(b[3]));
+                Some((1 + (b0 | (b1 & 0x3f) << 8), 1 + ((b1 >> 6) | b2 << 2 | (b3 & 0x0f) << 10)))
+            }
+            b"VP8X" => Some((1 + le24(24)?, 1 + le24(27)?)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 pub const ABOUT_MAX: usize = 1000;
 pub const STATUS_TEXT_MAX: usize = 100;
 pub const STATUS_EMOJI_MAX: usize = 16;
@@ -594,16 +658,21 @@ pub(crate) async fn put_my_avatar(
     if req.data.len() > AVATAR_MAX_BYTES / 3 * 4 + 8 && !req.data.trim_start().starts_with("R0lG") {
         return Err(ApiError::bad_request("avatar_too_large", "Картинка больше 1 МБ."));
     }
+    // Место для GIF — до декодирования: 15 МБ не распаковываются, если уменьшать их всё равно некому.
+    let gif_slot = if req.data.trim_start().starts_with("R0lG") {
+        Some(GIF_SLOTS.try_acquire().map_err(|_| ApiError::TooManyRequests {
+            message: "Сервер сейчас уменьшает другие GIF. Повторите через минуту.".into(),
+            retry_after_secs: 60,
+        })?)
+    } else {
+        None
+    };
     let data = base64::engine::general_purpose::STANDARD
         .decode(req.data.trim())
         .map_err(|_| ApiError::bad_request("invalid_image", "Картинка не прочиталась."))?;
     let mime = sniff_image(&data)
         .ok_or_else(|| ApiError::bad_request("invalid_image", "Подходят только JPEG, PNG, WebP и GIF."))?;
-    let data = if mime == "image/gif" {
-        let slot = GIF_SLOTS.try_acquire().map_err(|_| ApiError::TooManyRequests {
-            message: "Сервер сейчас уменьшает другие GIF. Повторите через минуту.".into(),
-            retry_after_secs: 60,
-        })?;
+    let data = if let (true, Some(slot)) = (mime == "image/gif", gif_slot) {
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             shrink_gif(&data)
@@ -620,8 +689,18 @@ pub(crate) async fn put_my_avatar(
                 "GIF не уменьшается до 1 МБ даже с пропуском кадров. Сократите его.",
             ),
         })?
+    } else if mime == "image/gif" {
+        return Err(ApiError::bad_request("invalid_image", "GIF не прочитался или больше 2048 точек по стороне."));
     } else {
-        data
+        match still_size(&data, mime) {
+            Some((w, h)) if (1..=STILL_MAX_SIDE).contains(&w) && (1..=STILL_MAX_SIDE).contains(&h) => data,
+            _ => {
+                return Err(ApiError::bad_request(
+                    "invalid_image",
+                    "Картинка не прочиталась или больше 1024 точек по стороне.",
+                ));
+            }
+        }
     };
     if data.len() > AVATAR_MAX_BYTES {
         return Err(ApiError::bad_request("avatar_too_large", "Картинка больше 1 МБ."));
@@ -1283,6 +1362,24 @@ pub(crate) async fn unlike_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_size_from_headers() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x00\x80";
+        assert_eq!(still_size(png, "image/png"), Some((256, 128)));
+        assert_eq!(still_size(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRtest", "image/png"), None);
+        // JPEG: APP0, затем SOF0 с высотой 200 и шириной 300.
+        let jpeg = [
+            &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00][..],
+            &[0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0xC8, 0x01, 0x2C, 0x03][..],
+        ]
+        .concat();
+        assert_eq!(still_size(&jpeg, "image/jpeg"), Some((300, 200)));
+        assert_eq!(still_size(&[0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF], "image/jpeg"), None, "обрыв — не паника");
+        let mut vp8x = b"RIFF\0\0\0\0WEBPVP8X\0\0\0\0\0\0\0\0".to_vec();
+        vp8x.extend_from_slice(&[0xFF, 0x00, 0x00, 0x7F, 0x00, 0x00]);
+        assert_eq!(still_size(&vp8x, "image/webp"), Some((256, 128)));
+    }
 
     #[test]
     fn presence_follows_mode_and_signal() {

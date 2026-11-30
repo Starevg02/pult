@@ -218,7 +218,7 @@ async fn search_objects(
             UNION ALL
             (SELECT 'person', p.id, trim(concat_ws(' ', p.last_name, p.first_name, p.middle_name)), d.name
                FROM persons p LEFT JOIN departments d ON d.id = p.department_id
-              WHERE NOT p.is_archived AND p.search_text LIKE '%' || pult_norm($1) || '%'
+              WHERE NOT p.is_archived AND p.search_text LIKE '%' || replace(replace(replace(pult_norm($1), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'
               ORDER BY p.last_name, p.first_name LIMIT 8)
             UNION ALL
             (SELECT 'ad_account', id, sam_account_name, display_name FROM ad_accounts
@@ -1074,6 +1074,10 @@ pub async fn merge(core: &Core, who: &Who, number: i64, into: i64) -> ApiResult<
     if !tickets::is_open(&dup_t.status) {
         return Err(bad_state("Дубль уже решён или закрыт."));
     }
+    // У массовой заявки — объявление и привязанные заявки: её закрывают отменой, а не как дубль.
+    if dup_t.is_major {
+        return Err(bad_state("Массовую заявку нельзя объединить как дубль: отмените её."));
+    }
     if matches!(main.status.as_str(), "closed" | "canceled") {
         return Err(bad_state("Основная заявка закрыта."));
     }
@@ -1128,6 +1132,8 @@ pub async fn merge(core: &Core, who: &Who, number: i64, into: i64) -> ApiResult<
         .execute(&mut *tx)
         .await?;
     set_status(&mut tx, &mut dup_t, who, "closed").await?;
+    // Незавершённые согласования дубля-изменения снимаются: у согласующих они больше не висят.
+    crate::itil::abandon(&mut tx, dup_t.id).await?;
     event(&mut tx, dup_t.id, who.user, "merged", Value::Null, json!(main.number)).await?;
     event(&mut tx, main.id, who.user, "merged_from", Value::Null, json!(dup_t.number)).await?;
     audit_rec(&mut tx, who, "ticket.merge", &dup_t, json!({"into": main.number})).await?;

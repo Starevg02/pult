@@ -120,6 +120,39 @@ fn sse_data(e: &crate::events::Event) -> String {
     }
 }
 
+/// Потоков событий у одного сотрудника: вкладки и устройства. Каждый поток держит подписку и раз в минуту
+/// проверяет сеанс — без предела один сотрудник мог бы открыть их тысячи.
+const STREAMS_PER_USER: usize = 12;
+static STREAMS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Uuid, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Место потока событий; освобождается, когда поток закрыт.
+struct StreamSlot(Uuid);
+
+impl StreamSlot {
+    fn take(user: Uuid) -> Option<Self> {
+        let mut m = STREAMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = m.entry(user).or_insert(0);
+        if *n >= STREAMS_PER_USER {
+            return None;
+        }
+        *n += 1;
+        Some(Self(user))
+    }
+}
+
+impl Drop for StreamSlot {
+    fn drop(&mut self) {
+        let mut m = STREAMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = m.get_mut(&self.0) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                m.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// Поток событий (SSE): что изменилось. Сами данные браузер читает через API.
 /// Сеанс перепроверяется раз в минуту: закрытый сеанс обрывает поток.
 #[utoipa::path(get, path = "/api/events", tag = "core",
@@ -130,7 +163,12 @@ async fn events_stream(State(core): State<Core>, user: CurrentUser, headers: Hea
 
     let token =
         crate::session::cookie(&headers, core.cookies.session_name()).ok_or(ApiError::Unauthorized)?.to_string();
+    let slot = StreamSlot::take(user.user_id).ok_or_else(|| ApiError::TooManyRequests {
+        message: "Открыто слишком много вкладок портала: закройте лишние.".into(),
+        retry_after_secs: 60,
+    })?;
     struct St {
+        _slot: StreamSlot,
         rx: tokio::sync::broadcast::Receiver<std::sync::Arc<crate::events::Event>>,
         stopped: tokio::sync::watch::Receiver<bool>,
         tick: tokio::time::Interval,
@@ -143,6 +181,7 @@ async fn events_stream(State(core): State<Core>, user: CurrentUser, headers: Hea
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick.reset();
     let st = St {
+        _slot: slot,
         rx: core.events.subscribe(),
         stopped: core.events.stopped(),
         tick,

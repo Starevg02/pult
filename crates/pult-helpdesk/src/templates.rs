@@ -395,13 +395,14 @@ async fn run_recurring_now(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     user.require(&perm::ADMIN)?;
-    let number = run_one(&core, id, false).await?;
+    let number = run_one(&core, id, false).await?.ok_or(ApiError::NotFound)?;
     rec(&core, &user, "helpdesk.recurring.run", "recurring", id).await?;
     Ok(Json(json!({"number": number})))
 }
 
-/// Создать заявку регламента. `scheduled` — по расписанию: сдвигает следующий запуск.
-async fn run_one(core: &Core, id: Uuid, scheduled: bool) -> ApiResult<i64> {
+/// Создать заявку регламента. `scheduled` — по расписанию: сдвигает следующий запуск; `None` — срок уже
+/// сдвинул другой запуск (два исполнителя одновременно), второй заявки не будет.
+async fn run_one(core: &Core, id: Uuid, scheduled: bool) -> ApiResult<Option<i64>> {
     #[derive(sqlx::FromRow)]
     struct Rec {
         name: String,
@@ -419,6 +420,10 @@ async fn run_one(core: &Core, id: Uuid, scheduled: bool) -> ApiResult<i64> {
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
+    if scheduled && r.next_run_at.is_none_or(|t| t > OffsetDateTime::now_utc()) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
     if scheduled {
         // Пропущенные запуски (сервер был выключен) не наверстываем: одна заявка и следующий срок.
         let base = r.next_run_at.unwrap_or_else(OffsetDateTime::now_utc).max(OffsetDateTime::now_utc());
@@ -465,7 +470,7 @@ async fn run_one(core: &Core, id: Uuid, scheduled: bool) -> ApiResult<i64> {
     .execute(&core.db)
     .await?;
     tracing::info!(name = %r.name, number = created.number, "регламентная заявка создана");
-    Ok(created.number)
+    Ok(Some(created.number))
 }
 
 /// Задача по расписанию: создать подошедшие регламентные заявки.
@@ -478,7 +483,8 @@ pub async fn run_due(core: &Core) -> ApiResult<usize> {
     let mut n = 0;
     for id in ids {
         match run_one(core, id, true).await {
-            Ok(_) => n += 1,
+            Ok(Some(_)) => n += 1,
+            Ok(None) => {}
             Err(e) => tracing::warn!(%id, error = %e, "регламентная заявка не создана"),
         }
     }

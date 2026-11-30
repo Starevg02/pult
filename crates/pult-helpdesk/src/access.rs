@@ -736,9 +736,27 @@ async fn run_checklist_item(
     .await?
     .ok_or_else(|| ApiError::bad_request("no_account", "Учётка с таким логином не найдена."))?;
     let group = b.group_dn.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
-    // Ключ — пункт, учётка и группа: повторное нажатие не создаёт вторую операцию.
+    // Ключ — пункт, учётка и группа: повторное нажатие (и другим инженером) не создаёт вторую операцию.
+    // После неудачной — новый ключ от её id: выполнение можно повторить.
     let seed = format!("checklist:{item}:{account}:{}", group.as_deref().unwrap_or("-").to_lowercase());
-    let key: String = pult_core::crypto::sha256(seed.as_bytes()).iter().take(20).map(|b| format!("{b:02x}")).collect();
+    let hash = |s: &str| -> String {
+        let h: String = pult_core::crypto::sha256(s.as_bytes()).iter().take(20).map(|b| format!("{b:02x}")).collect();
+        format!("checklist:{h}")
+    };
+    let mut key = hash(&seed);
+    for _ in 0..50 {
+        let found: Option<(Uuid, String)> =
+            sqlx::query_as("SELECT id, status FROM directory_operations WHERE idempotency_key = $1")
+                .bind(&key)
+                .fetch_optional(&core.db)
+                .await?;
+        match found {
+            Some((failed, status)) if status == "failed" => key = hash(&format!("{seed}:{failed}")),
+            // Уже запрошена (кем угодно из инженеров, видящих заявку): показать её, второй не создавать.
+            Some((id, _)) => return Ok((StatusCode::ACCEPTED, Json(ops::view(&core.db, id).await?.localized()))),
+            None => break,
+        }
+    }
     let op = ops::request(
         &core,
         &user,
@@ -750,7 +768,7 @@ async fn run_checklist_item(
             basis: format!("Заявка #{number}, пункт чек-листа «{title}»."),
             ticket_id: Some(t.id),
             checklist_item_id: Some(item),
-            idempotency_key: format!("checklist:{key}"),
+            idempotency_key: key,
             own_allowed: false,
         },
     )
@@ -763,8 +781,8 @@ async fn run_checklist_item(
 /// Фоновая задача `directory.operation`: выполнить операцию каталога и отразить итог в заявке —
 /// комментарий в ленте, запрос доступа «выдан», пункт чек-листа выполнен. Итог пишется ровно один раз
 /// (`reported_at`): если задача упала после записи в AD, повтор допишет итог, но не продублирует его.
-pub async fn run_operation(core: &Core, op: Uuid) -> ApiResult<Value> {
-    let f = ops::execute(core, op).await?;
+pub async fn run_operation(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Value> {
+    let f = ops::execute(core, op, last_attempt).await?;
     follow_up(core, &f.view).await?;
     serde_json::to_value(&f.view).map_err(ApiError::internal)
 }

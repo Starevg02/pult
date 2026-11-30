@@ -39,13 +39,18 @@ pub async fn files_gc(core: &Core, st: &HelpdeskState) -> ApiResult<usize> {
     .fetch_all(&core.db)
     .await?;
     for (_, sha) in &gone {
+        // Под той же блокировкой, что загрузка (`files::store`): одинаковый файл, загружаемый прямо сейчас,
+        // либо уже в `files`, либо запишет содержимое заново после нас.
+        let mut tx = core.db.begin().await?;
+        files::lock_content(&mut tx, sha).await?;
         let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE sha256 = $1)")
             .bind(sha)
-            .fetch_one(&core.db)
+            .fetch_one(&mut *tx)
             .await?;
         if !used {
             let _ = tokio::fs::remove_file(files::path_of(st, sha)).await;
         }
+        tx.commit().await?;
     }
     Ok(gone.len())
 }

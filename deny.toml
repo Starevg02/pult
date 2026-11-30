@@ -5,11 +5,7 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-  # `paste` не сопровождается (не уязвимость): proc-macro времени компиляции, в бинарник не попадает.
-  # Приходит через utoipa-axum (макрос routes!). Снять, когда utoipa-axum уйдёт с `paste`.
-  { id = "RUSTSEC-2024-0436", reason = "unmaintained proc-macro paste via utoipa-axum; compile-time only" },
-]
+ignore = []
 
 [licenses]
 version = 2

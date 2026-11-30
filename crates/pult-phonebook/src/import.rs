@@ -349,6 +349,19 @@ async fn pult_counts(tx: &mut Transaction<'_, Postgres>) -> Result<Counts, sqlx:
     Ok(Counts { employees: n(employees), archived: n(archived), departments: n(departments), positions: n(positions) })
 }
 
+/// Ссылки на сотрудника, которые при слиянии переходят на запись справочника (кроме `users`, избранного,
+/// наблюдателей и кандидатов связи — они переносятся отдельно).
+const PERSON_REFS: [(&str, &str); 8] = [
+    ("tickets", "requester_id"),
+    ("recurring_tickets", "requester_id"),
+    ("assets", "responsible_person_id"),
+    ("access_resources", "owner_id"),
+    ("access_requests", "person_id"),
+    ("access_requests", "approver_id"),
+    ("asset_events", "from_person_id"),
+    ("asset_events", "to_person_id"),
+];
+
 /// Синхронизация AD прошла раньше импорта и сама создала сотрудников. Если такой сотрудник
 /// однозначно совпадает по email с записью Phonebook, учётка переходит к записи Phonebook,
 /// а созданная синхронизацией запись удаляется (ссылки на неё переносятся).
@@ -380,6 +393,25 @@ async fn merge_ad_created(tx: &mut Transaction<'_, Postgres>) -> Result<usize, s
             .bind(to)
             .execute(&mut **tx)
             .await?;
+        // Всё, что успело сослаться на запись из AD (заявки, наблюдатели, ресурсы, активы), — на запись
+        // справочника. Иначе удаление упрётся во внешний ключ и откатит весь импорт, а наблюдатели заявок
+        // удалились бы каскадом.
+        for (table, column) in PERSON_REFS {
+            sqlx::query(&format!("UPDATE {table} SET {column} = $2 WHERE {column} = $1")) // SAFE: константы PERSON_REFS
+                .bind(from)
+                .bind(to)
+                .execute(&mut **tx)
+                .await?;
+        }
+        sqlx::query(
+            "UPDATE ticket_watchers w SET person_id = $2 WHERE w.person_id = $1
+               AND NOT EXISTS (SELECT 1 FROM ticket_watchers x WHERE x.ticket_id = w.ticket_id AND x.person_id = $2)",
+        )
+        .bind(from)
+        .bind(to)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("DELETE FROM ticket_watchers WHERE person_id = $1").bind(from).execute(&mut **tx).await?;
         sqlx::query("DELETE FROM person_link_candidates WHERE person_id = $1").bind(from).execute(&mut **tx).await?;
         sqlx::query("DELETE FROM persons WHERE id = $1").bind(from).execute(&mut **tx).await?;
         audit::record(

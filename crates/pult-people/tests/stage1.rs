@@ -1134,9 +1134,13 @@ async fn social(admin: &mut Browser, emp: &mut Browser, pool: &PgPool) {
     emp.put("/api/me/status", json!({"presence": "auto"})).await;
 
     // Аватар: только JPEG/PNG/WebP/GIF по сигнатуре, до 1 МБ (GIF до 15 МБ уменьшает сервер); SVG — отказ.
-    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRtest".to_vec();
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x01\0".to_vec();
     let (code, c) = emp.put("/api/me/avatar", json!({"data": b64.encode(&png)})).await;
     assert_eq!(code, StatusCode::OK, "{c}");
+    // Заголовок обещает 30000×30000: браузер каждого коллеги распаковал бы такую картинку — отказ.
+    let huge = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x75\x30\0\0\x75\x30".to_vec();
+    let (code, e) = emp.put("/api/me/avatar", json!({"data": b64.encode(&huge)})).await;
+    assert_eq!((code, e["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_image")), "{e}");
     let ver = c["avatar"].as_str().unwrap().to_string();
     assert_eq!(ver.len(), 12);
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";

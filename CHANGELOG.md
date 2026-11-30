@@ -31,9 +31,25 @@ automatically.
 - Решения: ADR-0007 (жизненный цикл объектов AD) и ADR-0008 (робот исполнения, выдача папок и принтеров через
   группы AD и групповые политики).
 
+**Исправления и безопасность** (аудит)
+
+- Состав группы в AD сравнивается по DN без учёта регистра (в том числе кириллицы) и пробелов — так же, как
+  область записи. Операция, исчерпавшая попытки из-за недоступности контроллеров, завершается ошибкой, а не
+  висит в очереди. Без прочитанного `userAccountControl` флаги учётки не записываются. Срок учётки без даты
+  отклоняется.
+- Пересланное сообщение нельзя править. Не больше двух одновременных загрузок на пользователя (заявки и чат
+  вместе) и восьми одновременных скачиваний вложений заявок. Аватар больше 1024 точек по стороне отклоняется
+  до декодирования.
+- Слияние карточки справочника с учёткой AD переносит все ссылки (заявки, активы, доступы, согласования).
+- Решение массовой заявки не закрывает дочерние в обход их проверок; массовую заявку нельзя слить как дубль,
+  а при слиянии снимаются согласования дубля. Вебхук расширения всегда требует права на работу с заявками.
+- После входа другого пользователя в той же вкладке сбрасываются кэш и черновики. Не больше 12 вкладок с
+  живыми обновлениями и 20 push-подписок на пользователя. Поиск не считает `%` и `_` шаблоном.
+
 **Обновление**
 
 - Миграция `20261202000000_directory_lifecycle` добавляет новые операции и поле параметров операции.
+- Миграция `20261203000000_audit_indexes` добавляет индексы для очистки и поиска.
 
 ### English
 
@@ -54,9 +70,26 @@ automatically.
 - Decisions: ADR-0007 (AD object lifecycle) and ADR-0008 (execution robot, granting folders and printers through
   AD groups and Group Policy).
 
+**Fixes and security** (audit)
+
+- AD group membership compares DNs ignoring case (including Cyrillic) and spaces, the same way as the write
+  scope. An operation that ran out of attempts because the domain controllers were unreachable now fails instead
+  of staying queued. Account flags are not written if `userAccountControl` could not be read. An account expiry
+  without a date is rejected.
+- A forwarded message cannot be edited. At most two concurrent uploads per user (tickets and chat together) and
+  eight concurrent ticket attachment downloads. An avatar larger than 1024 pixels per side is rejected before
+  decoding.
+- Merging a directory card with an AD account moves all references (tickets, assets, access, approvals).
+- Resolving a major ticket no longer closes children past their checks; a major ticket cannot be merged as a
+  duplicate, and merging withdraws the duplicate's approvals. An extension webhook always requires the ticket
+  work permission.
+- When another user signs in in the same tab, the cache and drafts are cleared. At most 12 live-update tabs and
+  20 push subscriptions per user. Search no longer treats `%` and `_` as wildcards.
+
 **Upgrade**
 
 - Migration `20261202000000_directory_lifecycle` adds the new operations and an operation parameters field.
+- Migration `20261203000000_audit_indexes` adds indexes for cleanup and lookups.
 
 ### 中文
 
@@ -72,9 +105,18 @@ automatically.
 - 新权限默认只授予超级管理员。写入账户需要对所选属性和 `accountExpires` 的写入权限（见 `docs/directory.md` 中的表格）。
 - 决策：ADR-0007（AD 对象生命周期）和 ADR-0008（执行机器人，通过 AD 组和组策略分配文件夹和打印机）。
 
+**修复与安全**（审计）
+
+- AD 组成员关系按 DN 比较，忽略大小写（包括西里尔字母）和空格，与写入范围一致。因域控制器不可达而用尽重试的操作现在以失败结束，而不是一直排队。若未能读取 `userAccountControl`，不会写入账户标志。没有日期的账户过期设置会被拒绝。
+- 转发的消息不能编辑。每个用户最多同时上传两个文件（工单和聊天合计），工单附件最多同时下载八个。单边超过 1024 像素的头像在解码前即被拒绝。
+- 将目录卡片与 AD 账户合并时会迁移所有引用（工单、资产、访问权限、审批）。
+- 解决重大工单不再绕过子工单的检查将其关闭；重大工单不能作为重复工单合并，合并时会撤回重复工单的审批。扩展的 Webhook 始终需要处理工单的权限。
+- 同一标签页中其他用户登录时，会清除缓存和草稿。每个用户最多 12 个实时更新标签页和 20 个推送订阅。搜索不再将 `%` 和 `_` 视为通配符。
+
 **升级**
 
 - 迁移 `20261202000000_directory_lifecycle` 添加新操作和操作参数字段。
+- 迁移 `20261203000000_audit_indexes` 添加用于清理和查找的索引。
 
 ## 0.3.1 — избранные GIF из KLIPY вместо «Мои GIF» · favorite KLIPY GIFs instead of "My GIFs" · 用 KLIPY 收藏 GIF 取代“我的 GIF”
 

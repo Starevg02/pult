@@ -410,8 +410,20 @@ pub(crate) async fn subscribe_my_push(
     .bind(ua)
     .execute(&core.db)
     .await?;
+    // Браузеров у сотрудника немного: без предела каждое уведомление размножалось бы на тысячи запросов.
+    sqlx::query(
+        "DELETE FROM push_subscriptions WHERE user_id = $1 AND id NOT IN
+           (SELECT id FROM push_subscriptions WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2)",
+    )
+    .bind(user.user_id)
+    .bind(MAX_SUBSCRIPTIONS)
+    .execute(&core.db)
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// Подписок (браузеров и устройств) у одного сотрудника; самые старые сверх этого удаляются.
+const MAX_SUBSCRIPTIONS: i64 = 20;
 
 #[derive(Deserialize, ToSchema)]
 pub struct PushEndpoint {

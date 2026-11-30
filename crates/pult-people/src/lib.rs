@@ -91,7 +91,8 @@ where
             .merge(
                 OpenApiRouter::new()
                     .routes(routes!(social::put_my_avatar, social::delete_my_avatar))
-                    .layer(axum::extract::DefaultBodyLimit::max(social::AVATAR_BODY_LIMIT)),
+                    .layer(axum::extract::DefaultBodyLimit::max(social::AVATAR_BODY_LIMIT))
+                    .layer(axum::middleware::from_fn(social::avatar_upload_slot)),
             )
             .routes(routes!(social::get_avatar, social::moderate_avatar))
             .routes(routes!(social::presence_lookup))

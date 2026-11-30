@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "../../toast";
+import { SESSION_EVENT } from "../../session";
 import { api, ok, type ChatKlipyGif, type ChatMessage } from "../../api/client";
 import { IconFileText, IconPaperclip, IconReply, IconSend, IconSmile, IconX } from "../../icons";
 import { ErrorBox } from "../../ui";
@@ -14,6 +15,8 @@ import { dropPending, MAX_FILES, quoteOf, sendTyping, usePendingFiles } from "./
 
 /** Неотправленный текст по чатам: не теряется, когда открывают правку другого сообщения или другой чат. */
 const drafts = new Map<string, string>();
+// Новый вход (мог войти другой сотрудник) — черновики прежнего не показываем.
+window.addEventListener(SESSION_EVENT, () => drafts.clear());
 const MAX_HEIGHT = 200;
 
 type Props = {
