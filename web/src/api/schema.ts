@@ -913,6 +913,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/helpdesk/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Сценарии робота. */
+        get: operations["list_scenarios"];
+        put?: never;
+        /** Новый сценарий: версия 1, автор — сохранивший (от его имени робот выполняет автозапуски). */
+        post: operations["create_scenario"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/scenarios/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Виды шагов, параметры, поля заявки и профили — для редактора сценариев. */
+        get: operations["scenario_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/scenarios/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Изменить сценарий. Другие шаги — новая версия (автор — сохранивший); начатые запуски идут по своей. */
+        put: operations["update_scenario"];
+        post?: never;
+        /** Удалить сценарий, который ни разу не запускался (иначе — выключить). */
+        delete: operations["delete_scenario"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/helpdesk/settings": {
         parameters: {
             query?: never;
@@ -4002,6 +4055,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/helpdesk/scenario-approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Шаги сценариев, которые ждут моего согласования. */
+        get: operations["my_approvals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/scenario-runs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** «Отменить сценарий». */
+        post: operations["cancel_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/scenario-runs/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Предпросмотр запуска для согласующего: шаги закреплённой версии по данным заявки. */
+        get: operations["run_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/scenario-runs/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** «Продолжить» остановленный сценарий. */
+        post: operations["resume_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/scenario-steps/{id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Решение по согласованию шага. */
+        post: operations["decide_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/scenario-steps/{id}/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Временный пароль новой учётки — исполнителю пункта «Выдать ПК и пароль», один раз. */
+        post: operations["step_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Включённые сценарии — для запуска вручную. */
+        get: operations["active_scenarios"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/scenarios/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Предпросмотр перед запуском (или в редакторе): что сделает каждый шаг по данным заявки — без записи. */
+        post: operations["preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/helpdesk/templates": {
         parameters: {
             query?: never;
@@ -4496,6 +4685,24 @@ export interface paths {
         get: operations["room_printers"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/tickets/{number}/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Сценарии заявки: шаги, статусы. */
+        get: operations["ticket_runs"];
+        put?: never;
+        /** Запустить сценарий вручную: робот действует от имени запустившего. */
+        post: operations["start_manual"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6807,6 +7014,11 @@ export interface components {
             name: string;
             /** Format: uuid */
             parent_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Сценарий робота, который запускается заявкой из формы этой категории (ADR-0008, Р2).
+             */
+            scenario_id?: string | null;
             /** Format: int32 */
             sort: number;
             /** Format: int32 */
@@ -6821,6 +7033,11 @@ export interface components {
             name: string;
             /** Format: uuid */
             parent_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Сценарий при создании заявки из формы: связать может только тот, кто настраивает сценарии.
+             */
+            scenario_id?: string | null;
             /** Format: int32 */
             sort: number;
             /** Format: int32 */
@@ -7885,7 +8102,7 @@ export interface components {
             label: string;
             options?: string[];
             required?: boolean;
-            /** @description `text`, `select` или `bool`. */
+            /** @description `text`, `select`, `bool`, `date` (`ГГГГ-ММ-ДД`) или `person` (сотрудник справочника). */
             type: string;
         };
         FoundObject: {
@@ -8693,6 +8910,11 @@ export interface components {
         };
         /** @enum {string} */
         NameOrder: "last_first" | "first_last";
+        NamedRef: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
         /** @description Ответ при отказе — без подробностей наружу, причина — в журнале. */
         NegotiateError: {
             error: components["schemas"]["DenyReason"];
@@ -9129,6 +9351,14 @@ export interface components {
             subject: string;
             to_addrs: string[];
         };
+        ParamInfo: {
+            choices: string[];
+            /** @description Только значение: поле формы или заявки сюда нельзя (получатели, согласующие, текст уведомления). */
+            const_only: boolean;
+            name: string;
+            required: boolean;
+            ty: components["schemas"]["Ty"];
+        };
         PasswordChange: {
             /** Format: password */
             new_password: string;
@@ -9246,6 +9476,22 @@ export interface components {
         };
         /** @enum {string} */
         PresenceMode: "auto" | "away" | "dnd" | "invisible";
+        PreviewInput: {
+            /** Format: uuid */
+            category_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Сохранённый сценарий (его текущая версия)…
+             */
+            scenario_id?: string | null;
+            /** @description …или шаги из редактора (тогда нужна и категория). */
+            steps?: components["schemas"]["StepDef"][] | null;
+            /**
+             * Format: int64
+             * @description Заявка, по данным которой считать.
+             */
+            ticket_number: number;
+        };
         /** @description Учётка или группа — для выбора владельца группы. */
         Principal: {
             dn: string;
@@ -9829,7 +10075,12 @@ export interface components {
             auto_grant?: boolean;
             /**
              * Format: int32
-             * @description Не больше шагов (выдать или забрать) в час.
+             * @description Шаг сценария, который затрагивает больше объектов (групп, ресурсов), ждёт отдельного согласования.
+             */
+            mass_threshold?: number;
+            /**
+             * Format: int32
+             * @description Не больше шагов (выдать или забрать, шаги сценариев с операциями AD) в час.
              */
             max_per_hour?: number;
             /** @description «Остановить робота»: очередь заморожена. */
@@ -9838,6 +10089,8 @@ export interface components {
         /** @description Форма настроек робота. Остановка и запуск — отдельные действия, форма их не меняет. */
         RobotSettingsInput: {
             auto_grant?: boolean;
+            /** Format: int32 */
+            mass_threshold?: number;
             /** Format: int32 */
             max_per_hour?: number;
         };
@@ -9921,6 +10174,87 @@ export interface components {
             stop?: boolean;
             /** @description `created`, `updated`, `commented`, `sla_warning`, `sla_breached`. */
             trigger: string;
+        };
+        RunView: {
+            /** @description От чьего имени действует робот. */
+            acting_user_name?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int32 */
+            current_step: number;
+            error?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            scenario_id: string;
+            scenario_name: string;
+            /** @description `manual`, `template`, `form`, `rule`. */
+            source: string;
+            started_by_name?: string | null;
+            /** @description `running`, `waiting`, `stopped`, `failed`, `done`, `cancelled`. */
+            status: string;
+            steps: components["schemas"]["StepView"][];
+            /** Format: int64 */
+            ticket_number: number;
+            ticket_title: string;
+            /** Format: int32 */
+            version: number;
+        };
+        Scenario: {
+            /** Format: uuid */
+            category_id?: string | null;
+            description: string;
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            name: string;
+            /**
+             * Format: int64
+             * @description Сколько раз запускался.
+             */
+            runs: number;
+            steps: components["schemas"]["StepDef"][];
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description Согласование шага сценария. */
+        ScenarioApproval: {
+            acting_user_name?: string | null;
+            approver_kind?: string | null;
+            kind: string;
+            /** Format: int32 */
+            position: number;
+            /** Format: uuid */
+            run_id: string;
+            scenario_name: string;
+            /** Format: uuid */
+            step_id: string;
+            text?: string | null;
+            /** Format: int64 */
+            ticket_number: number;
+            ticket_title: string;
+            title: string;
+        };
+        /** @description Из чего собирается сценарий: виды шагов и параметры, поля заявки, профили учёток, порог массового шага. */
+        ScenarioCatalog: {
+            kinds: components["schemas"]["StepKindInfo"][];
+            /** Format: int32 */
+            mass_threshold: number;
+            profiles: components["schemas"]["NamedRef"][];
+            ticket_keys: components["schemas"]["TicketKey"][];
+        };
+        ScenarioInput: {
+            /**
+             * Format: uuid
+             * @description Категория каталога услуг: поля её формы — источники параметров.
+             */
+            category_id?: string | null;
+            description?: string;
+            is_active?: boolean;
+            name: string;
+            steps: components["schemas"]["StepDef"][];
         };
         /** @description Поля карточки (без значения). */
         SecretFields: {
@@ -10200,6 +10534,10 @@ export interface components {
             /** Format: uuid */
             person_id: string;
         };
+        StartInput: {
+            /** Format: uuid */
+            scenario_id: string;
+        };
         /** @enum {string} */
         StartPage: "home" | "tickets" | "desk" | "phonebook" | "kb" | "notifications";
         StatusInput: {
@@ -10211,6 +10549,70 @@ export interface components {
              * @description Когда свой статус пропадёт; нет — пока не сменят.
              */
             status_until?: string | null;
+        };
+        StepDecision: {
+            approve: boolean;
+            comment?: string | null;
+        };
+        /** @description Шаг в версии сценария. */
+        StepDef: {
+            /**
+             * @description Вид шага: `ad.create_user`, `ad.enable`, `ad.disable`, `ad.account_expires`, `ad.set_attributes`,
+             *     `ad.add_groups`, `ad.remove_groups`, `access.grant`, `access.revoke`, `approval`, `checklist`, `notify`,
+             *     `wait_date`, `inventory_check`, `resolve`.
+             */
+            kind: string;
+            params?: Record<string, never>;
+            title?: string;
+        };
+        StepKindInfo: {
+            kind: string;
+            params: components["schemas"]["ParamInfo"][];
+        };
+        /** @description Предпросмотр шага: что сделает робот по данным заявки (без записи), предупреждения. */
+        StepPreview: {
+            kind: string;
+            /** @description Больше порога — шаг будет ждать отдельного согласования. */
+            mass: boolean;
+            /** @description Объектов затрагивает шаг (групп, ресурсов). */
+            objects: number;
+            /** Format: int32 */
+            position: number;
+            summary: string[];
+            title: string;
+            warnings: string[];
+        };
+        StepView: {
+            /** @description Согласование шага: `pending`, `approved`, `rejected`. */
+            approval?: string | null;
+            /** @description `manager`, `resource_owner`, `engineer`, `mass`. */
+            approver_kind?: string | null;
+            approver_name?: string | null;
+            /** Format: int32 */
+            attempt: number;
+            /** Format: uuid */
+            checklist_item_id?: string | null;
+            decided_by_name?: string | null;
+            decision_comment?: string | null;
+            error?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            /** @description Временный пароль новой учётки ждёт показа — этому пользователю. */
+            password: boolean;
+            /** @description Пароль новой учётки так и не показан и уже стёрт (хранится 14 дней): сбросить вручную. */
+            password_expired: boolean;
+            /** Format: int32 */
+            position: number;
+            /** Format: date-time */
+            started_at?: string | null;
+            /** @description `pending`, `queued`, `running`, `waiting`, `done`, `failed`, `skipped`, `cancelled`. */
+            status: string;
+            title: string;
+            /** Format: date-time */
+            wait_until?: string | null;
         };
         Summary: {
             added: number;
@@ -10315,6 +10717,11 @@ export interface components {
             group_id?: string | null;
             is_active?: boolean;
             name: string;
+            /**
+             * Format: uuid
+             * @description Сценарий при создании заявки: связать может только тот, кто настраивает сценарии.
+             */
+            scenario_id?: string | null;
             /** Format: int32 */
             sort?: number;
             title: string;
@@ -10341,6 +10748,10 @@ export interface components {
             is_watcher: boolean;
             links: components["schemas"]["TicketLink"][];
             objects: components["schemas"]["LinkedObject"][];
+            /** @description Сотрудники из ответов формы (поле «сотрудник»): id → ФИО. */
+            people: {
+                [key: string]: string;
+            };
             ticket: components["schemas"]["TicketHead"];
             watchers: components["schemas"]["WatcherView"][];
         };
@@ -10431,6 +10842,11 @@ export interface components {
              */
             work_minutes: number;
         };
+        TicketKey: {
+            key: string;
+            /** @description Тип как у поля формы: `text`, `date`, `person`. */
+            ty: string;
+        };
         TicketLink: {
             /** @description `related`, `follow_up`, `duplicate`. */
             kind: string;
@@ -10490,6 +10906,11 @@ export interface components {
             id: string;
             is_active: boolean;
             name: string;
+            /**
+             * Format: uuid
+             * @description Сценарий робота, который запускается при создании заявки по шаблону (ADR-0008, Р2).
+             */
+            scenario_id?: string | null;
             /** Format: int32 */
             sort: number;
             title: string;
@@ -10590,6 +11011,11 @@ export interface components {
             /** @description `l1` или `l2`. */
             line: string;
         };
+        /**
+         * @description Тип параметра.
+         * @enum {string}
+         */
+        Ty: "text" | "template" | "person" | "date" | "int" | "bool" | "profile" | "resource" | "resources" | "groups" | "attributes" | "choice";
         UpdatePerson: {
             person: components["schemas"]["PersonInput"];
             /**
@@ -12472,6 +12898,111 @@ export interface operations {
         };
     };
     delete_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_scenarios: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Scenario"][];
+                };
+            };
+        };
+    };
+    create_scenario: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScenarioInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Scenario"];
+                };
+            };
+        };
+    };
+    scenario_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScenarioCatalog"];
+                };
+            };
+        };
+    };
+    update_scenario: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScenarioInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Scenario"];
+                };
+            };
+        };
+    };
+    delete_scenario: {
         parameters: {
             query?: never;
             header?: never;
@@ -17759,6 +18290,178 @@ export interface operations {
             };
         };
     };
+    my_approvals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScenarioApproval"][];
+                };
+            };
+        };
+    };
+    cancel_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    run_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepPreview"][];
+                };
+            };
+        };
+    };
+    resume_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    decide_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StepDecision"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    step_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TempPassword"];
+                };
+            };
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    active_scenarios: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamedRef"][];
+                };
+            };
+        };
+    };
+    preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepPreview"][];
+                };
+            };
+        };
+    };
     list_templates: {
         parameters: {
             query?: never;
@@ -18506,6 +19209,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RoomPrinters"];
+                };
+            };
+        };
+    };
+    ticket_runs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunView"][];
+                };
+            };
+        };
+    };
+    start_manual: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunView"][];
                 };
             };
         };

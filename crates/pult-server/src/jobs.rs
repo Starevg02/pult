@@ -239,6 +239,30 @@ pub fn registry(api: &ApiState) -> Result<Registry, RegistryError> {
             Ok(())
         }
     })?;
+    // Сценарии робота (ADR-0008, Р2): ожидания, очередь шагов, шаги.
+    let st = api.clone();
+    r.handle(helpdesk_jobs::SCENARIO, move |_| {
+        let st = st.clone();
+        async move {
+            if !helpdesk_on(&st.core).await {
+                return Ok(());
+            }
+            let n = pult_helpdesk::scenario::tick(&st.core).await?;
+            if n > 0 {
+                tracing::info!(steps = n, "робот исполнения начал шаги сценариев");
+            }
+            Ok(())
+        }
+    })?;
+    let st = api.clone();
+    r.handle(helpdesk_jobs::SCENARIO_STEP, move |job| {
+        let st = st.clone();
+        async move {
+            // Последняя попытка: временная ошибка — шаг останавливается с ошибкой, а не висит «выполняется».
+            pult_helpdesk::scenario::run_job(&st.core, &job.payload, job.attempt >= job.max_attempts).await?;
+            Ok(())
+        }
+    })?;
     let st = api.clone();
     r.handle(helpdesk_jobs::ACCESS_WEBHOOK, move |job| {
         let st = st.clone();
@@ -373,6 +397,8 @@ mod tests {
                 "helpdesk.netbox_sync",
                 "helpdesk.orphans",
                 "helpdesk.recurring",
+                "helpdesk.scenario",
+                "helpdesk.scenario_step",
                 "helpdesk.sla",
                 "helpdesk.waiting",
                 "helpdesk.webhook",
@@ -388,6 +414,6 @@ mod tests {
         assert!(s.contains(&(PRUNE.to_string(), PRUNE_SCHEDULE.to_string())));
         assert!(s.contains(&("ad.sync.incremental".to_string(), "*/5 * * * *".to_string())));
         // Вебхук — по событию, без расписания.
-        assert_eq!(s.len(), 20, "у каждой периодической задачи — расписание");
+        assert_eq!(s.len(), 21, "у каждой периодической задачи — расписание");
     }
 }

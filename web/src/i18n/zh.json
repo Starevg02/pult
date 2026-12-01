@@ -299,7 +299,10 @@
         "access_granted": "访问已授予",
         "access_revoked": "访问已收回",
         "access_expiring": "访问即将到期",
-        "access_failed": "机器人未能授予或收回访问"
+        "access_failed": "机器人未能授予或收回访问",
+        "scenario": "工单中的机器人场景",
+        "scenario_approval": "场景步骤等待审批",
+        "scenario_published": "已发布包含 AD 或访问步骤的场景"
       },
       "system": {
         "backup_failed": "备份失败"
@@ -350,7 +353,8 @@
       "chats": "沟通",
       "extensions": "扩展",
       "accessRobot": "执行机器人",
-      "printers": "打印机和组"
+      "printers": "打印机和组",
+      "scenarios": "机器人场景"
     },
     "ad": {
       "title": "Active Directory：同步",
@@ -631,7 +635,9 @@
       "to": "至",
       "reason": "原因",
       "description": "服务目录中的描述",
-      "descriptionHint": "该类别包含的内容，简要说明，供员工查看。"
+      "descriptionHint": "该类别包含的内容，简要说明，供员工查看。",
+      "typeDate": "日期",
+      "typePerson": "员工"
     },
     "groups": {
       "work": "工单",
@@ -664,7 +670,8 @@
       "chats": "没有所有者的群聊、指定所有者、匿名统计。",
       "extensions": "按清单接入的外部服务：API 权限、Webhook、菜单链接。",
       "accessRobot": "审批后自动授予、停止、限额、最近操作。",
-      "printers": "来自“设备”的打印机：队列、PRN-… 组、AD 核对、导出。"
+      "printers": "来自“设备”的打印机：队列、PRN-… 组、AD 核对、导出。",
+      "scenarios": "机器人在工单中的步骤：AD 账户、访问权限、审批、检查清单；可通过模板、表单和规则启动。"
     },
     "directory": {
       "title": "Active Directory：变更",
@@ -807,10 +814,12 @@
       "lastHour": "最近一小时",
       "failed": "失败",
       "autoGrant": "审批后由机器人授予访问",
-      "autoGrantHint": "关闭时，仅在工单中点击“交给机器人”后授予。收回（按请求和到期）始终由机器人完成。",
-      "maxPerHour": "每小时最多步骤",
+      "autoGrantHint": "关闭时，仅在工单中点击“交给机器人”后授予。收回（按请求和到期）始终由机器人完成。场景的请求在所有者批准后立即授予，不受此设置影响。",
+      "maxPerHour": "每小时最多操作数",
       "recent": "最近操作",
-      "recentEmpty": "机器人尚未执行任何操作。"
+      "recentEmpty": "机器人尚未执行任何操作。",
+      "massThreshold": "批量步骤阈值（对象数）",
+      "massThresholdHint": "自上次审批以来涉及更多组或资源的场景需等待第二位工程师审批。每小时限额按每个操作计算。"
     },
     "printers": {
       "intro": "来自“设备”的打印机及建议的队列和 PRN-… 组。组由 deploy/ad/new-printer-groups.ps1 根据导出文件创建。",
@@ -1000,7 +1009,8 @@
       "change_submitted": "审批：{{state}}",
       "change_decision": "审批人的决定",
       "problem_linked": "已关联到问题 #{{number}}",
-      "problem_unlinked": "已取消与问题 #{{number}} 的关联"
+      "problem_unlinked": "已取消与问题 #{{number}} 的关联",
+      "scenario": "场景“{{name}}”：{{status}}"
     },
     "loginHelp": {
       "title": "无法登录",
@@ -1533,7 +1543,8 @@
       "assign": "分配工程师",
       "add_note": "内部备注",
       "notify": "通知",
-      "add_watcher": "添加关注人"
+      "add_watcher": "添加关注人",
+      "run_scenario": "运行场景"
     },
     "toAssignee": "处理人",
     "toSuperadmins": "超级管理员",
@@ -2841,5 +2852,161 @@
     "membersTooMany": "该组的直接成员超过 5000 个 — 不显示成员。",
     "creating": "正在创建组 {{name}}",
     "createdWait": "操作完成后，组将在此处打开。"
+  },
+  "scenario": {
+    "intro": "场景是机器人在工单中执行的一组步骤：AD 操作、授予访问权限、审批、检查清单事项。机器人代表启动者执行，且仅限于与“机器人”角色共有的权限。",
+    "new": "新建场景",
+    "empty": "暂无场景。",
+    "name": "名称",
+    "description": "描述",
+    "category": "服务目录类别",
+    "categoryHint": "其表单字段可用作步骤参数。",
+    "noCategory": "无类别",
+    "active": "已启用",
+    "inactive": "已停用",
+    "version": "版本 {{n}}",
+    "runs": "运行次数：{{n}}",
+    "steps": "步骤",
+    "addStep": "添加步骤",
+    "stepTitle": "步骤名称",
+    "stepKind": "步骤类型",
+    "up": "上移",
+    "down": "下移",
+    "remove": "删除步骤",
+    "deleteConfirm": "删除该场景？",
+    "versionHint": "修改后的步骤保存为新版本；已开始的运行沿用原版本。",
+    "placeholders": "占位符：",
+    "listHint": "每行一个",
+    "attrsHint": "属性=值，每行一个",
+    "preview": "预览",
+    "previewTicket": "工单编号",
+    "previewHint": "按工单数据显示每个步骤将执行的操作。不做任何更改。",
+    "mass": "对象数：{{n}}，超过阈值：该步骤将等待第二位工程师审批",
+    "kind": {
+      "ad_create_user": "按配置文件创建 AD 账户",
+      "ad_enable": "启用账户",
+      "ad_disable": "禁用账户",
+      "ad_account_expires": "账户有效期",
+      "ad_set_attributes": "修改属性",
+      "ad_add_groups": "加入组",
+      "ad_remove_groups": "移出组",
+      "access_grant": "授予访问权限",
+      "access_revoke": "收回访问权限",
+      "approval": "审批",
+      "checklist": "检查清单事项",
+      "notify": "通知",
+      "wait_date": "等待日期",
+      "inventory_check": "按资产清单检查电脑",
+      "resolve": "解决工单"
+    },
+    "param": {
+      "person": "员工",
+      "last_name": "姓",
+      "first_name": "名",
+      "middle_name": "父称",
+      "profile": "账户配置文件",
+      "login": "登录名",
+      "date": "日期",
+      "attributes": "属性",
+      "groups": "AD 组（DN）",
+      "resources": "访问资源",
+      "approver": "审批人",
+      "manager": "主管",
+      "resource": "资源",
+      "text": "文本",
+      "title": "事项文本",
+      "password": "新账户密码交给事项执行人",
+      "to": "接收人",
+      "role": "角色（代码）",
+      "offset_days": "偏移天数",
+      "what": "检查内容",
+      "never": "取消期限",
+      "closure_code": "关闭代码"
+    },
+    "choice": {
+      "manager": "主管",
+      "resource_owner": "资源负责人",
+      "engineer": "第二位工程师",
+      "requester": "申请人",
+      "assignee": "工单执行人",
+      "role": "角色",
+      "printers": "打印机",
+      "shortcuts": "文件夹快捷方式"
+    },
+    "src": {
+      "const": "值",
+      "field": "表单字段",
+      "ticket": "工单字段"
+    },
+    "ticketKey": {
+      "requester": "申请人",
+      "room": "房间",
+      "title": "主题",
+      "number": "编号",
+      "created": "创建日期"
+    },
+    "panel": "机器人场景",
+    "launch": "运行场景",
+    "choose": "选择场景",
+    "start": "运行",
+    "started": "场景已启动",
+    "resume": "继续",
+    "cancel": "取消场景",
+    "cancelConfirm": "取消该场景？未完成的步骤将不再执行；尚未开始的 AD 操作将被取消；正在执行的操作会完成。",
+    "actingAs": "代表：{{name}}",
+    "stoppedHint": "排除原因后点击“继续”：场景将从停止处继续，已完成的不会重复。",
+    "status": {
+      "running": "运行中",
+      "waiting": "等待中",
+      "stopped": "已停止",
+      "failed": "出错结束",
+      "done": "已完成",
+      "cancelled": "已取消"
+    },
+    "stepStatus": {
+      "pending": "待执行",
+      "queued": "排队中",
+      "running": "运行中",
+      "waiting": "等待中",
+      "done": "已完成",
+      "failed": "出错",
+      "skipped": "已跳过",
+      "cancelled": "已取消"
+    },
+    "feedStatus": {
+      "started": "已启动",
+      "resumed": "已继续",
+      "cancelled": "已取消",
+      "stopped": "已停止",
+      "failed": "出错结束",
+      "done": "已完成"
+    },
+    "waitUntil": "等待至 {{date}}",
+    "approvalBy": {
+      "manager": "由主管审批：{{name}}",
+      "resource_owner": "由资源负责人审批：{{name}}",
+      "engineer": "由第二位工程师审批",
+      "mass": "批量步骤：由第二位工程师审批"
+    },
+    "decided": "决定：{{name}}",
+    "approve": "批准",
+    "reject": "拒绝",
+    "comment": "备注",
+    "showPassword": "显示临时密码",
+    "passwordOnce": "密码仅显示一次，请交给员工。登录时必须更改。",
+    "approvals": "机器人场景步骤",
+    "approvalsHint": "机器人正在等待您的决定以继续场景。",
+    "linkLabel": "创建工单时运行的场景",
+    "linkNone": "无场景",
+    "sourceLabel": "值来源",
+    "source": {
+      "manual": "手动",
+      "template": "通过模板",
+      "form": "通过目录表单",
+      "rule": "通过规则"
+    },
+    "passwordExpired": "密码已过期——请手动重置。",
+    "targetHint": "员工或取值来自表单或工单的 AD 和访问步骤，之前必须有“审批”步骤（第二位工程师或以固定值指定的主管）：否则申请人可以自行选择要修改谁的账户。不经审批只能为申请人本人授予访问权限——仍由资源所有者审批，所有者批准后机器人立即授予，即使自动授予已关闭。收件人、审批人和通知文本只能是固定值。",
+    "robotRoleHint": "默认情况下，“机器人”角色只能管理组。“创建账户”、“启用”、“重置密码”等步骤需要管理员在“角色和权限”中为“机器人”角色授予相应的 directory.* 权限后才能执行。"
   }
 }

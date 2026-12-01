@@ -12,6 +12,8 @@ import { Delivery, StepActions } from "./Delivery";
 import { dyn } from "../helpdesk/helpdeskUtil";
 import { TicketLink } from "../helpdesk/parts";
 import { ChangeApprovals } from "../helpdesk/ItilPages";
+import { ScenarioApprovals } from "../helpdesk/scenarios";
+import { useScenarioApprovals } from "../helpdesk/scenarioUtil";
 
 function Status({ r }: { r: AccessRequestView }) {
   const { t } = useTranslation();
@@ -176,13 +178,15 @@ export function ApprovalsPage() {
     queryFn: () => ok<OperationView[]>(api.GET("/api/directory/approvals")),
     enabled: directory && (can(me, "directory.user.create") || can(me, "directory.group.manage")),
   });
+  const steps = useScenarioApprovals();
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <PageHeader title={t("access.approvals")} />
       {q.error && <ErrorBox error={q.error} onRetry={() => void q.refetch()} />}
       {q.isPending && <Spinner />}
-      {q.data && pending.length === 0 && changes.data?.every((c) => c.status !== "pending") && !accounts.data?.length && <Empty>{t("access.approvalsEmpty")}</Empty>}
+      {q.data && pending.length === 0 && changes.data?.every((c) => c.status !== "pending") && !accounts.data?.length && !steps.data?.length && <Empty>{t("access.approvalsEmpty")}</Empty>}
       <ChangeApprovals />
+      <ScenarioApprovals />
       {accounts.data && accounts.data.length > 0 && (
         <section className="space-y-2">
           <h2 className="text-sm font-semibold text-muted">{t("createAccount.approvals")}</h2>

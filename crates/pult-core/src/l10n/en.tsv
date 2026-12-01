@@ -288,7 +288,6 @@ Pult: синхронизация с AD не удалась	Pult: AD synchronizat
 Телефон	Phone
 Телефония не настроена.	Telephony is not configured.
 Тип не найден.	Type not found.
-Тип поля — text, select или bool.	Field type: text, select or bool.
 Трудозатраты, мин	Time spent, min
 У каждого поля формы — свой ключ и подпись.	Each form field needs its own key and label.
 У каждого поля — свой ключ и тип text, select или bool.	Each field needs its own key and a type: text, select or bool.
@@ -960,7 +959,6 @@ OU {} нет в AD.	OU {} does not exist in AD.
 Учётка {login} создана и включена, но не добавлена в группы ({e}). Повторите операцию — она продолжится с этого шага.	Account {login} was created and enabled but not added to the groups ({e}). Retry the operation — it will continue from this step.
 Учётка {login} создана, но отключена: не удалось включить ({e}). Повторите операцию — она продолжится с этого шага.	Account {login} was created but is disabled: it could not be enabled ({e}). Retry the operation — it will continue from this step.
 Учётка {login} создана, но отключена: пароль не задан ({e}). Повторите операцию — она продолжится с этого шага.	Account {login} was created but is disabled: the password was not set ({e}). Retry the operation — it will continue from this step.
-Учётка {} не создана: {e}	Account {} was not created: {e}
 Учётка создаётся формой «Создать учётку AD».	Accounts are created with the “Create AD account” form.
 Учётки создаются только в OU, не во встроенных контейнерах: {ou}	Accounts are created only in OUs, not in built-in containers: {ou}
 Фамилия, имя и отчество — не длиннее 64 символов каждое.	Last, first and middle names: up to 64 characters each.
@@ -1070,3 +1068,140 @@ AD отклонил операцию (код LDAP {rc}).	AD rejected the operati
 Ошибка настройки подключения к AD.	AD connection settings error.
 Учётка записи не вошла в домен (код LDAP {rc}).	The write account could not sign in to the domain (LDAP code {rc}).
 незавершённые операции с составом группы: {ops}	pending group membership operations: {ops}
+{who}: атрибуты {}	{who}: attributes {}
+{who}: включить учётку	{who}: enable the account
+{who}: выданного доступа нет — забирать нечего	{who}: no granted access, nothing to revoke
+{who}: выдать «{}» после согласования владельцем ресурса	{who}: grant “{}” after the resource owner approves
+{who}: добавить в группу {g}	{who}: add to group {g}
+{who}: забрать «{n}»	{who}: revoke “{n}”
+{who}: отключить учётку	{who}: disable the account
+{who}: проверить принтеры на ПК по инвентаризации	{who}: check printers on the PC against the inventory
+{who}: проверить ярлыки папок на ПК по инвентаризации	{who}: check folder shortcuts on the PC against the inventory
+{who}: убрать из группы {g}	{who}: remove from group {g}
+{who}: учётка бессрочная	{who}: the account never expires
+{who}: учётка не действует с {}	{who}: the account expires on {}
+В профиле «{}» не указана OU.	Profile “{}” has no OU.
+В сценарии не больше 50 шагов.	A scenario has at most 50 steps.
+Добавьте хотя бы один шаг.	Add at least one step.
+Ждать до {}	Wait until {}
+Запускать сценарии робота в заявке, продолжать и отменять их	Run robot scenarios on tickets, continue and cancel them
+Запущен сценарий «{name}» (версия {version}), шагов: {}.	Scenario “{name}” started (version {version}), steps: {}.
+Заявка #{}: сценарий «{}», шаг {} «{}».	Ticket #{}: scenario “{}”, step {} “{}”.
+Заявка решена: сценарий «{}» выполнен.	Ticket resolved: scenario “{}” completed.
+Исполнитель пункта один раз увидит временный пароль новой учётки.	The item's assignee will see the new account's temporary password once.
+Каталог AD выключен или объект не найден.	The AD directory is disabled or the object was not found.
+Логин {}, UPN {}, {}	Login {}, UPN {}, {}
+Настраивать сценарии робота: шаги, параметры, запуск шаблоном, формой и правилом	Configure robot scenarios: steps, parameters, launch by template, form and rule
+Не заполнен параметр «{name}».	Parameter “{name}” is empty.
+Неверная дата в параметре «{name}»: {s}	Invalid date in parameter “{name}”: {s}
+Неверное значение параметра «{name}».	Invalid value of parameter “{name}”.
+Неизвестный вид шага «{}».	Unknown step type “{}”.
+Нужно согласование шага сценария.	The scenario step needs approval.
+Описание — не длиннее 2000 символов.	The description must be at most 2000 characters.
+Порог массового шага — от 1 до 1000 объектов.	The bulk step threshold is 1 to 1000 objects.
+Проверить на ПК сотрудника: {list}	Check on the employee's PC: {list}
+Профиль учётки из шага не найден.	The account profile from the step was not found.
+Профиль учётки не найден или выключен.	The account profile was not found or is disabled.
+Пункт чек-листа: {title}	Checklist item: {title}
+Ресурс «{}» выключен.	Resource “{}” is disabled.
+Ресурс доступа из шага не найден.	The access resource from the step was not found.
+Решить заявку, когда все пункты чек-листа закрыты	Resolve the ticket once all checklist items are done
+Роли «Робот» не выдано право {code}: шаг остановится. Выдайте его в «Роли и права».	The “Robot” role lacks permission {code}: the step will stop. Grant it in “Roles and permissions”.
+Сделано: {}. Не сделано: {}.	Done: {}. Not done: {}.
+Согласовал: {}.	Approved by: {}.
+Согласует владелец ресурса: {}	Approved by the resource owner: {}
+Согласует второй инженер (не запустивший сценарий)	Approved by a second engineer (not the one who started the scenario)
+Согласует руководитель: {}	Approved by the manager: {}
+Создание пойдёт на согласование каталога.	The creation will go to directory approval.
+Создать учётку: {} {} {}, OU {}	Create account: {} {} {}, OU {}
+Сотрудник из шага не найден.	The employee from the step was not found.
+Сценарий «{}» выполнен.	Scenario “{}” completed.
+Сценарий «{}» завершён с ошибкой на шаге {} «{}»: {error} {summary}	Scenario “{}” failed at step {} “{}”: {error} {summary}
+Сценарий «{}» остановлен на шаге {} «{}»: {error} {summary} Устраните причину и нажмите «Продолжить» в панели сценария или «Отменить сценарий».	Scenario “{}” stopped at step {} “{}”: {error} {summary} Fix the cause and click “Continue” in the scenario panel, or “Cancel scenario”.
+Сценарий «{}» отменён: {name}.	Scenario “{}” cancelled by {name}.
+Сценарий «{}» продолжен с шага {pos}: {name}.	Scenario “{}” continued from step {pos} by {name}.
+Сценарий «{}», шаг {} «{}»: {text}	Scenario “{}”, step {} “{}”: {text}
+Сценарий выключен.	The scenario is disabled.
+Сценарий не найден или выключен.	The scenario was not found or is disabled.
+Сценарий не найден.	Scenario not found.
+Сценарий не остановлен.	The scenario is not stopped.
+Сценарий отменён.	The scenario was cancelled.
+Сценарий с таким названием уже есть.	A scenario with this name already exists.
+Сценарий уже завершён.	The scenario has already finished.
+Сценарий уже запускался: выключите его вместо удаления.	The scenario has already been run: disable it instead of deleting.
+Тип поля — text, select, bool, date или person.	Field type: text, select, bool, date or person.
+У версии сценария нет автора: сохраните сценарий заново.	The scenario version has no author: save the scenario again.
+У того, от чьего имени действует сценарий, нет права {code}: робот не сделает это за него.	The person the scenario acts for lacks permission {code}: the robot will not do it on their behalf.
+Уведомить: {whom}	Notify: {whom}
+Укажите сценарий или шаги.	Specify a scenario or steps.
+Учётка {login} создана в AD ({dn}) и включена, при входе нужно сменить пароль. Временный пароль один раз покажется исполнителю пункта «Выдать ПК и пароль».	Account {login} was created in AD ({dn}) and enabled; the password must be changed at sign-in. The temporary password will be shown once to the assignee of the “Hand over PC and password” item.
+Шаг {n}: {e}	Step {n}: {e}
+Шаг {n}: лишний параметр «{extra}».	Step {n}: unexpected parameter “{extra}”.
+Шаг {n}: название — не длиннее 200 символов.	Step {n}: the title must be at most 200 characters.
+Шаг {n}: неизвестный вид шага «{}».	Step {n}: unknown step type “{}”.
+Шаг {n}: пароль новой учётки выдаётся после шага «Создать учётку AD» — поставьте его раньше.	Step {n}: the new account's password is handed over after the “Create AD account” step — put that step earlier.
+Шаг {n}: укажите дату или смещение в днях.	Step {n}: specify a date or an offset in days.
+Шаг {n}: укажите параметр «{m}».	Step {n}: specify parameter “{m}”.
+Шаг {n}: укажите параметр «{}».	Step {n}: specify parameter “{}”.
+Шаг затрагивает объектов: {n} — больше порога, нужно согласование второго инженера.	The step affects {n} objects — above the threshold, a second engineer must approve.
+Шаг не ждёт согласования.	The step is not awaiting approval.
+Этот сценарий в заявке уже идёт.	This scenario is already running on the ticket.
+владелец ресурса «{}» отказал в доступе.	the owner of resource “{}” denied access.
+выданного доступа нет — забирать нечего.	no granted access, nothing to revoke.
+выполнено, операций каталога: {done}.	done, directory operations: {done}.
+дата наступила.	the date has come.
+доступ выдан: {}.	access granted: {}.
+доступ забран: {}.	access revoked: {}.
+есть на ПК	present on the PC
+ждёт до {}.	waiting until {}.
+ждёт согласования. {text}	awaiting approval. {text}
+заявитель	requester
+заявка решена.	ticket resolved.
+заявка уже решена или закрыта.	the ticket is already resolved or closed.
+исполнитель заявки	ticket assignee
+массовый шаг согласовал {name}.{note}	bulk step approved by {name}.{note}
+не удалось выдать доступ к «{}»: {}	could not grant access to “{}”: {}
+не удалось забрать доступ к «{}»: {}	could not revoke access to “{}”: {}
+неверное значение параметра «{}».	invalid value of parameter “{}”.
+неизвестная подстановка «{name}».	unknown placeholder “{name}”.
+неизвестное поле заявки «{key}».	unknown ticket field “{key}”.
+нет данных инвентаризации	no inventory data
+нет на ПК	missing on the PC
+ничего	nothing
+операция каталога не выполнена: {}	directory operation failed: {}
+отказано в согласовании: {name}.{note}	approval denied by {name}.{note}
+по инвентаризации всё на месте: {list}.	everything is in place according to the inventory: {list}.
+поле «{}» не подходит параметру «{}» по типу.	the type of field “{}” does not match parameter “{}”.
+поле заявки «{key}» не подходит параметру «{}» по типу.	the type of ticket field “{key}” does not match parameter “{}”.
+поля формы «{key}» нет в категории сценария.	form field “{key}” is not in the scenario's category.
+проверять нечего: такой доступ сценарий не выдавал.	nothing to check: the scenario did not grant such access.
+пункт чек-листа выполнен.	checklist item done.
+пункт чек-листа выполнил {n}.	checklist item done by {n}.
+пункт чек-листа шага удалён.	the step's checklist item was deleted.
+расхождение с инвентаризацией: {list}. Добавлен пункт чек-листа.	mismatch with the inventory: {list}. A checklist item was added.
+роль {r}	role {r}
+согласовал {name}.{note}	approved by {name}.{note}
+уведомление отправлено, получателей: {n}.	notification sent, recipients: {n}.
+учётка {login} создана.	account {login} created.
+Учётка {} не создана: {}	Account {} was not created: {}
+Выбранный в форме сотрудник не найден или в архиве.	The person selected in the form was not found or is archived.
+Дата вне допустимого диапазона.	The date is out of range.
+Запуск сценария — только в правиле на создание заявки.	A scenario can be started only by a rule on ticket creation.
+Код закрытия: {c}	Closure code: {c}
+Отказано: у роли «Робот» или у того, от чьего имени действует сценарий, нет права на это действие, либо объект вне разрешённой области, либо это его собственная учётка.	Denied: the “Robot” role or the person the scenario acts for lacks the permission for this action, the object is outside the allowed scope, or it is that person’s own account.
+Пользователь, от имени которого действует сценарий (автор версии), отключён: сохраните сценарий заново.	The user the scenario acts for (the version author) is disabled: save the scenario again.
+Согласующий совпадает с заявителем: сам себе он не согласует.	The approver is the requester: they cannot approve their own request.
+Сценарий «{name}» не запущен: {reason}	Scenario “{name}” was not started: {reason}
+Сценарий завершён: владелец ресурса «{}» отказал в доступе.	Scenario finished: the owner of resource “{}” denied access.
+Шаг {n}: либо дата, либо «Убрать срок» — не вместе.	Step {n}: either a date or “Remove expiry”, not both.
+Шаг {n}: параметр «{}» задаётся только значением, не полем формы или заявки.	Step {n}: parameter “{}” can only be a value, not a form or ticket field.
+Шаг {n}: сотрудник или значения шага берутся из формы или заявки — поставьте раньше шаг «Согласование» (второй инженер или руководитель, заданный значением). Без него заявитель сам выбирал бы, чью учётку или доступ менять.	Step {n}: the person or values come from the form or the ticket — add an “Approval” step before it (second engineer or a manager set as a value). Without it the requester would choose whose account or access to change.
+Шаг {n}: укажите дату или выберите «Убрать срок».	Step {n}: set a date or choose “Remove expiry”.
+Шаг затрагивает объектов: {n}, вместе с прежними шагами запуска — {} — больше порога, нужно согласование второго инженера.	The step affects {n} objects, {} together with earlier steps of the run — above the threshold, a second engineer must approve.
+в настройках Helpdesk обязателен код закрытия: укажите существующий код в шаге «Решить заявку» (новой версией сценария) или решите заявку вручную.	Helpdesk settings require a closure code: set an existing code in the “Resolve ticket” step (as a new scenario version) or resolve the ticket manually.
+нет связи с каталогом AD или базой: попытки исчерпаны. Нажмите «Продолжить», когда связь появится.	no connection to the AD directory or the database: attempts exhausted. Click “Continue” once the connection is back.
+ресурс «{}» изменён администратором: согласование владельца снято. Нажмите «Продолжить» — запрос уйдёт владельцу заново.	resource “{}” was changed by an administrator: the owner’s approval was withdrawn. Click “Continue” to send the request to the owner again.
+согласовать некому: нет другого инженера, кроме заявителя, запустившего и того, от чьего имени действует сценарий. Нажмите «Продолжить», когда он появится.	nobody can approve: there is no engineer other than the requester, the one who started it and the one the scenario acts for. Click “Continue” once there is one.
+согласовать некому: у согласующего нет действующей учётки в Pult, либо он сам заявитель, запустивший или сотрудник шагов сценария. Свяжите учётку и нажмите «Продолжить».	nobody can approve: the approver has no active Pult account, or is the requester, the one who started it or a person targeted by the scenario steps. Link the account and click “Continue”.
+уведомление не отправлено: получателей нет (проверьте, кому оно адресовано).	notification not sent: no recipients (check who it is addressed to).
+шаг завис: его задача не выполняется. Нажмите «Продолжить» — сделанное не повторится.	the step is stuck: its job is not running. Click “Continue” — what was done will not be repeated.

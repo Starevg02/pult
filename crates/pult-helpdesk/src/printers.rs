@@ -260,7 +260,7 @@ fn clean(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-async fn build(core: &Core, check: bool) -> ApiResult<PrinterTable> {
+async fn build(core: &Core, check: bool, grants: &pult_core::rbac::Grants) -> ApiResult<PrinterTable> {
     let has_type: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM asset_types WHERE code = $1)")
         .bind(TYPE_CODE)
         .fetch_one(&core.db)
@@ -326,7 +326,7 @@ async fn build(core: &Core, check: bool) -> ApiResult<PrinterTable> {
     servers.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let mut orphan_queues = reconcile(&mut rows, queues);
     let mut checked = false;
-    if check && let Some(g) = Groups::open(core).await? {
+    if check && let Some(g) = Groups::open(core, grants).await? {
         // Все группы — одним подключением к DC: группа из карточки (DN) или предлагаемое имя.
         let asks: Vec<(usize, bool, String)> = rows
             .iter()
@@ -454,7 +454,7 @@ async fn list_printers(
     if !can_view(&user) {
         return Err(ApiError::Forbidden);
     }
-    Ok(Json(build(&core, q.check).await?))
+    Ok(Json(build(&core, q.check, &user.grants).await?))
 }
 
 /// Столбцы выгрузки — латиницей: её читают скрипты (`deploy/ad/new-printer-groups.ps1`).
@@ -490,7 +490,7 @@ async fn export_printers(State(core): State<Core>, user: CurrentUser) -> Result<
     if !can_view(&user) {
         return Err(ApiError::Forbidden);
     }
-    let t = build(&core, false).await?;
+    let t = build(&core, false, &user.grants).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8"),

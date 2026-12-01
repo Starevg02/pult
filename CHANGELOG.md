@@ -14,6 +14,33 @@ automatically.
 
 ### Русский
 
+**Сценарии робота исполнения** (ADR-0008, этап Р2)
+
+- **«Сценарии робота»** (право `helpdesk.scenario.manage`, по умолчанию — суперадминистратор): шаги без кода —
+  создать учётку AD по профилю, включить, отключить, срок действия, атрибуты, группы, выдать и забрать доступ,
+  согласование (руководитель, владелец ресурса, второй инженер), пункт чек-листа, уведомление, ожидание даты,
+  проверка ПК по инвентаризации, решение заявки. Параметры — поля заявки, поля формы каталога услуг (новые типы
+  полей «Дата» и «Сотрудник») или константы; типы проверяются при сохранении. Изменённые шаги — новая версия,
+  начатые запуски идут по своей. Предпросмотр по номеру заявки ничего не пишет.
+- **Запуск:** из карточки заявки (право `helpdesk.scenario.run` — инженер, суперадминистратор), шаблоном, формой
+  каталога услуг («Сценарий при создании заявки») и действием правила «Запустить сценарий».
+- **Робот действует от имени человека** (запустившего, автора версии или нажавшего «Продолжить») — с
+  пересечением прав роли «Робот» и этого человека. Для операций AD сверх групп добавьте роли «Робот» нужные
+  разрешения `directory.*`; предпросмотр предупредит, чего не хватает.
+- **Выполнение:** каждый шаг — своя задача очереди со своим ключом, повторная доставка ничего не повторяет;
+  ожидания задачу не держат. Ошибка останавливает сценарий: видно, что сделано и что нет, — «Продолжить» с места
+  остановки или «Отменить сценарий». «Остановить робота» замораживает и сценарии, лимит в час — общий с выдачей
+  доступа. Шаг больше «Порога массового шага» (по умолчанию 10 объектов) ждёт согласования второго инженера.
+- **Временный пароль** новой учётки один раз видит исполнитель пункта «Выдать ПК и пароль», пока пункт не
+  выполнен; пароль учётки робота хранится 14 дней. В ленту и письма он не попадает.
+- **Защита от заявителя:** сотрудник шага AD или доступа из формы или заявки — только после шага «Согласование»
+  (кроме выдачи доступа самому заявителю); получатели и согласующие — только константы; выдача доступа — всегда
+  через владельца ресурса, после его согласования робот выдаёт сразу; свою учётку через робота не поменять;
+  заявитель, запустивший и сотрудники шагов не согласуют. Порог массового шага — на весь запуск, лимит в час — по
+  операциям. Автозапуск — один раз на заявку, правилом — только при создании.
+- Ошибки AD в ленте и операциях — без внутренних подробностей каталога.
+- Миграция `20261208000000_scenarios.sql`. Подробно — `docs/scenarios.md`.
+
 **Робот исполнения: выдача и отзыв доступа** (ADR-0008, этап Р1)
 
 - **Типы ресурсов доступа:** группа AD, принтер (группа `PRN-…`), папка (путь и группа), программа (группа и
@@ -130,6 +157,34 @@ automatically.
   права на OU для групп — см. `docs/directory.md`.
 
 ### English
+
+**Execution robot scenarios** (ADR-0008, stage R2)
+
+- **"Robot scenarios"** (permission `helpdesk.scenario.manage`, superadmin by default): code-free steps — create an AD
+  account from a profile, enable, disable, expiration, attributes, groups, grant and revoke access, approval
+  (manager, resource owner, second engineer), checklist item, notification, wait for a date, PC check against the
+  inventory, resolve the ticket. Parameters come from ticket fields, service catalog form fields (new field types
+  "Date" and "Employee") or constants; types are checked on save. Changed steps make a new version; runs already
+  started keep theirs. The preview by ticket number writes nothing.
+- **Start:** from the ticket card (permission `helpdesk.scenario.run` — engineer, superadmin), by template, by service
+  catalog form ("Scenario when the ticket is created") and by the rule action "Run scenario".
+- **The robot acts on behalf of a person** (who started it, the version author, or who clicked "Continue") — with the
+  intersection of the "Robot" role and that person's permissions. For AD operations beyond groups, add the needed
+  `directory.*` permissions to the "Robot" role; the preview warns about what is missing.
+- **Execution:** each step is its own queue job with its own key, so redelivery repeats nothing; waits do not hold a
+  job. An error stops the scenario and shows what is done and what is not — "Continue" from where it stopped or
+  "Cancel scenario". "Stop the robot" freezes scenarios too; the hourly limit is shared with access grants. A step
+  above the "Bulk step threshold" (10 objects by default) waits for a second engineer's approval.
+- **The temporary password** of a new account is shown once to the assignee of the "Hand over the PC and password"
+  item while the item is open; a robot account's password is kept for 14 days. It never goes to the feed or email.
+- **Protection from the requester:** an AD or access step whose person comes from the form or the ticket needs an
+  earlier "Approval" step (except granting access to the requester); recipients and approvers are values only;
+  access is always approved by the resource owner and granted by the robot right after that; nobody changes their
+  own account through the robot; the requester, the starter and the persons of the steps cannot approve. The bulk
+  threshold applies to the whole run, the hourly limit counts operations. An automatic start happens once per
+  ticket; a rule can start a scenario only on creation.
+- AD errors in the feed and operations no longer show internal directory details.
+- Migration `20261208000000_scenarios.sql`. Details: `docs/scenarios.md`.
 
 **Access robot: granting and revoking access** (ADR-0008, stage R1)
 
@@ -249,6 +304,28 @@ automatically.
   rights on the group OUs — see `docs/directory.md`.
 
 ### 中文
+
+**执行机器人场景**（ADR-0008，阶段 R2）
+
+- **“机器人场景”**（权限 `helpdesk.scenario.manage`，默认超级管理员）：无需代码的步骤——按配置文件创建 AD 账户、
+  启用、禁用、有效期、属性、组、授予和收回访问、审批（主管、资源负责人、第二位工程师）、检查清单事项、通知、
+  等待日期、按资产清单检查电脑、解决工单。参数来自工单字段、服务目录表单字段（新增字段类型“日期”和“员工”）或
+  常量，保存时检查类型。修改步骤生成新版本，已开始的运行沿用原版本。按工单编号预览不写入任何内容。
+- **启动：**从工单卡片（权限 `helpdesk.scenario.run`——工程师、超级管理员）、通过模板、服务目录表单（“创建工单时
+  运行的场景”）以及规则动作“运行场景”。
+- **机器人代表某人执行**（启动者、版本作者或点击“继续”的人），权限为“机器人”角色与此人权限的交集。组以外的 AD
+  操作需为“机器人”角色添加相应的 `directory.*` 权限；预览会提示缺少的权限。
+- **执行：**每个步骤是独立的队列任务并有自己的键，重复投递不会重复执行；等待不占用任务。出错时场景停止并显示已完成
+  和未完成的内容——“继续”从停止处继续，或“取消场景”。“停止机器人”同样冻结场景；每小时限额与访问授予共用。
+  超过“批量步骤阈值”（默认 10 个对象）的步骤需等待第二位工程师审批。
+- 新账户的**临时密码**在事项未完成时仅向“交付电脑和密码”事项的执行人显示一次；机器人创建的账户密码保留 14 天。
+  不会进入动态或邮件。
+- **防范申请人：**员工取自表单或工单的 AD 或访问步骤，之前必须有“审批”步骤（为申请人本人授予访问除外）；收件人和
+  审批人只能是固定值；访问始终由资源负责人审批，批准后机器人立即授予；任何人都不能通过机器人修改自己的账户；申请人、
+  启动者和步骤涉及的员工不能审批。批量阈值按整个运行计算，每小时限额按操作计算。自动启动每个工单只发生一次；规则只能
+  在创建时启动场景。
+- 动态和操作中的 AD 错误不再显示目录内部细节。
+- 迁移 `20261208000000_scenarios.sql`。详见 `docs/scenarios.md`。
 
 **执行机器人：授予和收回访问**（ADR-0008，阶段 R1）
 

@@ -465,20 +465,28 @@ async fn update_resource(
     .await
     .map_err(unique_name)?;
     // Владелец согласовывал конкретную группу: сменилась группа или тип — прежнее согласование не действует.
-    // Шаг выдачи, который робот ещё не начал, снимается вместе с ним.
+    // Шаг выдачи, который робот ещё не начал, снимается вместе с ним; шаг сценария с таким запросом
+    // останавливается с ошибкой — «Продолжить» отправит запрос владельцу заново.
     let mut reset = 0;
     if before.group_dn != b.group_dn || before.kind != b.kind || before.extension_id != b.extension_id {
-        let tickets: Vec<Uuid> = sqlx::query_scalar(
+        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "UPDATE access_requests SET status = 'new', approver_id = NULL, decided_by = NULL, decided_at = NULL,
                     decision_comment = NULL, pending = NULL
               WHERE resource_id = $1 AND status IN ('pending', 'approved') AND operation_id IS NULL
                 AND dispatched_at IS NULL
-              RETURNING ticket_id",
+              RETURNING id, ticket_id",
         )
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
-        reset = tickets.len();
+        reset = rows.len();
+        let mut tickets = Vec::with_capacity(rows.len());
+        for (req, t) in rows {
+            crate::scenario::on_access(&mut tx, req).await?;
+            if !tickets.contains(&t) {
+                tickets.push(t);
+            }
+        }
         let body = tr_to(
             lang,
             "Ресурс изменён администратором (группа или тип): согласование снято, отправьте запрос владельцу заново.",
@@ -613,6 +621,17 @@ async fn request_view(ex: impl sqlx::PgExecutor<'_>, id: Uuid) -> ApiResult<Acce
     Ok(sqlx::query_as(&format!("{REQ_VIEW} WHERE q.id = $1")).bind(id).fetch_one(ex).await?) // SAFE: константа
 }
 
+/// Запросы с отметками «есть на ПК сотрудника» (проверка инвентаризации шагом сценария).
+pub(crate) async fn views(core: &Core, ids: &[Uuid]) -> ApiResult<Vec<AccessRequestView>> {
+    let mut v: Vec<AccessRequestView> =
+        sqlx::query_as(&format!("{REQ_VIEW} WHERE q.id = ANY($1) ORDER BY q.created_at")) // SAFE: константа
+            .bind(ids)
+            .fetch_all(&core.db)
+            .await?;
+    on_pc(core, &mut v).await?;
+    Ok(v)
+}
+
 /// Запрос с отметками «есть на ПК сотрудника».
 async fn view(core: &Core, id: Uuid) -> ApiResult<AccessRequestView> {
     let mut v = [request_view(&core.db, id).await?];
@@ -706,10 +725,12 @@ async fn ticket_access(
     Path(number): Path<i64>,
 ) -> ApiResult<Json<Option<AccessRequestView>>> {
     let t = visible(&core, &Who::from_user(&user), number).await?;
-    let id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM access_requests WHERE ticket_id = $1")
-        .bind(t.id)
-        .fetch_optional(&core.db)
-        .await?;
+    // Запрос формы «Запрос доступа» (запросы шагов сценария показывает панель сценария).
+    let id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM access_requests WHERE ticket_id = $1 AND scenario_step_id IS NULL")
+            .bind(t.id)
+            .fetch_optional(&core.db)
+            .await?;
     Ok(Json(match id {
         Some(id) => Some(redacted(&user, view(&core, id).await?)),
         None => None,
@@ -717,7 +738,7 @@ async fn ticket_access(
 }
 
 /// Владельцу: колокольчик и письмо «нужно согласование».
-async fn ask_owner(
+pub(crate) async fn ask_owner(
     tx: &mut Transaction<'_, Postgres>,
     t: &T,
     owner: Uuid,
@@ -762,7 +783,8 @@ async fn send_for_approval(
     let t = tickets::lock(&mut tx, number, &who).await?;
     let row: Option<(Uuid, String, Uuid, String, bool)> = sqlx::query_as(
         "SELECT q.id, q.status, r.owner_id, r.name, r.is_active FROM access_requests q
-           JOIN access_resources r ON r.id = q.resource_id WHERE q.ticket_id = $1 FOR UPDATE OF q",
+           JOIN access_resources r ON r.id = q.resource_id
+          WHERE q.ticket_id = $1 AND q.scenario_step_id IS NULL FOR UPDATE OF q",
     )
     .bind(t.id)
     .fetch_optional(&mut *tx)
@@ -852,14 +874,17 @@ async fn decide(
     let c = notify::ctx(&core).await?;
     let lang = l10n::default_lang(&core.db).await;
     let mut tx = core.db.begin().await?;
-    let row: Option<(Uuid, String, Option<Uuid>, String, bool)> = sqlx::query_as(
-        "SELECT q.ticket_id, q.status, q.approver_id, r.name, r.is_active FROM access_requests q
+    type DecideRow = (Uuid, String, Option<Uuid>, String, bool, Option<Uuid>);
+    let row: Option<DecideRow> = sqlx::query_as(
+        "SELECT q.ticket_id, q.status, q.approver_id, r.name, r.is_active, q.scenario_step_id FROM access_requests q
            JOIN access_resources r ON r.id = q.resource_id WHERE q.id = $1 FOR UPDATE OF q",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((ticket, status, approver, resource, active)) = row else { return Err(ApiError::NotFound) };
+    let Some((ticket, status, approver, resource, active, scenario_step)) = row else {
+        return Err(ApiError::NotFound);
+    };
     if approver.is_none() || approver != user.person_id {
         return Err(ApiError::Forbidden);
     }
@@ -900,9 +925,13 @@ async fn decide(
         notify::to_user(&mut tx, u, "helpdesk.approval_decided", &t, &m, &c).await?;
     }
     let s: robot::RobotSettings = settings::load(&mut *tx).await?;
-    let auto = b.approve && s.auto_grant;
+    // Запрос шага сценария выдаёт робот сразу после согласования: сценарий для этого и запущен.
+    let auto = b.approve && (s.auto_grant || scenario_step.is_some());
     if auto {
         robot::queue(&mut tx, id, Step::Grant, Some(user.user_id), json!({"auto": true})).await?;
+    } else if scenario_step.is_some() {
+        // Отказ: шаг сценария узнаёт о нём сразу.
+        crate::scenario::on_access(&mut tx, id).await?;
     }
     tickets::audit_rec(
         &mut tx,
@@ -1259,7 +1288,8 @@ async fn execute_access(
     let row: Option<ExecRow> = sqlx::query_as(
         "SELECT q.id, q.status, q.person_id, r.kind, r.name, r.group_dn, r.is_active, q.operation_id,
                 (SELECT o.status FROM directory_operations o WHERE o.id = q.operation_id) AS operation_status, q.pending
-           FROM access_requests q JOIN access_resources r ON r.id = q.resource_id WHERE q.ticket_id = $1",
+           FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
+          WHERE q.ticket_id = $1 AND q.scenario_step_id IS NULL",
     )
     .bind(t.id)
     .fetch_optional(&core.db)
@@ -1476,9 +1506,15 @@ fn outcome(v: &OperationView) -> String {
         ("user.disable", false) => format!("Учётка {login} уже была отключена, AD не меняли."),
         ("user.create", _) => {
             let dn = v.created_dn.as_deref().unwrap_or(&v.target_dn);
-            let mut text = format!(
-                "Учётка {login} создана в AD ({dn}) и включена, при входе нужно сменить пароль. Временный пароль — у запросившего."
-            );
+            let mut text = if v.robot {
+                format!(
+                    "Учётка {login} создана в AD ({dn}) и включена, при входе нужно сменить пароль. Временный пароль один раз покажется исполнителю пункта «Выдать ПК и пароль»."
+                )
+            } else {
+                format!(
+                    "Учётка {login} создана в AD ({dn}) и включена, при входе нужно сменить пароль. Временный пароль — у запросившего."
+                )
+            };
             // Согласовали другой логин (его заняли до записи) — об этом в заявке.
             let approved = v.params.as_ref().and_then(|p| p.pointer("/create/approved/login")).and_then(|x| x.as_str());
             if let Some(a) = approved.filter(|a| *a != login.as_str()) {
@@ -1608,6 +1644,8 @@ pub(crate) async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
             robot::complete(&mut tx, req, step, seq, o, lang, &c).await?;
         }
     }
+    // Операция шага сценария: шаг проверит итог своей задачей.
+    crate::scenario::on_operation(&mut tx, &key).await?;
     tx.commit().await?;
     Ok(())
 }

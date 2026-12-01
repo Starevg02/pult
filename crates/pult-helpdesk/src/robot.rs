@@ -42,7 +42,7 @@ pub const JOB: &str = "helpdesk.access_robot";
 /// Вебхук расширению внешнего ресурса.
 pub const WEBHOOK_JOB: &str = "helpdesk.access_webhook";
 /// Один разбор очереди за раз.
-const LOCK: i64 = 7231010;
+pub(crate) const LOCK: i64 = 7231010;
 /// Токен ответа расширения.
 pub const TOKEN_PREFIX: &str = "pult_acc_";
 /// Шагов за один проход задачи.
@@ -68,18 +68,25 @@ pub struct RobotSettings {
     /// «Остановить робота»: очередь заморожена.
     #[serde(default)]
     pub stopped: bool,
-    /// Не больше шагов (выдать или забрать) в час.
+    /// Не больше шагов (выдать или забрать, шаги сценариев с операциями AD) в час.
     #[serde(default = "default_limit")]
     pub max_per_hour: u32,
+    /// Шаг сценария, который затрагивает больше объектов (групп, ресурсов), ждёт отдельного согласования.
+    #[serde(default = "default_mass")]
+    pub mass_threshold: u32,
 }
 
 fn default_limit() -> u32 {
     30
 }
 
+fn default_mass() -> u32 {
+    10
+}
+
 impl Default for RobotSettings {
     fn default() -> Self {
-        Self { auto_grant: false, stopped: false, max_per_hour: default_limit() }
+        Self { auto_grant: false, stopped: false, max_per_hour: default_limit(), mass_threshold: default_mass() }
     }
 }
 
@@ -94,6 +101,8 @@ pub struct RobotSettingsInput {
     pub auto_grant: bool,
     #[serde(default = "default_limit")]
     pub max_per_hour: u32,
+    #[serde(default = "default_mass")]
+    pub mass_threshold: u32,
 }
 
 /// Шаг выдачи.
@@ -288,10 +297,14 @@ async fn status(core: &Core) -> ApiResult<RobotStatus> {
     Ok(RobotStatus { settings: s, queued, running, last_hour, failed, recent })
 }
 
-async fn used_last_hour(ex: impl sqlx::PgExecutor<'_>) -> Result<i64, sqlx::Error> {
+/// Действия робота за последний час: выдача и отзыв доступа и операции AD сценариев (каждая операция —
+/// одно действие, шаг на 30 групп — 30) — лимит общий.
+pub(crate) async fn used_last_hour(ex: impl sqlx::PgExecutor<'_>) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT count(*) FROM access_events
-          WHERE robot AND action IN ('grant', 'revoke') AND created_at > now() - interval '1 hour'",
+        "SELECT (SELECT count(*) FROM access_events
+                  WHERE robot AND action IN ('grant', 'revoke') AND created_at > now() - interval '1 hour')
+              + (SELECT count(*) FROM directory_operations
+                  WHERE robot AND idempotency_key LIKE 'robot:scn:%' AND created_at > now() - interval '1 hour')",
     )
     .fetch_one(ex)
     .await
@@ -318,11 +331,19 @@ async fn put_robot(
     if !(1..=1000).contains(&b.max_per_hour) {
         return Err(ApiError::bad_request("invalid_settings", "Лимит робота — от 1 до 1000 шагов в час."));
     }
+    if !(1..=1000).contains(&b.mass_threshold) {
+        return Err(ApiError::bad_request("invalid_settings", "Порог массового шага — от 1 до 1000 объектов."));
+    }
     let mut tx = core.db.begin().await?;
     // Под блокировкой очереди: одновременное «Остановить» не потеряется.
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK).execute(&mut *tx).await?;
     let before: RobotSettings = settings::load(&mut *tx).await?;
-    let b = RobotSettings { auto_grant: b.auto_grant, max_per_hour: b.max_per_hour, stopped: before.stopped };
+    let b = RobotSettings {
+        auto_grant: b.auto_grant,
+        max_per_hour: b.max_per_hour,
+        mass_threshold: b.mass_threshold,
+        stopped: before.stopped,
+    };
     settings::save(&mut *tx, &b, Some(user.user_id)).await?;
     audit::record(
         &mut *tx,
@@ -527,6 +548,8 @@ struct Queued {
     person_id: Option<Uuid>,
     decided_by: Option<Uuid>,
     is_active: bool,
+    /// Шаг сценария: робот действует от имени этого пользователя (пересечение прав).
+    on_behalf_of: Option<Uuid>,
     /// Отзыв — тем путём, которым выдано (`granted_*`), а не по текущему ресурсу.
     kind: String,
     name: String,
@@ -569,7 +592,7 @@ async fn dispatch_one(core: &Core, lang: Lang, c: &Ctx) -> ApiResult<bool> {
     }
     let row: Option<Queued> = sqlx::query_as(&format!(
         "SELECT q.id, q.ticket_id, t.number, t.status AS ticket_status, q.status, q.pending, q.step_seq, q.person_id,
-                q.decided_by, r.is_active, r.name, {STEP_PATH}
+                q.decided_by, r.is_active, q.on_behalf_of, r.name, {STEP_PATH}
            FROM access_requests q
            JOIN access_resources r ON r.id = q.resource_id
            JOIN tickets t ON t.id = q.ticket_id
@@ -689,11 +712,17 @@ async fn dispatch_group(
         ticket_id: Some(q.ticket_id),
         checklist_item_id: None,
         idempotency_key: robot_key(q.id, step, q.step_seq),
-        own_allowed: true,
+        // Обычный запрос согласован владельцем ресурса — можно и свою учётку. Запрос сценария робот выполняет от
+        // имени запустившего: его собственную учётку так не поменять.
+        own_allowed: q.on_behalf_of.is_none(),
     };
     // Операция — в своей транзакции; запрос заблокирован до записи `dispatched_at`, поэтому итог операции
     // (`access::follow_up`) подождёт её и найдёт запрос по ключу.
-    match ops::request_robot(core, n).await {
+    let requested = match q.on_behalf_of {
+        Some(u) => ops::request_robot_for(core, u, n).await,
+        None => ops::request_robot(core, n).await,
+    };
+    match requested {
         Ok(op) => {
             sqlx::query(
                 "UPDATE access_requests SET dispatched_at = now(),
@@ -969,6 +998,8 @@ pub(crate) async fn complete(
         }
     }
     tickets::ping(tx, &t).await?;
+    // Запрос шага сценария: шаг проверит итог своей задачей.
+    crate::scenario::on_access(tx, req).await?;
     Ok(true)
 }
 

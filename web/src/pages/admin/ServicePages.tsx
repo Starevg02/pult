@@ -21,6 +21,7 @@ import {
   type RelationType,
   type ResponseTemplate,
   type Rule,
+  type Scenario,
   type Site,
   type SlaPolicy,
   type SpecialDay,
@@ -28,13 +29,15 @@ import {
   type Webhook,
 } from "../../api/client";
 import { formatDate } from "../../format";
-import { useMe } from "../../session";
+import { can, useMe } from "../../session";
 import { Badge, Button, Card, CopyButton, Dialog, Empty, ErrorBox, Field, Input, PageHeader, Select, Spinner } from "../../ui";
 import { fullName } from "../phonebookUtil";
 import { useGroups } from "../helpdesk/cardUtil";
 import { dyn, PRIORITIES } from "../helpdesk/helpdeskUtil";
 import { PersonPicker } from "../helpdesk/NewTicketPage";
 import { TicketLink } from "../helpdesk/parts";
+import { ScenarioLink } from "../helpdesk/scenarios";
+import { SCENARIO_MANAGE } from "../helpdesk/scenarioUtil";
 import { LifecycleEditor } from "../assets/CmdbParts";
 
 const DAYS = [1, 2, 3, 4, 5, 6, 7];
@@ -414,7 +417,7 @@ function GroupDialog({ value, onClose }: { value: Group | "new"; onClose: () => 
 const TRIGGERS = ["created", "updated", "commented", "sla_warning", "sla_breached"] as const;
 const FIELDS = ["text", "title", "description", "comment", "category_id", "site_id", "priority", "status", "channel", "line", "requester_vip", "requester_department", "assignee_id", "group_id"] as const;
 const OPS = ["contains", "not_contains", "equals", "not_equals", "is_empty", "not_empty"] as const;
-const ACTIONS = ["set_category", "set_priority", "set_site", "set_line", "set_group", "assign", "add_note", "notify", "add_watcher"] as const;
+const ACTIONS = ["set_category", "set_priority", "set_site", "set_line", "set_group", "assign", "add_note", "notify", "add_watcher", "run_scenario"] as const;
 
 type Cond = { field: string; op: string; value: string };
 type Act = { type: string; value: string };
@@ -426,6 +429,7 @@ function ValueInput({ kind, value, onChange }: { kind: string; value: string; on
   const sites = useQuery({ queryKey: ["sites"], queryFn: () => ok<Site[]>(api.GET("/api/sites")), enabled: kind === "site" });
   const groups = useGroups(kind === "group");
   const engineers = useEngineers();
+  const scenarios = useQuery({ queryKey: ["admin-scenarios"], queryFn: () => ok<Scenario[]>(api.GET("/api/admin/helpdesk/scenarios")), enabled: kind === "scenario" });
   const [pick, setPick] = useState(false);
   const opts: { id: string; name: string }[] | null =
     kind === "category"
@@ -440,12 +444,14 @@ function ValueInput({ kind, value, onChange }: { kind: string; value: string; on
               ? (engineers.data ?? []).map((e) => ({ id: e.user_id, name: e.name }))
               : kind === "priority"
                 ? PRIORITIES.map((p) => ({ id: p, name: dyn(t, `helpdesk.priority.${p}`) }))
-                : kind === "line"
-                  ? [
-                      { id: "l1", name: "L1" },
-                      { id: "l2", name: "L2" },
-                    ]
-                  : null;
+                : kind === "scenario"
+                  ? (scenarios.data ?? []).filter((s) => s.is_active || s.id === value)
+                  : kind === "line"
+                    ? [
+                        { id: "l1", name: "L1" },
+                        { id: "l2", name: "L2" },
+                      ]
+                    : null;
   if (kind === "person")
     return pick ? (
       <PersonPicker value={null} onPick={(p: Person | null) => { if (p) onChange(p.id); setPick(false); }} />
@@ -468,11 +474,13 @@ function ValueInput({ kind, value, onChange }: { kind: string; value: string; on
 
 const condKind = (f: string) => (f === "category_id" ? "category" : f === "site_id" ? "site" : f === "group_id" ? "group" : f === "assignee_id" ? "engineer" : f === "priority" ? "priority" : f === "line" ? "line" : "text");
 const actKind = (a: string) =>
-  ({ set_category: "category", set_priority: "priority", set_site: "site", set_line: "line", set_group: "group", assign: "engineer", notify: "user", add_watcher: "person" })[a] ?? "text";
+  ({ set_category: "category", set_priority: "priority", set_site: "site", set_line: "line", set_group: "group", assign: "engineer", notify: "user", add_watcher: "person", run_scenario: "scenario" })[a] ?? "text";
 
 function RuleDialog({ value, onClose }: { value: Rule | "new"; onClose: () => void }) {
   const { t } = useTranslation();
   const r = value === "new" ? null : value;
+  // Запуск сценария правилом настраивает тот, кто ведёт сценарии: сценарий действует от имени автора.
+  const manage = can(useMe().data, SCENARIO_MANAGE);
   const [f, setF] = useState({
     name: r?.name ?? "",
     trigger: r?.trigger ?? "created",
@@ -538,7 +546,7 @@ function RuleDialog({ value, onClose }: { value: Rule | "new"; onClose: () => vo
           {f.actions.map((a, i) => (
             <div key={i} className="mb-1 grid gap-2 md:grid-cols-[1fr_2fr_auto]">
               <Select aria-label={t("svc.action")} value={a.type} onChange={(e) => act(i, { type: e.target.value, value: "" })}>
-                {ACTIONS.map((x) => (
+                {ACTIONS.filter((x) => x !== "run_scenario" || a.type === x || (manage && f.trigger === "created")).map((x) => (
                   <option key={x} value={x}>
                     {dyn(t, `svc.acts.${x}`)}
                   </option>
@@ -636,6 +644,8 @@ function TemplateDialog({ value, onClose }: { value: TicketTemplate | "new"; onC
     checklist: ((x?.checklist ?? []) as Item[]).map((i) => ({ title: i.title, is_required: i.is_required ?? true })),
     is_active: x?.is_active ?? true,
     sort: x?.sort ?? 0,
+    // Сохраняется как был, даже если его не видно (связывает тот, кто настраивает сценарии).
+    scenario_id: x?.scenario_id ?? null,
   });
   const action = useSave(["admin-templates", "templates"], onClose);
   const body = { ...f, category_id: f.category_id || null, group_id: f.group_id || null };
@@ -702,6 +712,7 @@ function TemplateDialog({ value, onClose }: { value: TicketTemplate | "new"; onC
             {t("svc.addItem")}
           </Button>
         </div>
+        <ScenarioLink value={f.scenario_id} onChange={(v) => setF({ ...f, scenario_id: v })} />
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> {t("admin.helpdesk.active")}
         </label>

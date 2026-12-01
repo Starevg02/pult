@@ -22,6 +22,7 @@ export const adminGroups = [
       { to: "/admin/change-rules", key: "changeRules", perm: "helpdesk.admin", module: "helpdesk" },
       { to: "/admin/access-resources", key: "accessResources", perm: "helpdesk.access.resources", module: "helpdesk" },
       { to: "/admin/access-robot", key: "accessRobot", perm: "helpdesk.access.resources", module: "helpdesk" },
+      { to: "/admin/scenarios", key: "scenarios", perm: "helpdesk.scenario.manage", module: "helpdesk" },
       { to: "/admin/printers", key: "printers", perm: "helpdesk.assets.manage", module: "helpdesk" },
     ],
   },

@@ -301,7 +301,10 @@
         "access_granted": "Access granted",
         "access_revoked": "Access revoked",
         "access_expiring": "Access is expiring",
-        "access_failed": "The robot could not grant or revoke access"
+        "access_failed": "The robot could not grant or revoke access",
+        "scenario": "Robot scenario on a ticket",
+        "scenario_approval": "A scenario step awaits approval",
+        "scenario_published": "A scenario with AD or access steps was published"
       },
       "system": {
         "backup_failed": "Backup failed"
@@ -352,7 +355,8 @@
       "chats": "Messages",
       "extensions": "Extensions",
       "accessRobot": "Access robot",
-      "printers": "Printers and groups"
+      "printers": "Printers and groups",
+      "scenarios": "Robot scenarios"
     },
     "ad": {
       "title": "Active Directory: sync",
@@ -633,7 +637,9 @@
       "to": "To",
       "reason": "Reason",
       "description": "Description for the service catalog",
-      "descriptionHint": "What belongs to this category, briefly, for employees."
+      "descriptionHint": "What belongs to this category, briefly, for employees.",
+      "typeDate": "Date",
+      "typePerson": "Employee"
     },
     "groups": {
       "work": "Requests",
@@ -666,7 +672,8 @@
       "assetTypes": "Equipment types and their fields for the asset register.",
       "integrations": "API tokens and webhooks for external systems.",
       "accessRobot": "Automatic granting after approval, stop button, hourly limit, recent actions.",
-      "printers": "Printers from Assets: queues, PRN-… groups, AD check, export."
+      "printers": "Printers from Assets: queues, PRN-… groups, AD check, export.",
+      "scenarios": "Robot steps on a ticket: AD accounts, access, approvals, checklist; started by template, form or rule."
     },
     "directory": {
       "title": "Active Directory: changes",
@@ -809,10 +816,12 @@
       "lastHour": "Last hour",
       "failed": "Failed",
       "autoGrant": "The robot grants access after approval",
-      "autoGrantHint": "When off, the robot grants only on \"Hand over to the robot\" in the ticket. Revoking (on request and on expiry) is always done by the robot.",
-      "maxPerHour": "Max steps per hour",
+      "autoGrantHint": "When off, the robot grants only on \"Hand over to the robot\" in the ticket. Revoking (on request and on expiry) is always done by the robot. Scenario requests are granted right after the owner approves, whatever this setting.",
+      "maxPerHour": "Max actions per hour",
       "recent": "Recent actions",
-      "recentEmpty": "The robot has not done anything yet."
+      "recentEmpty": "The robot has not done anything yet.",
+      "massThreshold": "Bulk step threshold, objects",
+      "massThresholdHint": "A scenario affecting more groups or resources since its last approval waits for a second engineer. The hourly limit counts every operation."
     },
     "printers": {
       "intro": "Printers from Assets with proposed queues and PRN-… groups. The groups are created by deploy/ad/new-printer-groups.ps1 from the export.",
@@ -1001,7 +1010,8 @@
       "change_submitted": "approval: {{state}}",
       "change_decision": "approver decision",
       "problem_linked": "linked to problem #{{number}}",
-      "problem_unlinked": "unlinked from problem #{{number}}"
+      "problem_unlinked": "unlinked from problem #{{number}}",
+      "scenario": "Scenario “{{name}}”: {{status}}"
     },
     "loginHelp": {
       "title": "Can't sign in",
@@ -1538,7 +1548,8 @@
       "assign": "Assign engineer",
       "add_note": "Internal note",
       "notify": "Notify",
-      "add_watcher": "Add watcher"
+      "add_watcher": "Add watcher",
+      "run_scenario": "Run scenario"
     },
     "toAssignee": "Assignee",
     "toSuperadmins": "Superadmins",
@@ -2857,5 +2868,161 @@
     "membersTooMany": "The group has more than 5000 direct members — membership is not shown.",
     "creating": "Creating group {{name}}",
     "createdWait": "The group opens here once the operation is done."
+  },
+  "scenario": {
+    "intro": "A scenario is a set of steps the robot performs on a ticket: AD operations, access grants, approvals, checklist items. The robot acts on behalf of whoever started it — only within the permissions shared with the “Robot” role.",
+    "new": "New scenario",
+    "empty": "No scenarios yet.",
+    "name": "Name",
+    "description": "Description",
+    "category": "Service catalog category",
+    "categoryHint": "Its form fields can be used as step parameters.",
+    "noCategory": "No category",
+    "active": "Enabled",
+    "inactive": "Disabled",
+    "version": "version {{n}}",
+    "runs": "runs: {{n}}",
+    "steps": "Steps",
+    "addStep": "Add step",
+    "stepTitle": "Step title",
+    "stepKind": "Step type",
+    "up": "Up",
+    "down": "Down",
+    "remove": "Remove step",
+    "deleteConfirm": "Delete the scenario?",
+    "versionHint": "Changed steps are saved as a new version; runs already started keep theirs.",
+    "placeholders": "Placeholders:",
+    "listHint": "One per line",
+    "attrsHint": "attribute=value, one per line",
+    "preview": "Preview",
+    "previewTicket": "Ticket number",
+    "previewHint": "What each step will do with this ticket's data. Nothing is changed.",
+    "mass": "Objects: {{n}} — above the threshold: the step will wait for a second engineer's approval",
+    "kind": {
+      "ad_create_user": "Create AD account from a profile",
+      "ad_enable": "Enable account",
+      "ad_disable": "Disable account",
+      "ad_account_expires": "Account expiration",
+      "ad_set_attributes": "Change attributes",
+      "ad_add_groups": "Add to groups",
+      "ad_remove_groups": "Remove from groups",
+      "access_grant": "Grant access",
+      "access_revoke": "Revoke access",
+      "approval": "Approval",
+      "checklist": "Checklist item",
+      "notify": "Notification",
+      "wait_date": "Wait for a date",
+      "inventory_check": "Check the PC against the inventory",
+      "resolve": "Resolve the ticket"
+    },
+    "param": {
+      "person": "Employee",
+      "last_name": "Last name",
+      "first_name": "First name",
+      "middle_name": "Middle name",
+      "profile": "Account profile",
+      "login": "Login",
+      "date": "Date",
+      "attributes": "Attributes",
+      "groups": "AD groups (DN)",
+      "resources": "Access resources",
+      "approver": "Approved by",
+      "manager": "Manager",
+      "resource": "Resource",
+      "text": "Text",
+      "title": "Item text",
+      "password": "New account password goes to the item's assignee",
+      "to": "To",
+      "role": "Role (code)",
+      "offset_days": "Offset, days",
+      "what": "What to check",
+      "never": "Remove expiry",
+      "closure_code": "Closure code"
+    },
+    "choice": {
+      "manager": "manager",
+      "resource_owner": "resource owner",
+      "engineer": "second engineer",
+      "requester": "requester",
+      "assignee": "ticket assignee",
+      "role": "role",
+      "printers": "printers",
+      "shortcuts": "folder shortcuts"
+    },
+    "src": {
+      "const": "value",
+      "field": "form field",
+      "ticket": "ticket field"
+    },
+    "ticketKey": {
+      "requester": "requester",
+      "room": "room",
+      "title": "subject",
+      "number": "number",
+      "created": "creation date"
+    },
+    "panel": "Robot scenarios",
+    "launch": "Run a scenario",
+    "choose": "Choose a scenario",
+    "start": "Run",
+    "started": "Scenario started",
+    "resume": "Continue",
+    "cancel": "Cancel scenario",
+    "cancelConfirm": "Cancel the scenario? Steps not yet done will not be performed; AD operations that have not started are cancelled; those already running will finish.",
+    "actingAs": "on behalf of: {{name}}",
+    "stoppedHint": "Fix the cause and click “Continue”: the scenario resumes where it stopped and does not repeat what is done.",
+    "status": {
+      "running": "running",
+      "waiting": "waiting",
+      "stopped": "stopped",
+      "failed": "failed",
+      "done": "completed",
+      "cancelled": "cancelled"
+    },
+    "stepStatus": {
+      "pending": "ahead",
+      "queued": "queued",
+      "running": "running",
+      "waiting": "waiting",
+      "done": "done",
+      "failed": "error",
+      "skipped": "skipped",
+      "cancelled": "cancelled"
+    },
+    "feedStatus": {
+      "started": "started",
+      "resumed": "continued",
+      "cancelled": "cancelled",
+      "stopped": "stopped",
+      "failed": "failed",
+      "done": "completed"
+    },
+    "waitUntil": "waiting until {{date}}",
+    "approvalBy": {
+      "manager": "Approved by the manager: {{name}}",
+      "resource_owner": "Approved by the resource owner: {{name}}",
+      "engineer": "Approved by a second engineer",
+      "mass": "Bulk step: approved by a second engineer"
+    },
+    "decided": "Decision: {{name}}",
+    "approve": "Approve",
+    "reject": "Reject",
+    "comment": "Comment",
+    "showPassword": "Show temporary password",
+    "passwordOnce": "The password is shown only once — hand it to the employee. It must be changed at sign-in.",
+    "approvals": "Robot scenario steps",
+    "approvalsHint": "The robot is waiting for your decision to continue the scenario.",
+    "linkLabel": "Scenario when the ticket is created",
+    "linkNone": "No scenario",
+    "sourceLabel": "Value source",
+    "source": {
+      "manual": "manually",
+      "template": "by template",
+      "form": "by catalog form",
+      "rule": "by rule"
+    },
+    "passwordExpired": "The password has expired — reset it manually.",
+    "targetHint": "AD and access steps whose person or values come from the form or the ticket need an earlier “Approval” step (second engineer or a manager set as a value): otherwise the requester would choose whose account to change. Without approval you can only grant access to the requester — the resource owner still approves it, and the robot grants right after that even if automatic granting is off. Recipients, approvers and notification text are values only.",
+    "robotRoleHint": "By default the “Robot” role can only manage groups. Steps such as “Create account”, “Enable” or “Reset password” work once an administrator grants the “Robot” role the needed directory.* permissions in “Roles and permissions”."
   }
 }

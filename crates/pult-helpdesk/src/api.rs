@@ -94,6 +94,7 @@ where
             .merge(crate::reports::routes())
             .merge(crate::access::routes())
             .merge(crate::access_import::routes())
+            .merge(crate::scenario::routes())
             .merge(crate::printers::routes())
             .merge(crate::vault::routes())
             .merge(crate::assist::routes())
@@ -552,6 +553,26 @@ pub struct TicketDetail {
     pub is_requester: bool,
     pub is_watcher: bool,
     pub can_work: bool,
+    /// Сотрудники из ответов формы (поле «сотрудник»): id → ФИО.
+    pub people: std::collections::BTreeMap<String, String>,
+}
+
+/// ФИО сотрудников, выбранных в форме заявки: карточка показывает имя вместо id.
+async fn answer_people(db: &sqlx::PgPool, answers: &Value) -> ApiResult<std::collections::BTreeMap<String, String>> {
+    let ids: Vec<Uuid> = answers
+        .as_object()
+        .map(|m| m.values().filter_map(|v| v.as_str()?.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, trim(concat_ws(' ', last_name, first_name, middle_name)) FROM persons WHERE id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().filter(|(_, n)| !n.is_empty()).map(|(id, n)| (id.to_string(), n)).collect())
 }
 
 fn view(a: &AttachmentRow) -> AttachmentView {
@@ -737,7 +758,9 @@ async fn get_ticket(
         o.retain(|x| x.kind == "asset");
         (o, Vec::new())
     };
+    let people = answer_people(&core.db, &ticket.form_answers).await?;
     Ok(Json(TicketDetail {
+        people,
         objects,
         links,
         ticket,

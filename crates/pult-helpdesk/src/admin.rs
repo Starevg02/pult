@@ -48,10 +48,11 @@ pub struct Category {
     pub is_active: bool,
     pub sort: i32,
     pub version: i32,
+    /// Сценарий робота, который запускается заявкой из формы этой категории (ADR-0008, Р2).
+    pub scenario_id: Option<Uuid>,
 }
 
-const CATEGORY_COLS: &str =
-    "id, parent_id, code, name, description, kind, default_priority, form_schema, is_active, sort, version";
+const CATEGORY_COLS: &str = "id, parent_id, code, name, description, kind, default_priority, form_schema, is_active, sort, version, scenario_id";
 
 #[derive(Deserialize, IntoParams)]
 pub struct CategoryQuery {
@@ -96,6 +97,9 @@ pub struct CategoryInput {
     pub sort: i32,
     #[serde(default)]
     pub version: i32,
+    /// Сценарий при создании заявки из формы: связать может только тот, кто настраивает сценарии.
+    #[serde(default)]
+    pub scenario_id: Option<Uuid>,
 }
 
 fn validate_category(b: &CategoryInput) -> ApiResult<()> {
@@ -116,8 +120,8 @@ fn validate_category(b: &CategoryInput) -> ApiResult<()> {
         if f.key.trim().is_empty() || f.label.trim().is_empty() || !keys.insert(&f.key) {
             return Err(bad("У каждого поля формы — свой ключ и подпись.".into()));
         }
-        if !matches!(f.kind.as_str(), "text" | "select" | "bool") {
-            return Err(bad("Тип поля — text, select или bool.".into()));
+        if !matches!(f.kind.as_str(), "text" | "select" | "bool" | "date" | "person") {
+            return Err(bad("Тип поля — text, select, bool, date или person.".into()));
         }
         if f.kind == "select" && f.options.is_empty() {
             return Err(bad(format!("Укажите варианты поля «{}».", f.label)));
@@ -155,10 +159,12 @@ async fn create_category(
     user.require(&perm::ADMIN)?;
     validate_category(&b)?;
     check_parent(&core, None, b.parent_id).await?;
+    crate::scenario::check_link(&core, &user, None, b.scenario_id).await?;
     let c: Category = sqlx::query_as(&format!(
         // SAFE: константа
-        "INSERT INTO ticket_categories (parent_id, name, kind, default_priority, form_schema, is_active, sort, description)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {CATEGORY_COLS}"
+        "INSERT INTO ticket_categories (parent_id, name, kind, default_priority, form_schema, is_active, sort, description,
+                                        scenario_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {CATEGORY_COLS}"
     ))
     .bind(b.parent_id)
     .bind(b.name.trim())
@@ -168,6 +174,7 @@ async fn create_category(
     .bind(b.is_active)
     .bind(b.sort)
     .bind(b.description.trim())
+    .bind(b.scenario_id)
     .fetch_one(&core.db)
     .await?;
     audit::record(
@@ -192,8 +199,14 @@ async fn update_category(
     user.require(&perm::ADMIN)?;
     validate_category(&b)?;
     check_parent(&core, Some(id), b.parent_id).await?;
+    let before: Option<Uuid> = sqlx::query_scalar("SELECT scenario_id FROM ticket_categories WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&core.db)
+        .await?
+        .flatten();
+    crate::scenario::check_link(&core, &user, before, b.scenario_id).await?;
     let c: Option<Category> = sqlx::query_as(&format!( // SAFE: константа
-        "UPDATE ticket_categories SET parent_id = $3, name = $4, kind = $5, default_priority = $6, form_schema = $7, is_active = $8, sort = $9, description = $10, version = version + 1
+        "UPDATE ticket_categories SET parent_id = $3, name = $4, kind = $5, default_priority = $6, form_schema = $7, is_active = $8, sort = $9, description = $10, scenario_id = $11, version = version + 1
           WHERE id = $1 AND version = $2 RETURNING {CATEGORY_COLS}"
     ))
     .bind(id)
@@ -206,6 +219,7 @@ async fn update_category(
     .bind(b.is_active)
     .bind(b.sort)
     .bind(b.description.trim())
+    .bind(b.scenario_id)
     .fetch_optional(&core.db)
     .await?;
     let c = c.ok_or(ApiError::Conflict { current: json!({}) })?;

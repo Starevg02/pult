@@ -98,9 +98,12 @@ pub struct TicketTemplate {
     pub audience: String,
     pub is_active: bool,
     pub sort: i32,
+    /// Сценарий робота, который запускается при создании заявки по шаблону (ADR-0008, Р2).
+    pub scenario_id: Option<Uuid>,
 }
 
-const TPL_COLS: &str = "id, name, category_id, group_id, title, description, checklist, audience, is_active, sort";
+const TPL_COLS: &str =
+    "id, name, category_id, group_id, title, description, checklist, audience, is_active, sort, scenario_id";
 
 /// Шаблоны для формы заявки.
 #[utoipa::path(get, path = "/api/helpdesk/templates", tag = "helpdesk", responses((status = 200, body = Vec<TicketTemplate>)))]
@@ -138,6 +141,9 @@ pub struct TemplateInput {
     pub is_active: bool,
     #[serde(default = "hundred")]
     pub sort: i32,
+    /// Сценарий при создании заявки: связать может только тот, кто настраивает сценарии.
+    #[serde(default)]
+    pub scenario_id: Option<Uuid>,
 }
 
 fn yes() -> bool {
@@ -169,9 +175,11 @@ async fn create_template(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     user.require(&perm::ADMIN)?;
     check_template(&b)?;
+    crate::scenario::check_link(&core, &user, None, b.scenario_id).await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO ticket_templates (name, category_id, group_id, title, description, checklist, audience, is_active, sort)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        "INSERT INTO ticket_templates (name, category_id, group_id, title, description, checklist, audience, is_active, sort,
+                                       scenario_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
     )
     .bind(b.name.trim())
     .bind(b.category_id)
@@ -182,6 +190,7 @@ async fn create_template(
     .bind(&b.audience)
     .bind(b.is_active)
     .bind(b.sort)
+    .bind(b.scenario_id)
     .fetch_one(&core.db)
     .await?;
     rec(&core, &user, "helpdesk.template.create", "ticket_template", id).await?;
@@ -197,9 +206,15 @@ async fn update_template(
 ) -> ApiResult<StatusCode> {
     user.require(&perm::ADMIN)?;
     check_template(&b)?;
+    let before: Option<Uuid> = sqlx::query_scalar("SELECT scenario_id FROM ticket_templates WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&core.db)
+        .await?
+        .flatten();
+    crate::scenario::check_link(&core, &user, before, b.scenario_id).await?;
     let n = sqlx::query(
         "UPDATE ticket_templates SET name = $2, category_id = $3, group_id = $4, title = $5, description = $6, checklist = $7,
-                audience = $8, is_active = $9, sort = $10, updated_at = now() WHERE id = $1",
+                audience = $8, is_active = $9, sort = $10, scenario_id = $11, updated_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(b.name.trim())
@@ -211,6 +226,7 @@ async fn update_template(
     .bind(&b.audience)
     .bind(b.is_active)
     .bind(b.sort)
+    .bind(b.scenario_id)
     .execute(&core.db)
     .await?
     .rows_affected();

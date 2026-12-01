@@ -241,6 +241,48 @@ fn already_requested() -> ApiError {
     ApiError::bad_request("already_requested", "Для этого сотрудника уже запрошено создание учётки, оно не завершено.")
 }
 
+/// Кто запрашивает создание: человек или робот сценария от имени человека (ADR-0008, Р2). Робот действует в
+/// пределах пересечения прав роли «Робот» и прав этого человека; свою операцию человек не согласует.
+#[derive(Clone, Copy)]
+enum By<'a> {
+    User(&'a CurrentUser),
+    Robot { on_behalf: Uuid, grants: &'a Grants },
+}
+
+impl<'a> By<'a> {
+    fn user_id(self) -> Uuid {
+        match self {
+            By::User(u) => u.user_id,
+            By::Robot { on_behalf, .. } => on_behalf,
+        }
+    }
+
+    fn grants(self) -> &'a Grants {
+        match self {
+            By::User(u) => &u.grants,
+            By::Robot { grants, .. } => grants,
+        }
+    }
+
+    fn requester(self) -> Requester<'a> {
+        match self {
+            By::User(u) => Requester::User(u),
+            By::Robot { on_behalf, .. } => Requester::RobotFor(on_behalf),
+        }
+    }
+
+    fn actor(self) -> Actor {
+        match self {
+            By::User(u) => u.actor.clone(),
+            By::Robot { on_behalf, .. } => Actor { on_behalf_of: Some(on_behalf), ..Actor::default() },
+        }
+    }
+
+    fn robot(self) -> bool {
+        matches!(self, By::Robot { .. })
+    }
+}
+
 /// Пул контроллеров с учёткой чтения (предпросмотр и проверка имён при запросе).
 async fn reader(core: &Core) -> ApiResult<(DcPool, String)> {
     let Some(dom) = domain::current(&core.db).await? else {
@@ -252,7 +294,15 @@ async fn reader(core: &Core) -> ApiResult<(DcPool, String)> {
 }
 
 fn unavailable(e: AdError) -> ApiError {
-    ApiError::Unavailable { code: "ad_unavailable", message: e.to_string() }
+    tracing::warn!(error = %e, "создание учётки: нет связи с AD");
+    ApiError::Unavailable { code: "ad_unavailable", message: crate::group_ops::public_error(&e) }
+}
+
+/// Ошибка AD для ответа: подробности (имена контроллеров, диагностика AD) — только администратору каталога
+/// (`directory.manage`), остальным — общий текст с кодом LDAP; в журнал сервера — всегда целиком.
+fn ad_error(grants: &Grants, e: &AdError) -> String {
+    tracing::warn!(error = %e, "создание учётки: ошибка AD");
+    if grants.has(&perm::MANAGE) { e.to_string() } else { crate::group_ops::public_error(e) }
 }
 
 /// Проверить форму и собрать черновик (без имён, которые зависят от AD).
@@ -429,11 +479,14 @@ enum PickError {
     Msg(String),
 }
 
-impl From<PickError> for ApiError {
-    fn from(e: PickError) -> Self {
-        match e {
-            PickError::Ad(e @ AdError::Unavailable(_)) => unavailable(e),
-            PickError::Ad(e) => bad(e.to_string()),
+impl PickError {
+    fn into_api(self, grants: &Grants) -> ApiError {
+        match self {
+            PickError::Ad(e @ AdError::Unavailable(_)) => {
+                let message = ad_error(grants, &e);
+                ApiError::Unavailable { code: "ad_unavailable", message }
+            }
+            PickError::Ad(e) => bad(ad_error(grants, &e)),
             PickError::Msg(m) => bad(m),
         }
     }
@@ -459,7 +512,7 @@ async fn prepare(core: &Core, grants: &Grants, inp: &NewUserInput) -> ApiResult<
     let params = Params { create: Some(spec.clone()), ..Default::default() };
     ops::authorize(grants, &s, Kind::Create, &spec.dn, None, &params)?;
     let taken = reserved(&core.db, Uuid::nil()).await?;
-    let adjusted = pick_names(&pool, &mut spec, &taken).await?;
+    let adjusted = pick_names(&pool, &mut spec, &taken).await.map_err(|e| e.into_api(grants))?;
     Ok((spec, adjusted, s))
 }
 
@@ -484,18 +537,29 @@ pub(crate) async fn approvers(
 
 /// Предпросмотр: DN, логин, UPN, группы — без записи в AD.
 pub async fn preview(core: &Core, who: &CurrentUser, inp: &NewUserInput) -> ApiResult<CreatePreview> {
+    preview_for(core, &who.grants, who.user_id, who.user_id, inp).await
+}
+
+/// Предпросмотр с заданными правами — тот же, что у формы; сценарий показывает им, что создаст робот
+/// (права — пересечение роли «Робот» и прав запустившего). Лимит предпросмотров считается по смотрящему `viewer`.
+pub async fn preview_for(
+    core: &Core,
+    grants: &Grants,
+    user: Uuid,
+    viewer: Uuid,
+    inp: &NewUserInput,
+) -> ApiResult<CreatePreview> {
     if !pult_core::org::module_enabled(core, pult_core::org::Gated::Directory).await {
         return Err(ApiError::NotFound);
     }
-    if !preview_allowed(who.user_id) {
+    if !preview_allowed(viewer) {
         return Err(ApiError::TooManyRequests {
             message: "Слишком много предпросмотров. Повторите через минуту.".into(),
             retry_after_secs: 60,
         });
     }
-    let (spec, login_adjusted, s) = prepare(core, &who.grants, inp).await?;
-    let approver_missing =
-        s.create_requires_approval && approvers(&core.db, who.user_id, &perm::CREATE).await?.is_empty();
+    let (spec, login_adjusted, s) = prepare(core, grants, inp).await?;
+    let approver_missing = s.create_requires_approval && approvers(&core.db, user, &perm::CREATE).await?.is_empty();
     Ok(CreatePreview {
         display_name: spec.display(),
         dn: spec.dn,
@@ -513,8 +577,8 @@ pub async fn preview(core: &Core, who: &CurrentUser, inp: &NewUserInput) -> ApiR
 
 /// Сотрудник, с которым связать учётку: есть, не в архиве, без учётки; ФИО в форме — его ФИО (без учёта
 /// регистра, «ё» и лишних пробелов); запросивший вправе править сотрудника.
-async fn check_person(core: &Core, who: &CurrentUser, person: Uuid, inp: &NewUserInput) -> ApiResult<()> {
-    if !who.grants.has(&PERSON_EDIT) {
+async fn check_person(core: &Core, grants: &Grants, person: Uuid, inp: &NewUserInput) -> ApiResult<()> {
+    if !grants.has(&PERSON_EDIT) {
         return Err(ApiError::Forbidden);
     }
     let row: Option<(Option<Uuid>, bool, bool)> = sqlx::query_as(
@@ -541,6 +605,18 @@ async fn check_person(core: &Core, who: &CurrentUser, person: Uuid, inp: &NewUse
 
 /// Запросить создание учётки. Повтор с тем же ключом — та же операция; если она не удалась — продолжить её.
 pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> ApiResult<OperationView> {
+    request_as(core, By::User(who), r).await
+}
+
+/// Создание учётки роботом сценария от имени пользователя `on_behalf` (ADR-0008, Р2): то же согласование, та же
+/// проверка права и области; права — пересечение роли «Робот» и прав этого пользователя. Ключ — `robot:…`.
+/// Временный пароль покажется исполнителю пункта «Выдать ПК и пароль» ([`ops::reveal_robot`]).
+pub async fn request_robot(core: &Core, on_behalf: Uuid, r: CreateUserRequest) -> ApiResult<OperationView> {
+    let grants = rbac::robot_grants_for(&core.db, on_behalf).await?;
+    request_as(core, By::Robot { on_behalf, grants: &grants }, r).await
+}
+
+async fn request_as(core: &Core, by: By<'_>, r: CreateUserRequest) -> ApiResult<OperationView> {
     if !pult_core::org::module_enabled(core, pult_core::org::Gated::Directory).await {
         return Err(ApiError::NotFound);
     }
@@ -548,12 +624,12 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
     if !(8..=200).contains(&key.chars().count()) {
         return Err(bad("Ключ идемпотентности — от 8 до 200 символов."));
     }
-    if key.starts_with(ops::ROBOT_KEY_PREFIX) {
+    if key.starts_with(ops::ROBOT_KEY_PREFIX) != by.robot() {
         return Err(bad("Такой ключ идемпотентности зарезервирован."));
     }
-    if let Some(op) = ops::existing(core, Requester::User(who), key).await? {
+    if let Some(op) = ops::existing(core, by.requester(), key).await? {
         if op.kind == Kind::Create.code() && op.status == "failed" && op.approval.as_deref() != Some("rejected") {
-            return retry(core, who, op.id).await;
+            return retry_as(core, by, op.id).await;
         }
         return Ok(op);
     }
@@ -601,9 +677,9 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
         }
     }
     if let Some(p) = r.user.person_id {
-        check_person(core, who, p, &r.user).await?;
+        check_person(core, by.grants(), p, &r.user).await?;
     }
-    let (spec, _, s) = prepare(core, &who.grants, &r.user).await?;
+    let (spec, _, s) = prepare(core, by.grants(), &r.user).await?;
     let needs_approval = s.create_requires_approval;
     if r.user.person_id.is_none() {
         // Без сотрудника дубль не поймать по нему: то же ФИО в той же OU, ещё не завершено, — второй раз нельзя.
@@ -629,7 +705,7 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
         }
     }
     let mut tx = core.db.begin().await?;
-    let approvers = if needs_approval { approvers(&mut *tx, who.user_id, &perm::CREATE).await? } else { Vec::new() };
+    let approvers = if needs_approval { approvers(&mut *tx, by.user_id(), &perm::CREATE).await? } else { Vec::new() };
     if needs_approval && approvers.is_empty() {
         // Операция не должна молча висеть «на согласовании», которое некому дать.
         return Err(ApiError::bad_request("no_approver", NO_APPROVER));
@@ -640,8 +716,9 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
     let (status, approval) = if needs_approval { ("approval", Some("pending")) } else { ("queued", None) };
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO directory_operations (idempotency_key, kind, account_id, target_dn, ticket_id, checklist_item_id,
-                                           basis, requested_by, params, robot, status, approval, for_person_id)
-         VALUES ($1, 'user.create', NULL, $2, $3, $4, $5, $6, $7, false, $8, $9, $10)
+                                           basis, requested_by, params, robot, status, approval, for_person_id,
+                                           on_behalf_of)
+         VALUES ($1, 'user.create', NULL, $2, $3, $4, $5, $6, $7, $11, $8, $9, $10, $12)
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(key)
@@ -649,11 +726,13 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
     .bind(ticket_id)
     .bind(r.checklist_item_id)
     .bind(basis)
-    .bind(who.user_id)
+    .bind((!by.robot()).then(|| by.user_id()))
     .bind(&params)
     .bind(status)
     .bind(approval)
     .bind(r.user.person_id)
+    .bind(by.robot())
+    .bind(by.robot().then(|| by.user_id()))
     .fetch_optional(&mut *tx)
     .await;
     let id = match inserted {
@@ -663,7 +742,7 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
     };
     let Some(id) = id else {
         tx.rollback().await?;
-        return ops::existing(core, Requester::User(who), key).await?.ok_or(ApiError::Forbidden);
+        return ops::existing(core, by.requester(), key).await?.ok_or(ApiError::Forbidden);
     };
     let note = json!({"title": format!("{display} ({})", spec.login), "operation": id, "login": spec.login});
     if needs_approval {
@@ -677,11 +756,11 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
     }
     audit::record(
         &mut *tx,
-        &who.actor,
-        Entry::new("directory.user.create_requested", Source::Portal)
+        &by.actor(),
+        Entry::new("directory.user.create_requested", if by.robot() { Source::Job } else { Source::Portal })
             .object("directory_operation", id)
             .details(json!({"spec": spec, "basis": basis, "ticket": r.ticket_number, "approval": needs_approval,
-                   "person": r.user.person_id})),
+                   "person": r.user.person_id, "robot": by.robot()})),
     )
     .await?;
     tx.commit().await?;
@@ -712,18 +791,20 @@ pub async fn decide(
     }
     let comment = comment.map(|c| c.trim().chars().take(2000).collect::<String>()).filter(|c| !c.is_empty());
     let mut tx = core.db.begin().await?;
-    let row: Option<(String, String, Option<Uuid>, Option<Value>)> =
-        sqlx::query_as("SELECT kind, status, requested_by, params FROM directory_operations WHERE id = $1 FOR UPDATE")
-            .bind(op)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some((kind, status, by, params)) = row else { return Err(ApiError::NotFound) };
+    type DecideRow = (String, String, Option<Uuid>, Option<Value>, Option<Uuid>);
+    let row: Option<DecideRow> = sqlx::query_as(
+        "SELECT kind, status, requested_by, params, on_behalf_of FROM directory_operations WHERE id = $1 FOR UPDATE",
+    )
+    .bind(op)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((kind, status, by, params, on_behalf)) = row else { return Err(ApiError::NotFound) };
     let kind = Kind::parse(&kind).filter(|k| APPROVABLE.contains(k));
     let Some(kind) = kind.filter(|_| status == "approval") else {
         return Err(ApiError::Conflict { current: json!(ops::view(&core.db, op).await?.localized()) });
     };
     who.require(kind.permission())?;
-    if by == Some(who.user_id) {
+    if by == Some(who.user_id) || on_behalf == Some(who.user_id) {
         return Err(ApiError::bad_request("own_operation", "Свою операцию согласует другой человек."));
     }
     if approve {
@@ -800,23 +881,39 @@ pub async fn decide(
 /// Операции, которые ждут согласования.
 const APPROVABLE: [Kind; 4] = [Kind::Create, Kind::GroupCreate, Kind::GroupUpdate, Kind::GroupDelete];
 
-/// Вид, статус, согласование, автор и номер попытки операции.
-type RetryRow = (String, String, Option<String>, Option<Uuid>, i32);
+/// Вид, статус, согласование, автор, номер попытки операции и запросил ли её робот.
+type RetryRow = (String, String, Option<String>, Option<Uuid>, i32, bool);
 
 /// Повторить неудавшееся создание учётки или группы: операция снова в очереди и продолжит с места остановки — с
 /// объектом, чей `objectGUID` запомнен. Если учётка ещё не создавалась, имена подбираются заново.
 /// Может запросивший или администратор каталога (`directory.manage`); создание группы — только с правом управлять
 /// группами (или каталогом). Выполняется с правами запросившего.
 pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<OperationView> {
+    retry_as(core, By::User(who), op).await
+}
+
+/// «Продолжить» сценарий: повторить неудавшееся создание учётки роботом — теперь от имени `on_behalf`
+/// (нажавшего «Продолжить»), в пределах его прав.
+pub async fn retry_robot(core: &Core, on_behalf: Uuid, op: Uuid) -> ApiResult<OperationView> {
+    let grants = rbac::robot_grants_for(&core.db, on_behalf).await?;
+    retry_as(core, By::Robot { on_behalf, grants: &grants }, op).await
+}
+
+async fn retry_as(core: &Core, who: By<'_>, op: Uuid) -> ApiResult<OperationView> {
     let mut tx = core.db.begin().await?;
     let row: Option<RetryRow> = sqlx::query_as(
-        "SELECT kind, status, approval, requested_by, attempt FROM directory_operations WHERE id = $1 FOR UPDATE",
+        "SELECT kind, status, approval, requested_by, attempt, robot FROM directory_operations
+          WHERE id = $1 FOR UPDATE",
     )
     .bind(op)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((kind, status, approval, by, attempt)) = row else { return Err(ApiError::NotFound) };
-    if by != Some(who.user_id) && !who.grants.has(&perm::MANAGE) {
+    let Some((kind, status, approval, by, attempt, robot)) = row else { return Err(ApiError::NotFound) };
+    let allowed = match who {
+        By::User(u) => by == Some(u.user_id) || u.grants.has(&perm::MANAGE),
+        By::Robot { grants, .. } => robot && kind == Kind::Create.code() && grants.has(&perm::CREATE),
+    };
+    if !allowed {
         return Err(ApiError::Forbidden);
     }
     let kind = Kind::parse(&kind).filter(|k| matches!(k, Kind::Create | Kind::GroupCreate));
@@ -826,16 +923,19 @@ pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Operat
             "Повторить можно только неудавшееся создание учётки или группы.",
         ));
     };
-    if kind == Kind::GroupCreate && !who.grants.has(&perm::GROUP_MANAGE) && !who.grants.has(&perm::MANAGE) {
+    if kind == Kind::GroupCreate && !who.grants().has(&perm::GROUP_MANAGE) && !who.grants().has(&perm::MANAGE) {
         return Err(ApiError::Forbidden);
     }
     let attempt = attempt + 1;
+    // Робот продолжает от имени нажавшего «Продолжить».
+    let on_behalf = who.robot().then(|| who.user_id());
     let requeue = "UPDATE directory_operations SET status = 'queued', error = NULL, verified = NULL, changed = NULL,
                           after = NULL, finished_at = NULL, reported_at = NULL, attempt = $2,
-                          created_dn = CASE WHEN created_guid IS NULL THEN NULL ELSE created_dn END
+                          created_dn = CASE WHEN created_guid IS NULL THEN NULL ELSE created_dn END,
+                          on_behalf_of = coalesce($3, on_behalf_of)
                     WHERE id = $1";
     let mut sp = sqlx::Acquire::begin(&mut tx).await?;
-    match sqlx::query(requeue).bind(op).bind(attempt).execute(&mut *sp).await {
+    match sqlx::query(requeue).bind(op).bind(attempt).bind(on_behalf).execute(&mut *sp).await {
         Ok(_) => sp.commit().await?,
         Err(e) => match unique_violation(&e) {
             Some(c) if c == PERSON_ACTIVE => return Err(already_requested()),
@@ -851,11 +951,13 @@ pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Operat
                 sqlx::query(
                     "UPDATE directory_operations SET status = 'queued', error = NULL, verified = NULL, changed = NULL,
                             after = NULL, finished_at = NULL, reported_at = NULL, attempt = $2,
-                            created_dn = NULL, created_guid = NULL, password_set = false
+                            created_dn = NULL, created_guid = NULL, password_set = false,
+                            on_behalf_of = coalesce($3, on_behalf_of)
                       WHERE id = $1",
                 )
                 .bind(op)
                 .bind(attempt)
+                .bind(on_behalf)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -865,7 +967,7 @@ pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Operat
     enqueue(&mut tx, op, attempt).await?;
     audit::record(
         &mut *tx,
-        &who.actor,
+        &who.actor(),
         Entry::new(
             if kind == Kind::GroupCreate { "directory.group.create_retry" } else { "directory.user.create_retry" },
             Source::Portal,
@@ -902,7 +1004,7 @@ pub async fn pending(core: &Core, who: &CurrentUser) -> ApiResult<Vec<OperationV
 
 /// Поля операции для выполнения (`UPDATE … RETURNING` и `SELECT`).
 const CLAIM: &str = "o.status, o.params, o.created_dn, o.created_guid, o.create_secret, o.password_set, o.requested_by,
-        o.basis, (SELECT t.number FROM tickets t WHERE t.id = o.ticket_id) AS ticket_number, o.for_person_id";
+        o.robot, o.on_behalf_of, o.basis, (SELECT t.number FROM tickets t WHERE t.id = o.ticket_id) AS ticket_number, o.for_person_id";
 
 #[derive(sqlx::FromRow)]
 struct ClaimRow {
@@ -913,6 +1015,8 @@ struct ClaimRow {
     create_secret: Option<Vec<u8>>,
     password_set: bool,
     requested_by: Option<Uuid>,
+    robot: bool,
+    on_behalf_of: Option<Uuid>,
     basis: String,
     ticket_number: Option<i64>,
     for_person_id: Option<Uuid>,
@@ -925,6 +1029,8 @@ struct Claim {
     create_secret: Option<Vec<u8>>,
     password_set: bool,
     requested_by: Option<Uuid>,
+    robot: bool,
+    on_behalf_of: Option<Uuid>,
     basis: String,
     ticket_number: Option<i64>,
     person: Option<Uuid>,
@@ -943,6 +1049,8 @@ impl ClaimRow {
             create_secret: self.create_secret,
             password_set: self.password_set,
             requested_by: self.requested_by,
+            robot: self.robot,
+            on_behalf_of: self.on_behalf_of,
             basis: self.basis,
             ticket_number: self.ticket_number,
             person: self.for_person_id,
@@ -953,6 +1061,8 @@ impl ClaimRow {
 enum Perform {
     Retry(ApiError),
     Failed(String),
+    /// Ошибка AD: текст для операции (общий, с кодом LDAP) и подробности — в журнал и аудит.
+    FailedAd(String, String),
 }
 
 impl From<ApiError> for Perform {
@@ -976,7 +1086,7 @@ struct Done {
 
 /// Текст ошибки по шагу: что с учёткой сейчас и что делать.
 fn failure_message(login: &str, f: &CreateFailure) -> String {
-    let e = &f.error;
+    let e = crate::group_ops::public_error(&f.error);
     match (f.stage, f.exists) {
         (Stage::Password, _) => format!(
             "Учётка {login} создана, но отключена: пароль не задан ({e}). Повторите операцию — она продолжится с этого шага."
@@ -1029,18 +1139,18 @@ pub(crate) async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiRes
             let msg = format!(
                 "Выполнение прервалось на середине. Учётка {login} могла остаться созданной и отключённой — повторите операцию, она продолжится с места остановки."
             );
-            return finish(core, op, &c, Err(msg)).await;
+            return finish(core, op, &c, Err(msg), None).await;
         }
     };
     let login = c.params.create.as_ref().map(|s| s.login.clone()).unwrap_or_default();
     match perform(core, op, &c).await {
-        Ok(done) => finish(core, op, &c, Ok(done)).await,
+        Ok(done) => finish(core, op, &c, Ok(done), None).await,
         Err(Perform::Retry(e)) if last_attempt => {
             tracing::warn!(operation = %op, error = %e, "создание учётки: попытки исчерпаны");
             let msg = format!(
                 "Нет связи с контроллерами домена: попытки исчерпаны. Учётка {login} могла остаться созданной и отключённой — повторите операцию, она продолжится с места остановки."
             );
-            finish(core, op, &c, Err(msg)).await
+            finish(core, op, &c, Err(msg), None).await
         }
         Err(Perform::Retry(e)) => {
             sqlx::query("UPDATE directory_operations SET status = 'queued' WHERE id = $1 AND status = 'running'")
@@ -1049,7 +1159,11 @@ pub(crate) async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiRes
                 .await?;
             Err(e)
         }
-        Err(Perform::Failed(msg)) => finish(core, op, &c, Err(msg)).await,
+        Err(Perform::Failed(msg)) => finish(core, op, &c, Err(msg), None).await,
+        Err(Perform::FailedAd(msg, detail)) => {
+            tracing::warn!(operation = %op, error = %detail, "создание учётки: ошибка AD");
+            finish(core, op, &c, Err(msg), Some(detail)).await
+        }
     }
 }
 
@@ -1061,7 +1175,10 @@ async fn reserve(core: &Core, op: Uuid, pool: &DcPool, spec: &mut CreateSpec) ->
         match pick_names(pool, spec, &taken).await {
             Ok(_) => {}
             Err(PickError::Ad(e @ AdError::Unavailable(_))) => return Err(Perform::Retry(unavailable(e))),
-            Err(PickError::Ad(e)) => return Err(Perform::Failed(format!("Учётка {} не создана: {e}", spec.login))),
+            Err(PickError::Ad(e)) => {
+                let msg = format!("Учётка {} не создана: {}", spec.login, crate::group_ops::public_error(&e));
+                return Err(Perform::FailedAd(msg, e.to_string()));
+            }
             Err(PickError::Msg(m)) => return Err(Perform::Failed(m)),
         }
         let params = serde_json::to_value(Params { create: Some(spec.clone()), ..Default::default() })
@@ -1090,7 +1207,12 @@ async fn reserve(core: &Core, op: Uuid, pool: &DcPool, spec: &mut CreateSpec) ->
 
 async fn perform(core: &Core, op: Uuid, c: &Claim) -> Result<Done, Perform> {
     // Права запросившего — снова: между запросом (и согласованием) и выполнением их могли отозвать.
+    // Робот сценария — пересечение роли «Робот» и прав того, за кого действует.
     let grants = match c.requested_by {
+        _ if c.robot => match c.on_behalf_of {
+            Some(user) => rbac::robot_grants_for(&core.db, user).await?,
+            None => Grants::default(),
+        },
         Some(user) => {
             let active: bool =
                 sqlx::query_scalar("SELECT coalesce((SELECT is_active FROM users WHERE id = $1), false)")
@@ -1119,7 +1241,7 @@ async fn perform(core: &Core, op: Uuid, c: &Claim) -> Result<Done, Perform> {
     let mut cfg = dom.to_config(core)?;
     cfg.bind_dn = writer_dn;
     cfg.bind_password = core.secrets.decrypt(&sealed).map_err(ApiError::internal)?;
-    let pool = DcPool::new(cfg).map_err(|e| Perform::Failed(e.to_string()))?;
+    let pool = DcPool::new(cfg).map_err(|e| Perform::FailedAd(crate::group_ops::public_error(&e), e.to_string()))?;
     // Пароль — один на все попытки операции (хранится зашифрованным), показывается только после успеха.
     let (password, reused) = match &c.create_secret {
         Some(sealed) => (core.secrets.decrypt(sealed).map_err(ApiError::internal)?, true),
@@ -1140,7 +1262,10 @@ async fn perform(core: &Core, op: Uuid, c: &Claim) -> Result<Done, Perform> {
         (Some(dn), Some(guid)) => match pool.object_at(dn).await {
             Ok(found) => found.is_some_and(|f| f.guid.eq_ignore_ascii_case(guid)),
             Err(e @ AdError::Unavailable(_)) => return Err(Perform::Retry(unavailable(e))),
-            Err(e) => return Err(Perform::Failed(format!("Учётка {} не создана: {e}", spec.login))),
+            Err(e) => {
+                let msg = format!("Учётка {} не создана: {}", spec.login, crate::group_ops::public_error(&e));
+                return Err(Perform::FailedAd(msg, e.to_string()));
+            }
         },
         _ => false,
     };
@@ -1205,14 +1330,20 @@ async fn perform(core: &Core, op: Uuid, c: &Claim) -> Result<Done, Perform> {
             Ok(Done { created, account, spec })
         }
         Err(f) if matches!(f.error, AdError::Unavailable(_)) => Err(Perform::Retry(unavailable(f.error))),
-        Err(f) => Err(Perform::Failed(failure_message(&spec.login, &f))),
+        Err(f) => Err(Perform::FailedAd(failure_message(&spec.login, &f), f.error.to_string())),
     }
 }
 
 /// Записать итог: состояние после, проверку, пароль, связь с зеркалом и сотрудником, аудит.
 /// Учётка не нашлась в справочнике сразу — сотрудник не теряется: `for_person_id` остаётся, связь установит
 /// ближайшая синхронизация (`pult_people::sync::link_account`).
-async fn finish(core: &Core, op: Uuid, c: &Claim, result: Result<Done, String>) -> ApiResult<Finished> {
+async fn finish(
+    core: &Core,
+    op: Uuid,
+    c: &Claim,
+    result: Result<Done, String>,
+    error_detail: Option<String>,
+) -> ApiResult<Finished> {
     let (after, verified, error) = match &result {
         Ok(d) => {
             let ok = d.spec.holds(&d.created.after);
@@ -1307,6 +1438,9 @@ async fn finish(core: &Core, op: Uuid, c: &Claim, result: Result<Done, String>) 
             "person": linked_person,
             "person_pending": c.person.filter(|_| account_id.is_none() && verified == Some(true)),
             "error": error,
+            "error_detail": error_detail,
+            "robot": c.robot,
+            "on_behalf_of": c.on_behalf_of,
         })),
     )
     .await?;
@@ -1574,6 +1708,14 @@ mod tests {
         let in_use = failure_message("i.ivanov", &f(Stage::Check, true));
         assert!(in_use.contains("Pult её не доводит") && !in_use.contains("Повторите"), "{in_use}");
         assert!(failure_message("i.ivanov", &f(Stage::Add, true)).contains("продолжится с места остановки"));
+        // Диагностика контроллера в операцию не попадает — только код LDAP (целиком — в журнал и аудит).
+        let diag = CreateFailure {
+            stage: Stage::Add,
+            exists: false,
+            error: AdError::Ldap { rc: 53, text: "0000052D: SvcErr: DSID-031A12D2, dc01.corp.local".into() },
+        };
+        let m = failure_message("i.ivanov", &diag);
+        assert!(m.contains("код LDAP 53") && !m.contains("DSID") && !m.contains("dc01"), "{m}");
     }
 
     #[test]

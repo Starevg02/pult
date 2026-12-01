@@ -14,6 +14,7 @@ pub const WEEKLY_REPORT: &str = "helpdesk.weekly_report";
 pub use crate::integrations::WEBHOOK_JOB as WEBHOOK;
 pub use crate::inventory::SYNC_JOB as NETBOX;
 pub use crate::robot::{JOB as ACCESS_ROBOT, WEBHOOK_JOB as ACCESS_WEBHOOK};
+pub use crate::scenario::{JOB as SCENARIO, STEP_JOB as SCENARIO_STEP};
 
 pub fn definitions() -> Vec<JobDefinition> {
     vec![
@@ -29,6 +30,9 @@ pub fn definitions() -> Vec<JobDefinition> {
         // Робот исполнения: очередь, сроки временного доступа; ещё и сразу после постановки шага.
         JobDefinition { name: ACCESS_ROBOT, schedule: Some("* * * * *") },
         JobDefinition { name: ACCESS_WEBHOOK, schedule: None },
+        // Сценарии: ожидания и очередь шагов; каждый шаг — своя задача.
+        JobDefinition { name: SCENARIO, schedule: Some("* * * * *") },
+        JobDefinition { name: SCENARIO_STEP, schedule: None },
     ]
 }
 

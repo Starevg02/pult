@@ -27,7 +27,7 @@ function paths(cats: Category[]) {
   return cats.map((c) => ({ ...c, path: name(c) })).sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function PersonPicker({ value, onPick }: { value: Person | null; onPick: (p: Person | null) => void }) {
+function PersonPicker({ value, onPick, autoFocus = true }: { value: Person | null; onPick: (p: Person | null) => void; autoFocus?: boolean }) {
   const { t } = useTranslation();
   const [q, setQ] = useState("");
   const found = useQuery({
@@ -47,7 +47,7 @@ function PersonPicker({ value, onPick }: { value: Person | null; onPick: (p: Per
     );
   return (
     <div>
-      <Input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("helpdesk.searchPerson")} />
+      <Input autoFocus={autoFocus} value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("helpdesk.searchPerson")} />
       {found.data && found.data.length > 0 && (
         <ul className="mt-1 divide-y divide-line rounded-lg border border-line">
           {found.data.map((p) => (
@@ -137,6 +137,8 @@ function Form({ cats, sites, ctx, onBehalf, initialCategory, onAgain }: { cats: 
   const requesterAssets = usePersonAssets(onBehalf ? person?.id : null);
   const own = onBehalf ? (requesterAssets.data ?? []) : ctx.assets;
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
+  // Сотрудники, выбранные в полях формы типа «сотрудник» (в ответах — только идентификатор).
+  const [fieldPeople, setFieldPeople] = useState<Record<string, Person | null>>({});
   // «Себе» ↔ «За сотрудника»: тема, описание и файлы остаются, заявитель, его оборудование и ПК — сбрасываются.
   const [wasBehalf, setWasBehalf] = useState(onBehalf);
   if (wasBehalf !== onBehalf) {
@@ -367,6 +369,17 @@ function Form({ cats, sites, ctx, onBehalf, initialCategory, onAgain }: { cats: 
               </Select>
             ) : f.type === "bool" ? (
               <input type="checkbox" checked={answers[f.key] === true} onChange={(e) => setAnswers({ ...answers, [f.key]: e.target.checked })} />
+            ) : f.type === "date" ? (
+              <Input type="date" required={f.required} value={String(answers[f.key] ?? "")} onChange={(e) => setAnswers({ ...answers, [f.key]: e.target.value })} />
+            ) : f.type === "person" ? (
+              <PersonPicker
+                autoFocus={false}
+                value={fieldPeople[f.key] ?? null}
+                onPick={(p) => {
+                  setFieldPeople({ ...fieldPeople, [f.key]: p });
+                  setAnswers({ ...answers, [f.key]: p?.id ?? "" });
+                }}
+              />
             ) : (
               <Input required={f.required} value={String(answers[f.key] ?? "")} onChange={(e) => setAnswers({ ...answers, [f.key]: e.target.value })} />
             )}

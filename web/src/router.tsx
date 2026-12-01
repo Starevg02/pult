@@ -36,6 +36,7 @@ import { ApprovalsPage, MyAccessPage } from "./pages/access/AccessPages";
 import { DirectoryAdminPage } from "./pages/admin/DirectoryPages";
 import { GroupsPage } from "./pages/directory/GroupsPage";
 import { AccessResourcesPage, AccessRobotPage, PrintersPage } from "./pages/admin/AccessAdminPages";
+import { ScenariosAdminPage } from "./pages/admin/ScenariosPage";
 import { ComputersPage, DevicePage } from "./pages/remote/RemotePages";
 import { RemoteAdminPage } from "./pages/admin/RemoteAdminPage";
 
@@ -147,6 +148,7 @@ const routeTree = rootRoute.addChildren([
   page("/admin/directory", only("directory", DirectoryAdminPage)),
   page("/admin/access-resources", only("helpdesk", AccessResourcesPage)),
   page("/admin/access-robot", only("helpdesk", AccessRobotPage)),
+  page("/admin/scenarios", only("helpdesk", ScenariosAdminPage)),
   page("/admin/printers", only("helpdesk", PrintersPage)),
   page("/admin/helpdesk", only("helpdesk", HelpdeskAdminPage)),
   page("/admin/users", UsersPage),

@@ -254,6 +254,8 @@ pub async fn update(core: &Core, who: &Who, number: i64, item: Uuid, b: ItemUpda
         if done {
             // Пункт ручного ресурса: шаг выдачи (или отзыва) доступа выполнен.
             crate::robot::item_done(&mut tx, item, who.user, lang, &c).await?;
+            // Пункт шага сценария: сценарий идёт дальше.
+            crate::scenario::on_item_done(&mut tx, item).await?;
         }
         if open {
             start_work(&mut tx, &mut t, who).await?;

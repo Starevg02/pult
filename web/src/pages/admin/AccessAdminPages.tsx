@@ -486,8 +486,11 @@ function RobotView({ s }: { s: RobotStatus }) {
           <Field label={t("admin.robot.maxPerHour")}>
             <Input type="number" min={1} max={1000} value={v.max_per_hour} onChange={(e) => setV({ ...v, max_per_hour: Number(e.target.value) || 1 })} />
           </Field>
+          <Field label={t("admin.robot.massThreshold")} hint={t("admin.robot.massThresholdHint")}>
+            <Input type="number" min={1} max={1000} value={v.mass_threshold} onChange={(e) => setV({ ...v, mass_threshold: Number(e.target.value) || 1 })} />
+          </Field>
           <div className="flex justify-end">
-            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ auto_grant: v.auto_grant, max_per_hour: v.max_per_hour })}>
+            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ auto_grant: v.auto_grant, max_per_hour: v.max_per_hour, mass_threshold: v.mass_threshold })}>
               {t("common.save")}
             </Button>
           </div>

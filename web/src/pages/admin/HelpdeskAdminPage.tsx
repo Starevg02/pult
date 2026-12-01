@@ -7,6 +7,7 @@ import { formatDate } from "../../format";
 import { dyn, PRIORITIES } from "../helpdesk/helpdeskUtil";
 import { IMPACTS, URGENCIES } from "../helpdesk/cardUtil";
 import { PersonPicker } from "../helpdesk/NewTicketPage";
+import { ScenarioLink } from "../helpdesk/scenarios";
 import type { components } from "../../api/schema";
 
 type VipPerson = components["schemas"]["VipPerson"];
@@ -57,9 +58,11 @@ function CategoryDialog({ value, all, onClose }: { value: Category | "new"; all:
   const [active, setActive] = useState(c?.is_active ?? true);
   const [sort, setSort] = useState(c?.sort ?? 0);
   const [fields, setFields] = useState<FormField[]>((c?.form_schema ?? []) as unknown as FormField[]);
+  // Сценарий формы сохраняется как был, даже если его не видно (связывает тот, кто настраивает сценарии).
+  const [scenario, setScenario] = useState<string | null>(c?.scenario_id ?? null);
   const save = useMutation({
     mutationFn: () => {
-      const body = { name, description, parent_id: parent || null, kind, default_priority: priority, is_active: active, sort, form_schema: fields, version: c?.version ?? 0 };
+      const body = { name, description, parent_id: parent || null, kind, default_priority: priority, is_active: active, sort, form_schema: fields, version: c?.version ?? 0, scenario_id: scenario };
       return c ? ok(api.PUT("/api/admin/helpdesk/categories/{id}", { params: { path: { id: c.id } }, body })) : ok(api.POST("/api/admin/helpdesk/categories", { body }));
     },
     onSuccess: () => {
@@ -113,6 +116,8 @@ function CategoryDialog({ value, all, onClose }: { value: Category | "new"; all:
                 <option value="text">{t("admin.helpdesk.typeText")}</option>
                 <option value="select">{t("admin.helpdesk.typeSelect")}</option>
                 <option value="bool">{t("admin.helpdesk.typeBool")}</option>
+                <option value="date">{t("admin.helpdesk.typeDate")}</option>
+                <option value="person">{t("admin.helpdesk.typePerson")}</option>
               </Select>
               <Input aria-label={t("admin.helpdesk.fieldOptions")} disabled={f.type !== "select"} placeholder={t("admin.helpdesk.fieldOptions")} value={f.options.join(", ")} onChange={(e) => edit(i, { options: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} />
               <label className="flex items-center gap-1 text-xs">
@@ -127,6 +132,7 @@ function CategoryDialog({ value, all, onClose }: { value: Category | "new"; all:
             {t("admin.helpdesk.addField")}
           </Button>
         </div>
+        <ScenarioLink value={scenario} onChange={setScenario} />
         {save.error && <ErrorBox error={save.error} />}
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>{t("common.cancel")}</Button>

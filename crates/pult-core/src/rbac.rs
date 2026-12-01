@@ -61,6 +61,21 @@ impl Grants {
     pub fn has(&self, p: &Permission) -> bool {
         self.is_superadmin() || self.permissions.contains(p.code)
     }
+
+    /// Пересечение: разрешено только то, что есть у обоих (робот от имени человека — ADR-0008, Р2).
+    /// Суперадминистратор одной стороны не расширяет другую.
+    pub fn intersect(&self, other: &Grants) -> Grants {
+        let has = |g: &Grants, p: &str| g.is_superadmin() || g.permissions.contains(p);
+        let permissions = self
+            .permissions
+            .iter()
+            .chain(other.permissions.iter())
+            .filter(|p| has(self, p) && has(other, p))
+            .cloned()
+            .collect();
+        let roles = self.roles.intersection(&other.roles).cloned().collect();
+        Grants { roles, permissions }
+    }
 }
 
 pub async fn load_grants(db: &PgPool, user_id: uuid::Uuid) -> Result<Grants, sqlx::Error> {
@@ -103,6 +118,19 @@ pub async fn robot_grants(db: &PgPool) -> Result<Grants, sqlx::Error> {
     .fetch_all(db)
     .await?;
     Ok(Grants { roles: BTreeSet::from([ROLE_ROBOT.to_string()]), permissions: permissions.into_iter().collect() })
+}
+
+/// Права робота от имени человека: пересечение роли «Робот» и прав этого пользователя. Отключённый
+/// пользователь — без прав.
+pub async fn robot_grants_for(db: &PgPool, user: uuid::Uuid) -> Result<Grants, sqlx::Error> {
+    let active: bool = sqlx::query_scalar("SELECT coalesce((SELECT is_active FROM users WHERE id = $1), false)")
+        .bind(user)
+        .fetch_one(db)
+        .await?;
+    if !active {
+        return Ok(Grants::default());
+    }
+    Ok(robot_grants(db).await?.intersect(&load_grants(db, user).await?))
 }
 
 /// Выдаёт системным ролям разрешения по умолчанию — только разрешениям, которые появились
@@ -156,5 +184,22 @@ mod tests {
         // Роль робота не даёт ничего сверх своих разрешений.
         let robot = Grants { roles: BTreeSet::from([ROLE_ROBOT.to_string()]), permissions: BTreeSet::new() };
         assert!(!robot.is_superadmin() && !robot.has(&perm::AUDIT_VIEW));
+    }
+
+    #[test]
+    fn robot_on_behalf_gets_only_common_permissions() {
+        let robot = Grants {
+            roles: BTreeSet::from([ROLE_ROBOT.to_string()]),
+            permissions: BTreeSet::from([perm::AUDIT_VIEW.code.to_string(), perm::ROLES_MANAGE.code.to_string()]),
+        };
+        let person =
+            Grants { roles: BTreeSet::new(), permissions: BTreeSet::from([perm::AUDIT_VIEW.code.to_string()]) };
+        let g = robot.intersect(&person);
+        assert!(g.has(&perm::AUDIT_VIEW) && !g.has(&perm::ROLES_MANAGE));
+        // Суперадминистратор не расширяет права робота, и робот не становится суперадминистратором.
+        let admin = Grants { roles: BTreeSet::from([ROLE_SUPERADMIN.to_string()]), permissions: BTreeSet::new() };
+        let g = robot.intersect(&admin);
+        assert!(!g.is_superadmin() && g.has(&perm::ROLES_MANAGE) && g.has(&perm::AUDIT_VIEW));
+        assert!(!Grants::default().intersect(&admin).has(&perm::AUDIT_VIEW));
     }
 }

@@ -71,6 +71,7 @@ const ACTIONS: &[&str] = &[
     "add_note",
     "notify",
     "add_watcher",
+    "run_scenario",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
@@ -326,6 +327,11 @@ async fn run(tx: &mut Transaction<'_, Postgres>, t: &T, who: &Who, a: &Action) -
             event(tx, t.id, None, "watcher_added", Value::Null, json!(p)).await?;
             Ok(false)
         }
+        "run_scenario" => {
+            // От имени автора версии сценария; уже идущий запуск того же сценария в заявке не дублируется.
+            crate::scenario::start_auto(tx, t, id_of(&a.value)?, "rule").await?;
+            Ok(false)
+        }
         _ => Err(ApiError::bad_request("invalid_rule", "Неизвестное действие.")),
     }
 }
@@ -398,9 +404,16 @@ pub fn validate(b: &RuleInput) -> Result<(), String> {
         if !ACTIONS.contains(&a.kind.as_str()) {
             return Err(format!("Неизвестное действие «{}».", a.kind));
         }
-        let needs_id = matches!(a.kind.as_str(), "set_category" | "set_site" | "set_group" | "assign" | "add_watcher");
+        let needs_id = matches!(
+            a.kind.as_str(),
+            "set_category" | "set_site" | "set_group" | "assign" | "add_watcher" | "run_scenario"
+        );
         if needs_id && Uuid::parse_str(a.value.trim()).is_err() {
             return Err(format!("Действию «{}» нужен выбор из списка.", a.kind));
+        }
+        if a.kind == "run_scenario" && b.trigger != "created" {
+            // Сценарий — один раз на заявку: правило по изменению запускало бы его при каждой правке.
+            return Err("Запуск сценария — только в правиле на создание заявки.".into());
         }
         if a.kind == "set_priority" && !sla::PRIORITIES.contains(&a.value.as_str()) {
             return Err("Неверный приоритет.".into());
@@ -434,6 +447,10 @@ async fn create_rule(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     user.require(&perm::ADMIN)?;
     validate(&b).map_err(|m| ApiError::bad_request("invalid_rule", m))?;
+    if b.actions.iter().any(|a| a.kind == "run_scenario") {
+        // Сценарий действует от имени своего автора: запуск правилом настраивает тот, кто ведёт сценарии.
+        user.require(&crate::scenario::MANAGE)?;
+    }
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO automation_rules (name, trigger, conditions, actions, is_active, stop, sort)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
@@ -460,6 +477,10 @@ async fn update_rule(
 ) -> ApiResult<StatusCode> {
     user.require(&perm::ADMIN)?;
     validate(&b).map_err(|m| ApiError::bad_request("invalid_rule", m))?;
+    if b.actions.iter().any(|a| a.kind == "run_scenario") {
+        // Сценарий действует от имени своего автора: запуск правилом настраивает тот, кто ведёт сценарии.
+        user.require(&crate::scenario::MANAGE)?;
+    }
     let n = sqlx::query(
         "UPDATE automation_rules SET name = $2, trigger = $3, conditions = $4, actions = $5, is_active = $6, stop = $7,
                 sort = $8, updated_at = now() WHERE id = $1",

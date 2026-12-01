@@ -153,7 +153,7 @@ async fn import_resources(
         ));
     }
     let mut rows = parse_rows(&b.csv)?;
-    let Some(groups) = Groups::open(&core).await? else {
+    let Some(groups) = Groups::open(&core, &user.grants).await? else {
         return Err(ApiError::bad_request("ad_not_configured", "Домен AD не настроен."));
     };
     for r in rows.iter_mut().filter(|r| r.status == "new") {

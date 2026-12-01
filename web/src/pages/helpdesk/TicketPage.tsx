@@ -2,6 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { AccessPanel, AccountPanel, Operations } from "./directory";
+import { ScenarioPanel } from "./scenarios";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ok, type Category, type CommentResult, type EngineerView, type FeedItem, type Person, type Site, type TicketDetail, type TicketHead } from "../../api/client";
@@ -66,6 +67,9 @@ function useAction(number: number) {
     });
 }
 
+/** Событие сценария: `{"scenario": название, "status": …}`. */
+const scenarioOf = (v: unknown) => (v && typeof v === "object" ? (v as { scenario?: string; status?: string }) : {});
+
 function FeedEntry({ item, lang }: { item: FeedItem; lang: string }) {
   const { t } = useTranslation();
   if (item.type === "event") {
@@ -77,7 +81,9 @@ function FeedEntry({ item, lang }: { item: FeedItem; lang: string }) {
           ? t("helpdesk.feed.change_submitted", { state: dyn(t, `itil.approval.${to}`) })
           : item.kind === "problem_linked" || item.kind === "problem_unlinked"
             ? t(`helpdesk.feed.${item.kind}`, { number: String(item.to ?? item.from ?? "") })
-            : t(`helpdesk.feed.${item.kind}`, { defaultValue: item.kind ?? "" });
+            : item.kind === "scenario"
+              ? t("helpdesk.feed.scenario", { name: scenarioOf(item.to).scenario ?? "", status: dyn(t, `scenario.feedStatus.${scenarioOf(item.to).status ?? ""}`) })
+              : t(`helpdesk.feed.${item.kind}`, { defaultValue: item.kind ?? "" });
     // У события правила в from — его название.
     const text = item.kind === "rule" && typeof item.from === "string" ? `${base} «${item.from}»` : base;
     return (
@@ -465,7 +471,8 @@ function Properties({ d, lang }: { d: TicketDetail; lang: string }) {
   const cats = useQuery({ queryKey: ["categories"], queryFn: () => ok<Category[]>(api.GET("/api/helpdesk/categories")), enabled: d.can_work || answers.length > 0 });
   const formFields = (cats.data?.find((c) => c.id === x.category_id)?.form_schema ?? []) as unknown as { key: string; label: string }[];
   const answerLabel = (k: string) => formFields.find((f) => f.key === k)?.label ?? k;
-  const answerText = (v: unknown) => (v === true ? t("helpdesk.answerYes") : v === false ? t("helpdesk.answerNo") : v === null || v === "" ? "—" : String(v));
+  // Поле «сотрудник» хранит id — показываем ФИО из справочника.
+  const answerText = (v: unknown) => (v === true ? t("helpdesk.answerYes") : v === false ? t("helpdesk.answerNo") : v === null || v === "" ? "—" : typeof v === "string" && d.people[v] ? d.people[v] : String(v));
   const sites = useQuery({ queryKey: ["sites"], queryFn: () => ok<Site[]>(api.GET("/api/sites")), enabled: d.can_work });
   const update = useMutation({
     mutationFn: (b: { priority?: string; category_id?: string; site_id?: string }) => ok(api.PUT("/api/helpdesk/tickets/{number}", { params: { path: { number: x.number } }, body: { version: x.version, ...b } })),
@@ -550,6 +557,7 @@ function Properties({ d, lang }: { d: TicketDetail; lang: string }) {
       {d.can_work && remote && <TicketRemote ticket={x.number} personId={x.requester_person_id} computer={x.computer_name} />}
       <SlaPanel d={d} lang={lang} />
       <AccessPanel d={d} />
+      <ScenarioPanel d={d} />
       {directory && <AccountPanel d={d} />}
       <Checklist d={d} />
       {directory && <Operations d={d} />}

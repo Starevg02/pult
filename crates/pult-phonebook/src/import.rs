@@ -351,7 +351,7 @@ async fn pult_counts(tx: &mut Transaction<'_, Postgres>) -> Result<Counts, sqlx:
 
 /// Ссылки на сотрудника, которые при слиянии переходят на запись справочника (кроме `users`, избранного,
 /// наблюдателей и кандидатов связи — они переносятся отдельно).
-const PERSON_REFS: [(&str, &str); 8] = [
+const PERSON_REFS: [(&str, &str); 9] = [
     ("tickets", "requester_id"),
     ("recurring_tickets", "requester_id"),
     ("assets", "responsible_person_id"),
@@ -360,6 +360,7 @@ const PERSON_REFS: [(&str, &str); 8] = [
     ("access_requests", "approver_id"),
     ("asset_events", "from_person_id"),
     ("asset_events", "to_person_id"),
+    ("scenario_run_steps", "approver_person"),
 ];
 
 /// Синхронизация AD прошла раньше импорта и сама создала сотрудников. Если такой сотрудник

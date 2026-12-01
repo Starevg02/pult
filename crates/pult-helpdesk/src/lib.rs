@@ -27,6 +27,7 @@ pub mod public;
 pub mod reports;
 pub mod robot;
 pub mod rules;
+pub mod scenario;
 pub mod schedule;
 pub mod service;
 pub mod settings;
@@ -74,6 +75,8 @@ pub fn permissions() -> Vec<Permission> {
         vault::USE,
         vault::REVEAL,
         assist::USE,
+        scenario::MANAGE,
+        scenario::RUN,
     ]
 }
 

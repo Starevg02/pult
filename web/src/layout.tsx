@@ -18,6 +18,7 @@ import { adminGroups, visibleItems } from "./pages/admin/adminMenu";
 import { OrgWizard } from "./pages/OrgWizard";
 import { fullName } from "./pages/phonebookUtil";
 import { useAssist } from "./pages/helpdesk/useAssist";
+import { useScenarioApprovals } from "./pages/helpdesk/scenarioUtil";
 import { useChatAlerts, useChatUnread } from "./pages/chat/chatUtil";
 
 type NavItem = { to: string; key: "home" | "phonebook" | "tickets" | "catalog" | "newTicket" | "desk" | "problems" | "changes" | "vault" | "assistant" | "kb" | "assets" | "computers" | "adGroups" | "reports" | "settings" | "access" | "approvals" | "myAssets" | "chats" | "feed" };
@@ -378,9 +379,12 @@ function Shell({ me }: { me: Me }) {
     enabled: on("helpdesk") && on("directory") && (can(me, "directory.user.create") || can(me, "directory.group.manage")),
     refetchInterval: 120_000,
   });
+  // Шаги сценариев робота, ждущие решения: руководителю, владельцу ресурса, второму инженеру.
+  const scenarioApprovals = useScenarioApprovals(on("helpdesk"));
   const accountWaiting = accountApprovals.data?.filter((o) => o.requested_by !== me.user_id).length ?? 0;
-  const waiting = (approvals.data?.filter((r) => r.status === "pending").length ?? 0) + (changeApprovals.data?.filter((r) => r.status === "pending").length ?? 0) + accountWaiting;
-  const anyApprovals = (approvals.data?.length ?? 0) + (changeApprovals.data?.length ?? 0) + (accountApprovals.data?.length ?? 0) > 0;
+  const stepsWaiting = scenarioApprovals.data?.length ?? 0;
+  const waiting = (approvals.data?.filter((r) => r.status === "pending").length ?? 0) + (changeApprovals.data?.filter((r) => r.status === "pending").length ?? 0) + accountWaiting + stepsWaiting;
+  const anyApprovals = (approvals.data?.length ?? 0) + (changeApprovals.data?.length ?? 0) + (accountApprovals.data?.length ?? 0) + stepsWaiting > 0;
   // «Моё оборудование» — тем, за кем что-то закреплено.
   const myAssets = useQuery({
     queryKey: ["my-assets"],

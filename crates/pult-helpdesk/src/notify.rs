@@ -126,6 +126,10 @@ pub enum Msg<'a> {
         resource: &'a str,
         until: &'a str,
     },
+    /// Шаг сценария робота «Уведомить»: текст из шаблона шага.
+    Scenario {
+        body: &'a str,
+    },
 }
 
 /// Цвет письма по смыслу: полоса сверху, рамка текста, основная кнопка.
@@ -142,6 +146,7 @@ fn accent(m: &Msg<'_>) -> &'static str {
         Msg::AccessGranted { .. } => "#16a34a",
         Msg::AccessRevoked { .. } => "#64748b",
         Msg::AccessExpiring { .. } => "#d97706",
+        Msg::Scenario { .. } => "#4f46e5",
         Msg::ApprovalDecided { approved, .. } => {
             if *approved {
                 "#16a34a"
@@ -266,6 +271,9 @@ pub fn render(lang: &str, m: &Msg<'_>, number: i64, title: &str, c: &Ctx) -> (St
             l("Доступ забран", "Access revoked").to_string(),
             format!("{} «{resource}».", l("Забран доступ:", "Access revoked:")),
         ),
+        Msg::Scenario { body } => {
+            (l("Сообщение по заявке", "Message about the request").to_string(), (*body).to_string())
+        }
         Msg::AccessExpiring { resource, until } => (
             l("Временный доступ скоро закончится", "Temporary access ends soon").to_string(),
             format!(

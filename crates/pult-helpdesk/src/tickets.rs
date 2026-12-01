@@ -284,7 +284,7 @@ pub(crate) async fn attach(
 pub struct FormField {
     pub key: String,
     pub label: String,
-    /// `text`, `select` или `bool`.
+    /// `text`, `select`, `bool`, `date` (`ГГГГ-ММ-ДД`) или `person` (сотрудник справочника).
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default)]
@@ -294,6 +294,30 @@ pub struct FormField {
 }
 
 /// Проверяет ответы по схеме категории; посторонние поля отбрасываются.
+/// Поля формы «сотрудник»: выбранный есть в справочнике и не в архиве. По ним сценарий выбирает, чью учётку
+/// менять, — несуществующий или уволенный сотрудник не подходит.
+async fn check_people(tx: &mut Transaction<'_, Postgres>, schema: &[FormField], answers: &Value) -> ApiResult<()> {
+    let ids: Vec<Uuid> = schema
+        .iter()
+        .filter(|f| f.kind == "person")
+        .filter_map(|f| answers.get(&f.key)?.as_str()?.trim().parse().ok())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let n: i64 = sqlx::query_scalar("SELECT count(DISTINCT id) FROM persons WHERE id = ANY($1) AND NOT is_archived")
+        .bind(&ids)
+        .fetch_one(&mut **tx)
+        .await?;
+    let mut uniq = ids.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    if n != uniq.len() as i64 {
+        return Err(ApiError::bad_request("invalid_ticket", "Выбранный в форме сотрудник не найден или в архиве."));
+    }
+    Ok(())
+}
+
 pub fn validate_answers(schema: &[FormField], answers: &Value) -> Result<Value, String> {
     let mut out = serde_json::Map::new();
     for f in schema {
@@ -314,6 +338,8 @@ pub fn validate_answers(schema: &[FormField], answers: &Value) -> Result<Value, 
             ("text", Value::String(s)) if s.chars().count() <= 2000 => {}
             ("select", Value::String(s)) if f.options.contains(s) => {}
             ("bool", Value::Bool(_)) => {}
+            ("date", Value::String(s)) if crate::scenario::parse_date(s).is_some() => {}
+            ("person", Value::String(s)) if Uuid::parse_str(s.trim()).is_ok() => {}
             _ => return Err(format!("Неверное значение поля «{}».", f.label)),
         }
         out.insert(f.key.clone(), v);
@@ -547,8 +573,10 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
                 let a = if n.system {
                     if n.form_answers.is_object() { n.form_answers.clone() } else { json!({}) }
                 } else {
-                    validate_answers(&schema, &n.form_answers)
-                        .map_err(|m| ApiError::bad_request("invalid_ticket", m))?
+                    let a = validate_answers(&schema, &n.form_answers)
+                        .map_err(|m| ApiError::bad_request("invalid_ticket", m))?;
+                    check_people(&mut tx, &schema, &a).await?;
+                    a
                 };
                 (k, p, a, code)
             }
@@ -687,6 +715,8 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
         assign_or_queue(&mut tx, &mut t, who, &c, n.prefer_assignee).await?;
     }
     crate::sla::apply(&mut tx, t.id).await?;
+    // Сценарий робота шаблона или формы каталога услуг (ADR-0008, Р2) — после назначения исполнителя.
+    crate::scenario::auto_start(&mut tx, &t, n.template_id).await?;
     let assignee_name = match t.assignee_id {
         Some(u) => user_name(&mut tx, u).await?,
         None => None,
@@ -1017,41 +1047,52 @@ pub async fn resolve(core: &Core, who: &Who, number: i64, r: Resolution<'_>) -> 
     if !is_open(&t.status) {
         return Err(bad_state("Заявка уже решена или закрыта."));
     }
-    let children: Vec<T> = if t.is_major {
-        sqlx::query_as(&format!(
-            // SAFE: константа
-            "SELECT {T_COLS} FROM tickets WHERE parent_ticket_id = $1 AND status = ANY($2) FOR UPDATE"
-        ))
-        .bind(t.id)
-        .bind(OPEN_STATUSES)
-        .fetch_all(&mut *tx)
-        .await?
-    } else {
-        Vec::new()
-    };
     crate::checklist::ensure_done(&mut tx, &t).await?;
     crate::itil::ensure_approved(&mut tx, &t).await?;
     let id = resolve_one(&mut tx, &mut t, who, body, files, close_at, &code, &c).await?;
     crate::card::log_work(&mut tx, &t, who, r.minutes, Some(id)).await?;
+    resolve_major(&mut tx, &t, who, body, close_at, &code, &c).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Главная заявка `t` решена: привязанные решаются с тем же текстом и кодом, объявления заканчиваются.
+/// Для решения вручную и шага сценария «Решить заявку». Обычная заявка — ничего.
+pub(crate) async fn resolve_major(
+    tx: &mut Transaction<'_, Postgres>,
+    t: &T,
+    who: &Who,
+    body: &str,
+    close_at: OffsetDateTime,
+    code: &str,
+    c: &Ctx,
+) -> ApiResult<()> {
+    if !t.is_major {
+        return Ok(());
+    }
+    let children: Vec<T> = sqlx::query_as(&format!(
+        // SAFE: константа
+        "SELECT {T_COLS} FROM tickets WHERE parent_ticket_id = $1 AND status = ANY($2) ORDER BY id FOR UPDATE"
+    ))
+    .bind(t.id)
+    .bind(OPEN_STATUSES)
+    .fetch_all(&mut **tx)
+    .await?;
     for mut ch in children {
         // Связанная заявка решается вместе с основной, только если её саму можно решить: изменение без
         // согласования и заявка с невыполненными обязательными пунктами остаются открытыми.
-        if crate::checklist::ensure_done(&mut tx, &ch).await.is_err()
-            || crate::itil::ensure_approved(&mut tx, &ch).await.is_err()
+        if crate::checklist::ensure_done(tx, &ch).await.is_err() || crate::itil::ensure_approved(tx, &ch).await.is_err()
         {
             continue;
         }
-        resolve_one(&mut tx, &mut ch, who, body, &[], close_at, &code, &c).await?;
+        resolve_one(tx, &mut ch, who, body, &[], close_at, code, c).await?;
     }
-    if t.is_major {
-        sqlx::query(
-            "UPDATE announcements SET ends_at = now() WHERE ticket_id = $1 AND (ends_at IS NULL OR ends_at > now())",
-        )
-        .bind(t.id)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
+    sqlx::query(
+        "UPDATE announcements SET ends_at = now() WHERE ticket_id = $1 AND (ends_at IS NULL OR ends_at > now())",
+    )
+    .bind(t.id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

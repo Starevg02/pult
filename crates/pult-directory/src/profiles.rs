@@ -129,6 +129,16 @@ pub(crate) async fn active(db: &sqlx::PgPool) -> Result<Vec<AccountProfile>, sql
     list(db, true).await
 }
 
+/// Включённый профиль учётки по идентификатору (шаг сценария «Создать учётку по профилю»).
+pub async fn active_by_id(db: &sqlx::PgPool, id: Uuid) -> Result<Option<AccountProfile>, sqlx::Error> {
+    Ok(list(db, true).await?.into_iter().find(|p| p.id == id))
+}
+
+/// Включённые профили — для редактора сценариев.
+pub async fn active_list(db: &sqlx::PgPool) -> Result<Vec<AccountProfile>, sqlx::Error> {
+    list(db, true).await
+}
+
 fn bad(m: impl Into<String>) -> ApiError {
     ApiError::bad_request("invalid_profile", m)
 }

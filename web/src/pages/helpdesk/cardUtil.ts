@@ -16,6 +16,8 @@ export function useTicketMutation<T>(number: number, fn: (v: T) => Promise<unkno
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["ticket", number] });
       void qc.invalidateQueries({ queryKey: ["tickets"] });
+      // Пункт чек-листа, решение или статус двигают шаги сценария заявки.
+      void qc.invalidateQueries({ queryKey: ["ticket-scenarios", number] });
       after?.();
     },
   });
