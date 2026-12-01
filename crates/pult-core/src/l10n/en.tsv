@@ -928,3 +928,74 @@ MAC-адрес	MAC address
 Повторять нечего: шага с ошибкой нет.	Nothing to retry: there is no failed step.
 Файл не в кодировке UTF-8: сохраните его как «CSV UTF-8» и загрузите снова.	The file is not in UTF-8: save it as “CSV UTF-8” and upload it again.
 AD не ответил вовремя	AD did not respond in time
+OU {} нет в AD.	OU {} does not exist in AD.
+{attr}: недопустимое значение.	{attr}: invalid value.
+Атрибут {attr} не из разрешённых для профиля.	Attribute {attr} is not allowed in a profile.
+Атрибут {k} нельзя править через Pult.	Attribute {k} cannot be edited through Pult.
+В ФИО недопустимые символы.	The full name contains invalid characters.
+Все варианты имени в этой OU заняты.	All name variants in this OU are taken.
+Все варианты логина по шаблону заняты: укажите логин вручную.	All logins from the template are taken: enter a login manually.
+Группа не из разрешённых: {g}	The group is not allowed: {g}
+Группа привилегированная (администраторы, операторы, adminCount = 1) — Pult не добавляет в неё учётки. Это делает администратор домена.	The group is privileged (administrators, operators, adminCount = 1) — Pult does not add accounts to it. A domain administrator does that.
+Логин не может заканчиваться точкой.	A login cannot end with a period.
+Логин — латинские буквы, цифры и . - _	A login may contain only Latin letters, digits and . - _
+Логин — от 1 до {MAX_LOGIN} символов.	A login is 1 to {MAX_LOGIN} characters long.
+Название профиля — от 1 до 200 символов.	The profile name must be 1 to 200 characters long.
+Не получилось составить логин: укажите фамилию и имя.	Could not build a login: enter the last and first name.
+Нет связи с контроллерами домена: попытки исчерпаны. Учётка {login} могла остаться созданной и отключённой — повторите операцию, она продолжится с места остановки.	No connection to the domain controllers and no attempts left. Account {login} may have been left created and disabled — retry the operation, it will continue where it stopped.
+Повторить можно только неудавшееся создание учётки.	Only a failed account creation can be retried.
+Повторное чтение из AD не подтвердило создание учётки.	Reading back from AD did not confirm that the account was created.
+Профиль с таким названием уже есть.	A profile with this name already exists.
+Пункт чек-листа «Создать учётку AD» не из этой заявки.	The “Create the AD account” checklist item is not from this ticket.
+Свою операцию согласует другой человек.	Your own operation must be approved by someone else.
+Создавать учётки AD в разрешённых OU (по настройке — после согласования вторым человеком)	Create AD accounts in allowed OUs (optionally after approval by a second person)
+Создание учётки отклонено при согласовании.	Account creation was rejected at approval.
+Создать учётку AD	Create the AD account
+Суффикс UPN не из разрешённых.	The UPN suffix is not allowed.
+У сотрудника уже есть учётка AD.	The employee already has an AD account.
+Укажите OU, где создать учётку.	Specify the OU to create the account in.
+Укажите фамилию и имя.	Enter the last and first name.
+Учётка {login} есть в AD, но создание не доведено ({e}). Повторите операцию — она продолжится с места остановки.	Account {login} exists in AD but its creation was not completed ({e}). Retry the operation — it will continue where it stopped.
+Учётка {login} не создана: {e}	Account {login} was not created: {e}
+Учётка {login} создана в AD ({dn}) и включена, при входе нужно сменить пароль. Временный пароль — у запросившего.	Account {login} was created in AD ({dn}) and enabled; the password must be changed at sign-in. The requester has the temporary password.
+Учётка {login} создана и включена, но не добавлена в группы ({e}). Повторите операцию — она продолжится с этого шага.	Account {login} was created and enabled but not added to the groups ({e}). Retry the operation — it will continue from this step.
+Учётка {login} создана, но отключена: не удалось включить ({e}). Повторите операцию — она продолжится с этого шага.	Account {login} was created but is disabled: it could not be enabled ({e}). Retry the operation — it will continue from this step.
+Учётка {login} создана, но отключена: пароль не задан ({e}). Повторите операцию — она продолжится с этого шага.	Account {login} was created but is disabled: the password was not set ({e}). Retry the operation — it will continue from this step.
+Учётка {} не создана: {e}	Account {} was not created: {e}
+Учётка создаётся формой «Создать учётку AD».	Accounts are created with the “Create AD account” form.
+Учётки создаются только в OU, не во встроенных контейнерах: {ou}	Accounts are created only in OUs, not in built-in containers: {ou}
+Фамилия, имя и отчество — не длиннее 64 символов каждое.	Last, first and middle names: up to 64 characters each.
+Шаблон логина должен содержать {first} или {last}.	The login template must contain {first} or {last}.
+Шаблон логина — не длиннее 64 символов.	The login template must be up to 64 characters long.
+Шаблон логина: между подстановками — только латинские буквы, цифры и . - _	Login template: only Latin letters, digits and . - _ between placeholders.
+Шаблон логина: незакрытая фигурная скобка.	Login template: unclosed curly brace.
+Шаблон логина: неизвестная подстановка {{{t}}}.	Login template: unknown placeholder {{{t}}}.
+Эта OU не из разрешённых для создания учёток (или это встроенный контейнер).	This OU is not allowed for creating accounts (or it is a built-in container).
+Это не DN группы: {g}	Not a group DN: {g}
+Это не суффикс UPN: {s}	Not a UPN suffix: {s}
+группа {dn} не найдена в AD	group {dn} not found in AD
+логин {} или UPN {} уже занят	login {} or UPN {} is already taken
+нет параметров создания	no creation parameters
+нет учётки	no account
+по DN {} уже есть другой объект	another object already exists at DN {}
+создание учётки	account creation
+создание учётки — только по LDAPS (нужен пароль)	account creation requires LDAPS (a password must be set)
+Атрибут {a} не из разрешённых в настройках каталога.	Attribute {a} is not allowed in the directory settings.
+Встроенные контейнеры AD в области записи не допускаются: {dn}	Built-in AD containers are not allowed in the write scope: {dn}
+Выполнение прервалось на середине. Учётка {login} могла остаться созданной и отключённой — повторите операцию, она продолжится с места остановки.	The run was interrupted midway. The account {login} may have been left created and disabled — retry the operation, it will continue where it stopped.
+Для этого сотрудника уже запрошено создание учётки, оно не завершено.	Account creation has already been requested for this employee and is not finished.
+Логин недоступен: укажите другой.	The login is not available: enter another one.
+Некому согласовать создание: право создавать учётки есть только у вас. Выдайте его второму человеку или отключите согласование в настройках каталога.	There is no one to approve the creation: only you can create accounts. Grant the permission to a second person or turn off approval in the directory settings.
+Слишком много предпросмотров. Повторите через минуту.	Too many previews. Try again in a minute.
+Согласован логин {a}, но он оказался занят — создана с логином {login}.	The login {a} was approved but turned out to be taken — the account was created as {login}.
+Создание учётки с такими ФИО в этой OU уже запрошено и не завершено.	Creation of an account with this full name in this OU has already been requested and is not finished.
+Создание учётки — только по LDAPS: без него не задать пароль. Включите LDAPS в настройках подключения к AD.	Account creation requires LDAPS: without it the password cannot be set. Turn on LDAPS in the AD connection settings.
+У группы не прочитан objectSid — Pult не добавляет в неё учётки. Проверьте права учётки записи на чтение.	The group's objectSid could not be read — Pult does not add accounts to it. Check the read permissions of the write account.
+Учётка {login} есть в AD, но Pult её не доводит: {e}	The account {login} exists in AD, but Pult does not finish it: {e}
+Учётка {} не создана: свободные имена заняты другими операциями создания. Повторите операцию.	The account {} was not created: free names are taken by other creation operations. Retry the operation.
+Учётка ещё не появилась в справочнике: связь с сотрудником установит ближайшая синхронизация.	The account is not in the directory yet: the next sync will link it to the employee.
+Учёткой уже пользовались (был вход или пароль сменён) — Pult её не доводит и пароль не задаёт. Проверьте учётку в AD.	The account has already been used (a sign-in or a password change) — Pult does not finish it and does not set the password. Check the account in AD.
+ФИО в форме не совпадает с ФИО сотрудника в справочнике.	The full name in the form does not match the employee's full name in the directory.
+не удалось прочитать objectGUID	could not read objectGUID
+не удалось сохранить ход создания: {e}	could not save the creation progress: {e}
+учётки, созданной этой операцией, нет по DN {}	the account created by this operation is not at DN {}

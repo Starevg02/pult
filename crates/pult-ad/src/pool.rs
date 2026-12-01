@@ -8,7 +8,7 @@ use crate::{
     errors::{AdError, BindFailure, UnavailableReport},
     failover::{Attempt, try_in_order},
 };
-use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, LdapError, Mod, Scope, SearchEntry, ldap_escape};
+use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, LdapError, Mod, Scope, SearchEntry};
 use pult_core::Secret;
 use std::{
     collections::HashSet,
@@ -316,7 +316,7 @@ pub(crate) fn login_filter(login: &str) -> String {
     } else {
         ("sAMAccountName", login)
     };
-    format!("(&(objectCategory=person)(objectClass=user)({attr}={}))", ldap_escape(value))
+    format!("(&(objectCategory=person)(objectClass=user)({attr}={}))", crate::escape::filter_value(value))
 }
 
 /// Сетевые ошибки и ошибки TLS — повод перейти к другому DC. Ответ сервера — нет.

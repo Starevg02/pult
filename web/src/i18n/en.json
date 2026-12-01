@@ -315,6 +315,11 @@
         "owner_changed": "A group chat has a new owner",
         "locked": "A group chat has no owner and is locked",
         "unlocked": "A group chat is available again"
+      },
+      "directory": {
+        "approval": "AD account creation needs approval",
+        "approval_decided": "Decision on AD account creation",
+        "user_create": "An AD account is being created"
       }
     }
   },
@@ -673,7 +678,22 @@
       "groupsHint": "One per line, full DN.",
       "requireTicket": "Operations require a request",
       "attributes": "Attributes that can be edited",
-      "attributesHint": "The \"Edit AD account details\" operation. Logon name, e-mail, groups and security attributes are never edited through Pult. The writer account needs write permission on the selected attributes."
+      "attributesHint": "The \"Edit AD account details\" operation. Logon name, e-mail, groups and security attributes are never edited through Pult. The writer account needs write permission on the selected attributes.",
+      "creation": "Account creation",
+      "createOus": "OUs for new accounts",
+      "createOusHint": "One DN per line; accounts are created in them and in nested OUs. Empty — creation is unavailable. Built-in containers (CN=Users, CN=Builtin, Domain Controllers) are not allowed. Delegate “Create User objects” on these OUs to the writer account, plus the stage 1 rights (reset password, userAccountControl, pwdLastSet, attributes), and “write member” on the allowed groups.",
+      "upnSuffixes": "UPN suffixes",
+      "upnSuffixesHint": "One per line. Empty — only the domain name ({{def}}).",
+      "loginTemplate": "Login template",
+      "loginTemplateHint": "Placeholders: {first}, {last}, {middle} — whole, {f}, {l}, {m} — first letter; Cyrillic is transliterated. Empty — {f}.{last} (i.ivanov). On a collision a number is added: i.ivanov2.",
+      "requireApproval": "Creation only after approval by a second person",
+      "noApprovalWarn": "Without approval one person creates the account; superadmins will be notified.",
+      "profiles": "Account profiles",
+      "profilesHint": "Department and position → OU, groups, attributes and UPN suffix. The creation form picks the profile by the employee and fills in the values; they are checked like manual input.",
+      "profile": "Account profile",
+      "profileName": "Name",
+      "active": "Active",
+      "inactive": "inactive"
     },
     "access": {
       "intro": "Each resource has one owner who approves requests. Changing the owner hands pending approvals over.",
@@ -1718,7 +1738,8 @@
       "removeMember": "Remove from group",
       "update": "Edit AD account details",
       "setFlags": "Account flags",
-      "unknown": "Operation"
+      "unknown": "Operation",
+      "create": "Create AD account"
     },
     "basisDefault": "Request #{{n}}",
     "confirmText": "“{{action}}” for account {{login}}. The change will be written to AD and audited.",
@@ -1734,7 +1755,8 @@
       "queued": "Queued",
       "running": "Running",
       "done": "Done",
-      "failed": "Failed"
+      "failed": "Failed",
+      "approval": "Awaiting approval"
     },
     "unchanged": "already so",
     "showPassword": "Show temporary password",
@@ -1765,7 +1787,12 @@
       "physicalDeliveryOfficeName": "Office",
       "description": "Description",
       "manager": "Manager"
-    }
+    },
+    "approval": {
+      "approved": "Approved by",
+      "rejected": "Rejected by"
+    },
+    "retry": "Retry"
   },
   "remote": {
     "title": "Computers",
@@ -2722,5 +2749,34 @@
     "hint": "Something went wrong in the interface. Reload the page; if that does not help, contact IT support.",
     "reload": "Reload page",
     "details": "Details for IT support"
+  },
+  "createAccount": {
+    "title": "Create AD account",
+    "button": "Create AD account",
+    "profile": "Account profile",
+    "noProfile": "No profile",
+    "ou": "Where to create (OU)",
+    "upnSuffix": "UPN suffix",
+    "login": "Login",
+    "loginHint": "Empty — from the template {{template}}; if taken, with a number (i.ivanov2).",
+    "groups": "Groups",
+    "noScope": "Account creation is not set up: no OUs for new accounts in “Settings → Active Directory: changes”.",
+    "noWriter": "Writing to AD is not set up: no writer account.",
+    "noLdaps": "The domain is not connected over LDAPS — the new account's password cannot be set.",
+    "preview": "Check",
+    "previewTitle": "Will be created",
+    "needsApproval": "Creation will go for approval to a second person who can create accounts.",
+    "changed": "The fields have changed — check again.",
+    "noMail": "No mailbox is created — only the UPN.",
+    "basisDefault": "New hire",
+    "create": "Create",
+    "waiting": "Awaiting approval. Once a second person approves, the account will be created — the result will appear in the ticket and the operations list.",
+    "running": "Creating the account…",
+    "done": "Account {{login}} has been created and enabled. The password must be changed at first sign-in.",
+    "approvals": "AD account creation",
+    "ownApproval": "You requested this creation — someone else approves it.",
+    "adjusted": "The login from the template is taken — the next free one was chosen.",
+    "noApprover": "There is no one to approve: only you can create accounts. Grant the permission to a second person or turn off approval in the directory settings.",
+    "forPerson": "Employee"
   }
 }

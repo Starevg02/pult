@@ -11,6 +11,7 @@ import { dyn, type Tone } from "./helpdeskUtil";
 import { PersonPicker } from "./NewTicketPage";
 import { StatusBadge, TicketLink } from "./parts";
 import { ChecklistRunDialog } from "./directory";
+import { CreateAccountDialog } from "./createAccount";
 import { useModule } from "../../session";
 
 const slaTone: Record<string, Tone> = { ok: "ok", warning: "accent", breached: "bad", paused: "muted", met: "ok" };
@@ -302,7 +303,10 @@ export function Checklist({ d }: { d: TicketDetail }) {
         </form>
       )}
       {(add.error || toggle.error || remove.error) && <ErrorBox error={add.error ?? toggle.error ?? remove.error} />}
-      {running && <ChecklistRunDialog number={n} item={running.id} action={running.action} title={running.title} onClose={() => setRunning(null)} />}
+      {running && running.action === "directory.create_user" && <CreateAccountDialog who={{}} ticket={{ number: n, item: running.id }} onClose={() => setRunning(null)} />}
+      {running && running.action !== "directory.create_user" && (
+        <ChecklistRunDialog number={n} item={running.id} action={running.action} title={running.title} onClose={() => setRunning(null)} />
+      )}
     </Section>
   );
 }

@@ -95,7 +95,7 @@ impl DcPool {
     /// Нужен для разового переноса ролей (например, `PhonebookAdmins` → «Редактор справочника»).
     /// `None` — группы нет.
     pub async fn group_member_dns(&self, group: &str) -> Result<Option<Vec<String>>, AdError> {
-        let g = ldap3::ldap_escape(group.trim());
+        let g = crate::escape::filter_value(group.trim());
         let filter = format!("(&(objectCategory=group)(|(cn={g})(sAMAccountName={g})))");
         let base = self.cfg.base_dn.clone();
         let (_, members) = self

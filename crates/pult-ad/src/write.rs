@@ -25,7 +25,7 @@ pub const UAC_DONT_EXPIRE_PASSWORD: u32 = 0x1_0000;
 pub const NEVER_EXPIRES: u64 = 0x7FFF_FFFF_FFFF_FFFF;
 
 /// Код LDAP `entryAlreadyExists`: AD так отвечает на добавление участника, который уже в группе.
-const RC_ALREADY_EXISTS: u32 = 68;
+pub(crate) const RC_ALREADY_EXISTS: u32 = 68;
 
 /// Атрибуты, которые можно править операцией `user.update` (ADR-0007), и их `rangeUpper` в схеме AD.
 /// Больше ничего этой операцией не пишется, что бы ни было в настройках: ни логин, ни почта, ни группы,
@@ -62,6 +62,96 @@ const STATE_ATTRS: &[&str] = &[
 
 /// Отказ: учётка привилегированная. Текст — в каталоге переводов (`l10n/en.tsv`).
 pub const PROTECTED: &str = "Учётка привилегированная (adminCount = 1, член административных групп) — Pult её не меняет. Это делает администратор домена.";
+
+/// Отказ: группа привилегированная. Текст — в каталоге переводов (`l10n/en.tsv`).
+pub const PRIVILEGED_GROUP: &str = "Группа привилегированная (администраторы, операторы, adminCount = 1) — Pult не добавляет в неё учётки. Это делает администратор домена.";
+
+/// RID привилегированных групп домена: Enterprise Read-only DCs, Domain Admins, Domain Controllers,
+/// Cert Publishers, Schema Admins, Enterprise Admins, Group Policy Creator Owners, Read-only DCs,
+/// Key Admins, Enterprise Key Admins.
+const PRIVILEGED_DOMAIN_RIDS: &[u32] = &[498, 512, 516, 517, 518, 519, 520, 521, 526, 527];
+/// RID групп BUILTIN (`S-1-5-32-…`): Administrators, Account/Server/Print/Backup Operators, Replicator,
+/// Network Configuration Operators, Cryptographic Operators, Hyper-V Administrators.
+const PRIVILEGED_BUILTIN_RIDS: &[u32] = &[544, 548, 549, 550, 551, 552, 556, 569, 578];
+/// Привилегированные группы без постоянного RID — по имени.
+const PRIVILEGED_NAMES: &[&str] = &["dnsadmins"];
+
+/// `objectSid` (двоичный) → признак BUILTIN и RID (последняя часть).
+pub fn sid_rid(b: &[u8]) -> Option<(bool, u32)> {
+    let n = usize::from(*b.get(1)?);
+    if *b.first()? != 1 || b.len() != 8 + 4 * n || n == 0 {
+        return None;
+    }
+    let authority = b[2..8].iter().fold(0u64, |a, x| (a << 8) | u64::from(*x));
+    let sub = |i: usize| u32::from_le_bytes([b[8 + 4 * i], b[9 + 4 * i], b[10 + 4 * i], b[11 + 4 * i]]);
+    if authority != 5 {
+        return None;
+    }
+    Some((n == 2 && sub(0) == 32, sub(n - 1)))
+}
+
+/// Группа привилегированная: по SID, по `adminCount = 1` (её защищает AdminSDHolder) или по имени.
+pub fn is_privileged_group(sid: Option<&[u8]>, admin_count: bool, sam: &str) -> bool {
+    let by_sid = sid.and_then(sid_rid).is_some_and(|(builtin, rid)| {
+        if builtin { PRIVILEGED_BUILTIN_RIDS.contains(&rid) } else { PRIVILEGED_DOMAIN_RIDS.contains(&rid) }
+    });
+    by_sid || admin_count || PRIVILEGED_NAMES.contains(&sam.trim().to_lowercase().as_str())
+}
+
+/// Группа есть и не привилегированная — иначе ошибка (ADR-0007: жёсткий запрет в коде, независимо от настроек
+/// и прав учётки записи). Не прочитан `objectSid` — тоже отказ: без него не понять, что это за группа.
+/// Группа, вложенная (на любой глубине) в привилегированную, тоже привилегированная: её участники получают
+/// права той группы. Вложенность — правилом `LDAP_MATCHING_RULE_IN_CHAIN`.
+pub(crate) async fn group_guard(ldap: &mut Ldap, dn: &str) -> Result<(), AdError> {
+    let attrs = vec!["objectSid", "adminCount", "sAMAccountName"];
+    let res = ldap.search(dn, Scope::Base, "(objectClass=group)", attrs.clone()).await.map_err(to_ad)?;
+    let entries = match res.success() {
+        Ok((rs, _)) => rs,
+        Err(ldap3::LdapError::LdapResult { result }) if result.rc == 32 => Vec::new(),
+        Err(e) => return Err(to_ad(e)),
+    };
+    let Some(e) = entries.into_iter().next().map(SearchEntry::construct) else {
+        return Err(AdError::Ldap { rc: 32, text: format!("группа {dn} не найдена в AD") });
+    };
+    let group = privileged(&e).ok_or_else(|| AdError::Ldap { rc: 50, text: NO_SID.into() })?;
+    if group {
+        return Err(AdError::Ldap { rc: 50, text: PRIVILEGED_GROUP.into() });
+    }
+    // Группы, в которые эта входит (через любые промежуточные).
+    let filter = format!("(&(objectClass=group)(member:{IN_CHAIN}:={}))", crate::escape::filter_value(&e.dn));
+    let base = crate::dn::parts(&e.dn)
+        .into_iter()
+        .skip_while(|p| !p.to_ascii_lowercase().starts_with("dc="))
+        .collect::<Vec<_>>()
+        .join(",");
+    let (outer, _) =
+        ldap.search(&base, Scope::Subtree, &filter, attrs).await.and_then(|r| r.success()).map_err(to_ad)?;
+    for o in outer.into_iter().map(SearchEntry::construct) {
+        if privileged(&o) != Some(false) {
+            return Err(AdError::Ldap { rc: 50, text: PRIVILEGED_GROUP.into() });
+        }
+    }
+    Ok(())
+}
+
+/// `LDAP_MATCHING_RULE_IN_CHAIN`: членство через вложенные группы.
+const IN_CHAIN: &str = "1.2.840.113556.1.4.1941";
+
+/// Отказ: у группы не прочитан `objectSid`. Текст — в каталоге переводов (`l10n/en.tsv`).
+pub const NO_SID: &str =
+    "У группы не прочитан objectSid — Pult не добавляет в неё учётки. Проверьте права учётки записи на чтение.";
+
+/// Привилегированная ли группа из записи поиска; `None` — нет `objectSid`.
+fn privileged(e: &SearchEntry) -> Option<bool> {
+    let sid = e
+        .bin_attrs
+        .get("objectSid")
+        .and_then(|v| v.first().cloned())
+        .or_else(|| e.attrs.get("objectSid").and_then(|v| v.first()).map(|s| s.as_bytes().to_vec()))
+        .filter(|s| sid_rid(s).is_some())?;
+    let first = |a: &str| e.attrs.get(a).and_then(|v| v.first()).cloned().unwrap_or_default();
+    Some(is_privileged_group(Some(&sid), first("adminCount").trim() == "1", &first("sAMAccountName")))
+}
 
 /// Состояние учётки — то, что меняют операции и что показывает карточка заявителя.
 /// Время — как в AD: FILETIME (100 нс от 1601-01-01), 0 — «нет».
@@ -211,7 +301,7 @@ pub(crate) fn unicode_pwd(p: &str) -> Vec<u8> {
     format!("\"{p}\"").encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
-fn to_ad(e: ldap3::LdapError) -> AdError {
+pub(crate) fn to_ad(e: ldap3::LdapError) -> AdError {
     match e {
         ldap3::LdapError::LdapResult { result } => {
             AdError::Ldap { rc: result.rc, text: result.text.trim_end_matches('\0').trim().to_string() }
@@ -220,7 +310,7 @@ fn to_ad(e: ldap3::LdapError) -> AdError {
     }
 }
 
-async fn read_state(ldap: &mut Ldap, dn: &str) -> Result<Option<AccountState>, AdError> {
+pub(crate) async fn read_state(ldap: &mut Ldap, dn: &str) -> Result<Option<AccountState>, AdError> {
     let attrs: Vec<&str> = STATE_ATTRS.iter().copied().chain(EDITABLE_ATTRS.iter().map(|(a, _)| *a)).collect();
     let res = ldap.search(dn, Scope::Base, "(objectClass=user)", attrs).await.map_err(to_ad)?;
     let entries = match res.success() {
@@ -260,7 +350,7 @@ async fn read_state(ldap: &mut Ldap, dn: &str) -> Result<Option<AccountState>, A
     }))
 }
 
-async fn modify(ldap: &mut Ldap, dn: &str, mods: Vec<Mod<Vec<u8>>>) -> Result<u32, AdError> {
+pub(crate) async fn modify(ldap: &mut Ldap, dn: &str, mods: Vec<Mod<Vec<u8>>>) -> Result<u32, AdError> {
     let r = ldap.modify(dn, mods).await.map_err(to_ad)?;
     match r.rc {
         0 | RC_ALREADY_EXISTS => Ok(r.rc),
@@ -268,7 +358,7 @@ async fn modify(ldap: &mut Ldap, dn: &str, mods: Vec<Mod<Vec<u8>>>) -> Result<u3
     }
 }
 
-fn replace(attr: &str, value: Vec<u8>) -> Mod<Vec<u8>> {
+pub(crate) fn replace(attr: &str, value: Vec<u8>) -> Mod<Vec<u8>> {
     Mod::Replace(attr.as_bytes().to_vec(), HashSet::from([value]))
 }
 
@@ -336,7 +426,7 @@ impl DcPool {
 
     /// DN групп с таким именем (`cn` или `sAMAccountName`), не больше двух: две — имя неоднозначно.
     pub async fn group_dns_by_name(&self, name: &str) -> Result<Vec<String>, AdError> {
-        let g = ldap3::ldap_escape(name.trim());
+        let g = crate::escape::filter_value(name.trim());
         let filter = format!("(&(objectCategory=group)(|(cn={g})(sAMAccountName={g})))");
         let base = self.cfg.base_dn.clone();
         let (_, dns) = self
@@ -392,7 +482,7 @@ impl DcPool {
                                 }
                             }
                             GroupQuery::Name(name) => {
-                                let g = ldap3::ldap_escape(name.trim());
+                                let g = crate::escape::filter_value(name.trim());
                                 let filter = format!("(&(objectCategory=group)(|(cn={g})(sAMAccountName={g})))");
                                 let (rs, _) = ldap
                                     .search(&base, Scope::Subtree, &filter, vec!["cn"])
@@ -436,7 +526,10 @@ impl DcPool {
                     let plan: Option<(String, Vec<Mod<Vec<u8>>>)> = match change {
                         Change::AddToGroup { group_dn } if before.in_group(group_dn) => None,
                         Change::AddToGroup { group_dn } => Some((
-                            (*group_dn).to_string(),
+                            {
+                                group_guard(&mut ldap, group_dn).await?;
+                                (*group_dn).to_string()
+                            },
                             vec![Mod::Add(b"member".to_vec(), HashSet::from([dn.as_bytes().to_vec()]))],
                         )),
                         Change::RemoveFromGroup { group_dn } if !before.in_group(group_dn) => None,
@@ -569,6 +662,35 @@ mod tests {
         );
         assert_eq!(s2.expires(), Some(134_116_992_000_000_000));
         assert_eq!(s.expires(), None);
+    }
+
+    fn sid(sub: &[u32]) -> Vec<u8> {
+        let mut b = vec![1, u8::try_from(sub.len()).unwrap(), 0, 0, 0, 0, 0, 5];
+        for s in sub {
+            b.extend_from_slice(&s.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn privileged_groups_by_sid_admincount_and_name() {
+        let domain = |rid: u32| sid(&[21, 1_111, 2_222, 3_333, rid]);
+        assert_eq!(sid_rid(&domain(512)), Some((false, 512)));
+        assert_eq!(sid_rid(&sid(&[32, 544])), Some((true, 544)));
+        assert_eq!(sid_rid(&[1, 2, 0]), None, "обрезанный SID");
+        assert_eq!(sid_rid(&[]), None);
+        for rid in [512, 518, 519, 520, 516] {
+            assert!(is_privileged_group(Some(&domain(rid)), false, "x"), "{rid}");
+        }
+        for rid in [544, 548, 549, 550, 551] {
+            assert!(is_privileged_group(Some(&sid(&[32, rid])), false, "x"), "BUILTIN {rid}");
+        }
+        assert!(!is_privileged_group(Some(&domain(513)), false, "Domain Users"), "Domain Users — не привилегированная");
+        assert!(!is_privileged_group(Some(&domain(1_105)), false, "Buh"), "обычная группа");
+        assert!(!is_privileged_group(Some(&sid(&[32, 545])), false, "Users"), "BUILTIN\\Users");
+        assert!(is_privileged_group(Some(&domain(1_105)), true, "Buh"), "adminCount = 1");
+        assert!(is_privileged_group(None, false, "DnsAdmins"), "по имени");
+        assert!(!is_privileged_group(None, false, "Бухгалтерия"));
     }
 
     #[test]

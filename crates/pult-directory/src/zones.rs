@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct DirectorySettings {
     /// OU (DN), учётки внутри которых (на любой глубине) можно разблокировать, включать, сбрасывать пароль.
@@ -16,6 +16,30 @@ pub struct DirectorySettings {
     /// Атрибуты, которые можно править операцией `user.update` (подмножество `pult_ad::write::EDITABLE_ATTRS`).
     /// Пусто — правка карточки в AD недоступна.
     pub attributes: Vec<String>,
+    /// OU (DN), в которых (и во вложенных) можно создавать учётки (`user.create`). Пусто — создание недоступно.
+    /// Встроенные контейнеры (`CN=Users`, `CN=Builtin`, `OU=Domain Controllers`…) не допускаются.
+    pub create_ous: Vec<String>,
+    /// Разрешённые суффиксы UPN (`corp.local`); пусто — только DNS-имя домена.
+    pub upn_suffixes: Vec<String>,
+    /// Шаблон логина новой учётки (`naming`); пусто — `{f}.{last}`.
+    pub login_template: String,
+    /// Создание учётки — только после согласования вторым человеком (по умолчанию да).
+    pub create_requires_approval: bool,
+}
+
+impl Default for DirectorySettings {
+    fn default() -> Self {
+        Self {
+            user_ous: Vec::new(),
+            groups: Vec::new(),
+            require_ticket: false,
+            attributes: Vec::new(),
+            create_ous: Vec::new(),
+            upn_suffixes: Vec::new(),
+            login_template: String::new(),
+            create_requires_approval: true,
+        }
+    }
 }
 
 impl pult_core::settings::SettingsGroup for DirectorySettings {
@@ -33,12 +57,37 @@ pub fn is_dn(s: &str) -> bool {
 }
 
 impl DirectorySettings {
+    /// Учётка из разрешённых OU. Во встроенных контейнерах (`CN=Users`, `CN=Builtin`…) — никогда (ADR-0007),
+    /// что бы ни было в настройках.
     pub fn user_allowed(&self, dn: &str) -> bool {
-        self.user_ous.iter().any(|ou| within(dn, ou))
+        !pult_ad::dn::in_builtin_container(dn) && self.user_ous.iter().any(|ou| within(dn, ou))
     }
 
+    /// Группа из разрешённых; группы встроенных контейнеров — никогда.
     pub fn group_allowed(&self, dn: &str) -> bool {
-        self.groups.iter().any(|g| same_dn(g, dn))
+        !pult_ad::dn::in_builtin_container(dn) && self.groups.iter().any(|g| same_dn(g, dn))
+    }
+
+    /// Можно ли создать учётку в этой OU: она из разрешённых (или вложена в разрешённую) и это OU, а не
+    /// встроенный контейнер (жёсткий запрет ADR-0007, что бы ни было в настройках).
+    pub fn create_allowed(&self, ou: &str) -> bool {
+        pult_ad::dn::is_creation_ou(ou) && self.create_ous.iter().any(|o| same_dn(o, ou) || within(ou, o))
+    }
+
+    /// Суффиксы UPN, из которых выбирать: из настроек, а если их нет — DNS-имя домена.
+    pub fn upn_choices(&self, base_dn: &str) -> Vec<String> {
+        if self.upn_suffixes.is_empty() {
+            let d = pult_ad::dn::dns_name(base_dn);
+            if d.is_empty() { Vec::new() } else { vec![d] }
+        } else {
+            self.upn_suffixes.clone()
+        }
+    }
+
+    /// Шаблон логина (пусто — по умолчанию).
+    pub fn template(&self) -> &str {
+        let t = self.login_template.trim();
+        if t.is_empty() { crate::naming::DEFAULT_TEMPLATE } else { t }
     }
 
     /// Разрешено ли править атрибут (имя — как в `EDITABLE_ATTRS`).
@@ -62,7 +111,7 @@ impl DirectorySettings {
             }
         }
         self.attributes = attrs;
-        for list in [&mut self.user_ous, &mut self.groups] {
+        for list in [&mut self.user_ous, &mut self.groups, &mut self.create_ous] {
             list.retain(|s| !s.trim().is_empty());
             for s in list.iter_mut() {
                 *s = s.trim().to_string();
@@ -71,6 +120,34 @@ impl DirectorySettings {
                 }
             }
             list.dedup_by(|a, b| same_dn(a, b));
+        }
+        for ou in &self.create_ous {
+            if !pult_ad::dn::is_creation_ou(ou) {
+                return Err(format!("Учётки создаются только в OU, не во встроенных контейнерах: {ou}"));
+            }
+        }
+        for dn in self.user_ous.iter().chain(&self.groups) {
+            if pult_ad::dn::in_builtin_container(dn) {
+                return Err(format!("Встроенные контейнеры AD в области записи не допускаются: {dn}"));
+            }
+        }
+        let mut suffixes: Vec<String> = Vec::new();
+        for s in &self.upn_suffixes {
+            let s = s.trim().trim_start_matches('@').to_lowercase();
+            if s.is_empty() {
+                continue;
+            }
+            if !crate::naming::is_upn_suffix(&s) {
+                return Err(format!("Это не суффикс UPN: {s}"));
+            }
+            if !suffixes.contains(&s) {
+                suffixes.push(s);
+            }
+        }
+        self.upn_suffixes = suffixes;
+        self.login_template = self.login_template.trim().to_string();
+        if !self.login_template.is_empty() {
+            crate::naming::check_template(&self.login_template)?;
         }
         Ok(self)
     }
@@ -102,6 +179,22 @@ mod tests {
         assert_eq!(s.validate().unwrap().user_ous, vec!["OU=A,DC=x"]);
         let bad = DirectorySettings { groups: vec!["Бухгалтерия".into()], ..Default::default() };
         assert!(bad.validate().is_err());
+        // Встроенные контейнеры — ни в области учёток, ни в группах (ADR-0007).
+        for s in [
+            DirectorySettings { user_ous: vec!["CN=Users,DC=x".into()], ..Default::default() },
+            DirectorySettings { groups: vec!["CN=Domain Admins,CN=Users,DC=x".into()], ..Default::default() },
+        ] {
+            assert!(s.clone().validate().is_err(), "{s:?}");
+        }
+        let raw = DirectorySettings {
+            user_ous: vec!["DC=x".into()],
+            groups: vec!["CN=Domain Admins,CN=Users,DC=x".into(), "CN=Buh,OU=Groups,DC=x".into()],
+            ..Default::default()
+        };
+        assert!(raw.user_allowed("CN=a,OU=Staff,DC=x"));
+        assert!(!raw.user_allowed("CN=Administrator,CN=Users,DC=x"), "встроенный контейнер внутри области");
+        assert!(!raw.group_allowed("CN=Domain Admins,CN=Users,DC=x"));
+        assert!(raw.group_allowed("CN=Buh,OU=Groups,DC=x"));
         for bad in ["CN=a\n,DC=x", "=a,DC=x", ""] {
             assert!(!is_dn(bad), "{bad:?}");
         }
@@ -114,6 +207,43 @@ mod tests {
         for bad in ["mail", "userPrincipalName", "member", "x"] {
             let s = DirectorySettings { attributes: vec![bad.into()], ..Default::default() };
             assert!(s.validate().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn creation_scope() {
+        assert!(DirectorySettings::default().create_requires_approval, "по умолчанию — через согласование");
+        let s: DirectorySettings = serde_json::from_value(serde_json::json!({"user_ous": []})).unwrap();
+        assert!(s.create_requires_approval, "старые настройки без поля — тоже через согласование");
+        let s = DirectorySettings { create_ous: vec!["OU=New,OU=Staff,DC=x".into()], ..Default::default() };
+        assert!(s.create_allowed("OU=New,OU=Staff,DC=x"));
+        assert!(s.create_allowed("ou=Sales, ou=new, ou=staff, dc=x"), "вложенная OU");
+        assert!(!s.create_allowed("OU=Staff,DC=x"), "родительская — нет");
+        assert!(!s.create_allowed("CN=Users,DC=x"));
+        assert!(!DirectorySettings::default().create_allowed("OU=New,OU=Staff,DC=x"), "пусто — нельзя");
+        // Встроенный контейнер не проходит, даже если его вписали в настройки в обход проверки.
+        let raw = DirectorySettings { create_ous: vec!["CN=Users,DC=x".into()], ..Default::default() };
+        assert!(!raw.create_allowed("CN=Users,DC=x"));
+        for bad in ["CN=Users,DC=x", "OU=Domain Controllers,DC=x", "DC=x", "CN=Staff,DC=x"] {
+            let s = DirectorySettings { create_ous: vec![bad.into()], ..Default::default() };
+            assert!(s.validate().is_err(), "{bad}");
+        }
+        let s = DirectorySettings {
+            upn_suffixes: vec![" @Corp.Local ".into(), "corp.local".into(), String::new()],
+            login_template: " {last}.{f} ".into(),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap();
+        assert_eq!((s.upn_suffixes.clone(), s.template()), (vec!["corp.local".to_string()], "{last}.{f}"));
+        assert_eq!(s.upn_choices("DC=x,DC=y"), ["corp.local"]);
+        assert_eq!(DirectorySettings::default().upn_choices("DC=corp,DC=local"), ["corp.local"]);
+        assert_eq!(DirectorySettings::default().template(), "{f}.{last}");
+        for bad in [
+            DirectorySettings { upn_suffixes: vec!["corp local".into()], ..Default::default() },
+            DirectorySettings { login_template: "{x}".into(), ..Default::default() },
+        ] {
+            assert!(bad.validate().is_err());
         }
     }
 }

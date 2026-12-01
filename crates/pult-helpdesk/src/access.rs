@@ -1295,6 +1295,9 @@ async fn run_checklist_item(
         "directory.enable" => Kind::Enable,
         "directory.disable" => Kind::Disable,
         "directory.add_member" => Kind::AddMember,
+        "directory.create_user" => {
+            return Err(ApiError::bad_request("invalid_item", "Учётка создаётся формой «Создать учётку AD»."));
+        }
         _ => return Err(ApiError::bad_request("invalid_item", "Неизвестное действие пункта.")),
     };
     debug_assert!(checklist::ACTIONS.contains(&action.as_str()));
@@ -1368,6 +1371,7 @@ fn outcome(v: &OperationView) -> String {
             "user.unlock" => "разблокировка",
             "user.enable" => "включение учётки",
             "user.disable" => "отключение учётки",
+            "user.create" => "создание учётки",
             _ => "сброс пароля",
         };
         let error = v.error.as_deref().unwrap_or("");
@@ -1390,6 +1394,25 @@ fn outcome(v: &OperationView) -> String {
         ("user.enable", false) => format!("Учётка {login} уже была включена, AD не меняли."),
         ("user.disable", true) => format!("Учётка {login} отключена."),
         ("user.disable", false) => format!("Учётка {login} уже была отключена, AD не меняли."),
+        ("user.create", _) => {
+            let dn = v.created_dn.as_deref().unwrap_or(&v.target_dn);
+            let mut text = format!(
+                "Учётка {login} создана в AD ({dn}) и включена, при входе нужно сменить пароль. Временный пароль — у запросившего."
+            );
+            // Согласовали другой логин (его заняли до записи) — об этом в заявке.
+            let approved = v.params.as_ref().and_then(|p| p.pointer("/create/approved/login")).and_then(|x| x.as_str());
+            if let Some(a) = approved.filter(|a| *a != login.as_str()) {
+                text.push(' ');
+                text.push_str(&format!("Согласован логин {a}, но он оказался занят — создана с логином {login}."));
+            }
+            if !v.has_account {
+                text.push(' ');
+                text.push_str(
+                    "Учётка ещё не появилась в справочнике: связь с сотрудником установит ближайшая синхронизация.",
+                );
+            }
+            text
+        }
         _ => format!("Пароль учётки {login} сброшен, при входе нужно сменить. Временный пароль — у запросившего."),
     };
     format!("{text} Проверено повторным чтением из AD.")
@@ -1524,6 +1547,13 @@ mod tests {
             verified: Some(status == "done"),
             error: (status != "done").then(|| "нет прав".into()),
             has_password: false,
+            created_dn: None,
+            approval: None,
+            decided_by_name: None,
+            decision_comment: None,
+            for_person_name: None,
+            for_person_department: None,
+            has_account: true,
             created_at: OffsetDateTime::UNIX_EPOCH,
             finished_at: None,
         }
@@ -1538,6 +1568,15 @@ mod tests {
         assert!(outcome(&op("group.remove_member", "done", true)).contains("убрана из группы CN=Buh,DC=x"));
         assert!(outcome(&op("user.update", "done", false)).contains("уже была такой"));
         assert!(outcome(&op("user.set_flags", "failed", false)).contains("«изменение флагов учётки»"));
+        let mut created = op("user.create", "done", true);
+        created.created_dn = Some("CN=Иванов Иван,OU=New,DC=x".into());
+        assert!(outcome(&created).contains("создана в AD (CN=Иванов Иван,OU=New,DC=x)"));
+        assert!(!outcome(&created).contains("Согласован логин"));
+        created.params = Some(serde_json::json!({"create": {"approved": {"login": "i.ivanov"}}}));
+        created.has_account = false;
+        let text = outcome(&created);
+        assert!(text.contains("Согласован логин i.ivanov") && text.contains("ближайшая синхронизация"), "{text}");
+        assert!(outcome(&op("user.create", "failed", false)).contains("«создание учётки» для ivanov не выполнена"));
     }
 
     #[test]

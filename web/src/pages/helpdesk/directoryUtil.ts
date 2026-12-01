@@ -1,5 +1,6 @@
 // Каталог AD: коды операций, ключи переводов, нужные разрешения, тона состояний.
-import type { OperationKind } from "../../api/client";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api, ok, type OperationKind, type OperationView } from "../../api/client";
 import type { Tone } from "./helpdeskUtil";
 
 /** Код операции → ключ перевода (точка в ключе i18next — разделитель). */
@@ -12,6 +13,7 @@ export const KIND_KEY: Record<string, string> = {
   "user.reset_password": "resetPassword",
   "user.update": "update",
   "user.set_flags": "setFlags",
+  "user.create": "create",
 };
 
 export const KIND_PERM: Record<OperationKind, string> = {
@@ -23,6 +25,7 @@ export const KIND_PERM: Record<OperationKind, string> = {
   "user.reset_password": "directory.user.reset_password",
   "user.update": "directory.user.edit",
   "user.set_flags": "directory.user.flags",
+  "user.create": "directory.user.create",
 };
 
 /** Группа по DN — для показа: первое CN (`CN=Бухгалтерия,OU=…` → «Бухгалтерия»). */
@@ -52,4 +55,16 @@ export function localDay(iso: string): string {
 /** Сегодня по местному времени — `min` для поля срока. */
 export function todayLocal(): string {
   return ymd(new Date());
+}
+
+/** «Повторить» неудавшееся создание: продолжит с места остановки. */
+export function useRetry(id: string, number?: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => ok<OperationView>(api.POST("/api/directory/operations/{id}/retry", { params: { path: { id } } })),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["directory-op", id] });
+      if (number) void qc.invalidateQueries({ queryKey: ["directory-ops", number] });
+    },
+  });
 }

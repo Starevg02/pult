@@ -317,6 +317,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/directory/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Профили учётки (все, и неактивные). */
+        get: operations["list_profiles"];
+        put?: never;
+        post: operations["create_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/directory/profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_profile"];
+        post?: never;
+        delete: operations["delete_profile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/engineers/candidates": {
         parameters: {
             query?: never;
@@ -2414,6 +2447,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/directory/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Создания учёток, которые ждут согласования. */
+        get: operations["list_account_approvals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/create-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["create_options"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/directory/operations": {
         parameters: {
             query?: never;
@@ -2446,6 +2512,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/directory/operations/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Согласовать или отклонить создание учётки. */
+        post: operations["decide_account_creation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/directory/operations/{id}/password": {
         parameters: {
             query?: never;
@@ -2463,6 +2546,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/directory/operations/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Повторить неудавшееся создание учётки: продолжит с места остановки. */
+        post: operations["retry_account_creation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/directory/persons/{id}/account": {
         parameters: {
             query?: never;
@@ -2474,6 +2574,40 @@ export interface paths {
         get: operations["person_account"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Создать учётку AD (`user.create`): по умолчанию — после согласования вторым человеком. */
+        post: operations["create_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/users/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Предпросмотр создания: DN, логин, UPN, группы — без записи в AD. */
+        post: operations["preview_user"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5768,6 +5902,43 @@ export interface components {
             ticket_number: number;
             ticket_title: string;
         };
+        AccountProfile: {
+            attributes: {
+                [key: string]: string;
+            };
+            /** Format: uuid */
+            department_id?: string | null;
+            department_name?: string | null;
+            groups: string[];
+            /** Format: uuid */
+            id: string;
+            is_active: boolean;
+            name: string;
+            /** @description OU для создания (из разрешённых); пусто — не подставляется. */
+            ou: string;
+            /** Format: uuid */
+            position_id?: string | null;
+            position_name?: string | null;
+            /** Format: int32 */
+            sort: number;
+            upn_suffix: string;
+        };
+        AccountProfileInput: {
+            attributes?: {
+                [key: string]: string;
+            };
+            /** Format: uuid */
+            department_id?: string | null;
+            groups?: string[];
+            is_active?: boolean;
+            name: string;
+            ou?: string;
+            /** Format: uuid */
+            position_id?: string | null;
+            /** Format: int32 */
+            sort?: number;
+            upn_suffix?: string;
+        };
         /** @description Состояние учётки AD сотрудника — для карточки заявителя. */
         AccountView: {
             /**
@@ -6982,6 +7153,48 @@ export interface components {
             status: string;
             target_user?: string | null;
         };
+        CreateDecision: {
+            approve: boolean;
+            comment?: string | null;
+        };
+        /** @description Подсказки формы: из чего выбирать. */
+        CreateOptions: {
+            /** @description Согласование включено, а согласовать некому: право создавать учётки только у этого пользователя. */
+            approver_missing: boolean;
+            /** @description Атрибуты карточки, которые можно заполнить (кроме ФИО). */
+            attributes: string[];
+            /** @description Разрешённые группы. */
+            groups: string[];
+            /** @description Домен подключён по LDAPS (без него пароль не задать — создание невозможно). */
+            ldaps: boolean;
+            login_template: string;
+            /** @description OU для создания (из настроек); пусто — создание недоступно. */
+            ous: string[];
+            profiles: components["schemas"]["AccountProfile"][];
+            requires_approval: boolean;
+            upn_suffixes: string[];
+            /** @description Запись в AD настроена (есть учётка записи). */
+            writer: boolean;
+        };
+        /** @description Предпросмотр: что будет создано (без записи в AD). */
+        CreatePreview: {
+            /** @description Согласование включено, а согласовать некому: право создавать учётки только у запросившего. */
+            approver_missing: boolean;
+            attributes: {
+                [key: string]: string;
+            };
+            cn: string;
+            display_name: string;
+            dn: string;
+            groups: string[];
+            login: string;
+            /** @description Первый вариант логина занят — подобран следующий (какие именно заняты, не сообщается). */
+            login_adjusted: boolean;
+            ou: string;
+            /** @description Создание пойдёт на согласование. */
+            requires_approval: boolean;
+            upn: string;
+        };
         CreateTicket: {
             /**
              * Format: date-time
@@ -7023,6 +7236,21 @@ export interface components {
              */
             template_id?: string | null;
             title: string;
+        };
+        /** @description Запрос операции: форма, основание, заявка и пункт чек-листа. */
+        CreateUserRequest: {
+            basis: string;
+            /**
+             * Format: uuid
+             * @description Пункт чек-листа «Создать учётку AD» этой заявки: выполнится после создания.
+             */
+            checklist_item_id?: string | null;
+            confirm?: boolean;
+            /** @description Один ключ на одно намерение; повтор с ключом неудавшейся операции продолжает её. */
+            idempotency_key: string;
+            /** Format: int64 */
+            ticket_number?: number | null;
+            user: components["schemas"]["NewUserInput"];
         };
         Created: {
             after_hours?: components["schemas"]["AfterHours"] | null;
@@ -7228,21 +7456,35 @@ export interface components {
         DirectoryConfig: {
             /** @description Атрибуты, которые можно править операцией `user.update`. */
             attributes: string[];
+            /** @description OU для создания учёток (`user.create`); пусто — создание недоступно. */
+            create_ous: string[];
+            create_requires_approval: boolean;
+            /** @description Суффикс по умолчанию, если список пуст. */
+            default_upn_suffix: string;
             /** @description Из чего выбирать: все атрибуты, которые Pult вообще умеет править. */
             editable_attributes: string[];
             groups: string[];
             has_writer_password: boolean;
             /** @description Домен подключён по LDAPS: без этого сброс пароля невозможен. */
             ldaps: boolean;
+            /** @description Шаблон логина; пусто — `{f}.{last}`. */
+            login_template: string;
             require_ticket: boolean;
+            /** @description Разрешённые суффиксы UPN; пусто — DNS-имя домена. */
+            upn_suffixes: string[];
             user_ous: string[];
             /** @description Учётка записи (делегированные права на нужные OU и группы, не Domain Admins). */
             writer_bind_dn?: string | null;
         };
         DirectoryConfigInput: {
             attributes?: string[];
+            create_ous?: string[];
+            /** @description Не передано — создание через согласование. */
+            create_requires_approval?: boolean;
             groups?: string[];
+            login_template?: string;
             require_ticket?: boolean;
+            upn_suffixes?: string[];
             user_ous?: string[];
             /** @description Пусто — запись выключена (учётка записи и её пароль стираются). */
             writer_bind_dn?: string | null;
@@ -8347,6 +8589,33 @@ export interface components {
             /** Format: password */
             value: string;
         };
+        /** @description Форма «Создать учётку AD». */
+        NewUserInput: {
+            /** @description Атрибуты карточки (`title`, `department`…) из разрешённых; пустые не пишутся. */
+            attributes?: {
+                [key: string]: string;
+            };
+            first_name: string;
+            groups?: string[];
+            last_name: string;
+            /** @description Логин вручную; пусто — по шаблону. */
+            login?: string | null;
+            middle_name?: string;
+            /** @description OU (DN) из разрешённых для создания. */
+            ou: string;
+            /**
+             * Format: uuid
+             * @description Сотрудник справочника, для которого создаём (кнопка в его карточке): после создания учётка связывается с ним.
+             */
+            person_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Профиль учётки, из которого подставлены значения (для журнала).
+             */
+            profile_id?: string | null;
+            /** @description Суффикс UPN из разрешённых; пусто — первый. */
+            upn_suffix?: string | null;
+        };
         NewWallPost: {
             body: string;
             /**
@@ -8480,9 +8749,11 @@ export interface components {
          * @description Операция записи. Других нет: произвольного LDAP modify модуль не умеет.
          * @enum {string}
          */
-        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags";
+        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags" | "user.create";
         OperationView: {
             after?: Record<string, never> | null;
+            /** @description Согласование: пусто — не требовалось, `pending`, `approved`, `rejected`. */
+            approval?: string | null;
             basis: string;
             /**
              * @description Состояние учётки до и после: `enabled`, `locked`, `must_change_password`, `password_never_expires`,
@@ -8493,10 +8764,22 @@ export interface components {
             changed?: boolean | null;
             /** Format: date-time */
             created_at: string;
+            /** @description `user.create`: DN создаваемой учётки (запоминается до записи в AD — повтор продолжает с ним). */
+            created_dn?: string | null;
+            decided_by_name?: string | null;
+            decision_comment?: string | null;
             error?: string | null;
             /** Format: date-time */
             finished_at?: string | null;
+            for_person_department?: string | null;
+            /** @description `user.create` из карточки сотрудника: ФИО и подразделение сотрудника (их видит согласующий). */
+            for_person_name?: string | null;
             group_dn?: string | null;
+            /**
+             * @description Учётка операции есть в справочнике (`ad_accounts`). У созданной `false` — ещё не появилась: связь с
+             *     сотрудником установит ближайшая синхронизация.
+             */
+            has_account: boolean;
             /** @description Временный пароль ждёт показа запросившему. */
             has_password: boolean;
             /** Format: uuid */
@@ -8515,7 +8798,7 @@ export interface components {
             requested_by_name?: string | null;
             /** @description Операцию запросил робот исполнения. */
             robot: boolean;
-            /** @description `queued`, `running`, `done`, `failed`. */
+            /** @description `approval` (ждёт согласования), `queued`, `running`, `done`, `failed`. */
             status: string;
             target_dn: string;
             /** Format: int64 */
@@ -10785,6 +11068,90 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DirectoryConfig"];
                 };
+            };
+        };
+    };
+    list_profiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountProfile"][];
+                };
+            };
+        };
+    };
+    create_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountProfileInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    update_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountProfileInput"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -14678,6 +15045,44 @@ export interface operations {
             };
         };
     };
+    list_account_approvals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationView"][];
+                };
+            };
+        };
+    };
+    create_options: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateOptions"];
+                };
+            };
+        };
+    };
     list_operations: {
         parameters: {
             query: {
@@ -14744,6 +15149,39 @@ export interface operations {
             };
         };
     };
+    decide_account_creation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDecision"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationView"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     reveal_password: {
         parameters: {
             query?: never;
@@ -14773,6 +15211,27 @@ export interface operations {
             };
         };
     };
+    retry_account_creation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationView"];
+                };
+            };
+        };
+    };
     person_account: {
         parameters: {
             query?: never;
@@ -14790,6 +15249,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountView"];
+                };
+            };
+        };
+    };
+    create_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationView"];
+                };
+            };
+        };
+    };
+    preview_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewUserInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatePreview"];
                 };
             };
         };

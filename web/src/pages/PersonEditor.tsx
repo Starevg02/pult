@@ -4,7 +4,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, ok, type DictItem, type Duplicate, type FieldSource, type Me, type Person, type PersonInput, type Site } from "../api/client";
+import { can, useModule } from "../session";
 import { Button, Dialog, ErrorBox, Field, Input, Select } from "../ui";
+import { CreateAccountDialog } from "./helpdesk/createAccount";
 
 type Key = "last_name" | "first_name" | "middle_name" | "work_phone" | "mobile_phone" | "email" | "room";
 
@@ -25,6 +27,7 @@ function toInput(p: Person | null): PersonInput {
 
 export function PersonEditor({
   person,
+  me,
   fieldSources,
   departments,
   onClose,
@@ -45,6 +48,10 @@ export function PersonEditor({
   const positions = useQuery({ queryKey: ["positions"], queryFn: () => ok<DictItem[]>(api.GET("/api/phonebook/positions", { params: { query: {} } })) });
   const sites = useQuery({ queryKey: ["sites"], queryFn: () => ok<Site[]>(api.GET("/api/sites")) });
   const locked = (field: string) => !!person?.ad_login && fieldSources[field] === "ad";
+  // Приём на работу: сотрудник уже в справочнике, учётки AD у него ещё нет.
+  const directory = useModule("directory");
+  const [creating, setCreating] = useState(false);
+  const canCreate = !!person && !person.ad_login && directory && can(me, "directory.user.create");
 
   const save = useMutation({
     meta: { toast: t("common.saved") },
@@ -160,12 +167,30 @@ export function PersonEditor({
         {save.error && !conflict && <ErrorBox error={save.error} />}
         {check.error && <ErrorBox error={check.error} />}
         <div className="flex justify-end gap-2 border-t border-line pt-4">
+          {canCreate && (
+            <Button className="mr-auto" onClick={() => setCreating(true)}>
+              {t("createAccount.button")}
+            </Button>
+          )}
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="submit" variant="primary" disabled={save.isPending || check.isPending}>
             {t("common.save")}
           </Button>
         </div>
       </form>
+      {creating && person && (
+        <CreateAccountDialog
+          who={{
+            person_id: person.id,
+            last_name: person.last_name,
+            first_name: person.first_name,
+            middle_name: person.middle_name,
+            department_id: person.department_id,
+            position_id: person.position_id,
+          }}
+          onClose={() => setCreating(false)}
+        />
+      )}
     </Dialog>
   );
 }

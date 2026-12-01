@@ -15,8 +15,11 @@
 //! Вход, сессии, роли, аудит, очередь и пул контроллеров — из ядра и `pult-ad`/`pult-people`.
 
 pub mod api;
+pub mod create;
 pub mod groups;
+pub mod naming;
 pub mod ops;
+pub mod profiles;
 pub mod zones;
 
 use pult_core::Permission;
@@ -67,6 +70,11 @@ pub mod perm {
         description: "Сбрасывать пароль учёток AD в разрешённых OU",
         default_roles: &[ROLE_SUPERADMIN],
     };
+    pub const CREATE: Permission = Permission {
+        code: "directory.user.create",
+        description: "Создавать учётки AD в разрешённых OU (по настройке — после согласования вторым человеком)",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
     pub const MANAGE: Permission = Permission {
         code: "directory.manage",
         description: "Настраивать запись в AD: учётку записи, разрешённые OU и группы",
@@ -84,6 +92,7 @@ pub fn permissions() -> Vec<Permission> {
         perm::RESET_PASSWORD,
         perm::EDIT,
         perm::FLAGS,
+        perm::CREATE,
         perm::MANAGE,
     ]
 }
@@ -112,6 +121,14 @@ where
             .routes(routes!(api::get_operation))
             .routes(routes!(api::reveal_password))
             .routes(routes!(api::person_account))
+            .routes(routes!(create::api::create_options))
+            .routes(routes!(create::api::preview_user))
+            .routes(routes!(create::api::create_user))
+            .routes(routes!(create::api::list_account_approvals))
+            .routes(routes!(create::api::decide_account_creation))
+            .routes(routes!(create::api::retry_account_creation))
+            .routes(routes!(profiles::list_profiles, profiles::create_profile))
+            .routes(routes!(profiles::update_profile, profiles::delete_profile))
     }
 
     fn permissions(&self) -> Vec<Permission> {

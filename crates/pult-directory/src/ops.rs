@@ -46,10 +46,12 @@ pub enum Kind {
     Update,
     #[serde(rename = "user.set_flags")]
     SetFlags,
+    #[serde(rename = "user.create")]
+    Create,
 }
 
 impl Kind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::AddMember,
         Self::RemoveMember,
         Self::Unlock,
@@ -58,6 +60,7 @@ impl Kind {
         Self::ResetPassword,
         Self::Update,
         Self::SetFlags,
+        Self::Create,
     ];
 
     pub fn code(self) -> &'static str {
@@ -70,6 +73,7 @@ impl Kind {
             Self::ResetPassword => "user.reset_password",
             Self::Update => "user.update",
             Self::SetFlags => "user.set_flags",
+            Self::Create => "user.create",
         }
     }
 
@@ -87,6 +91,7 @@ impl Kind {
             Self::ResetPassword => &perm::RESET_PASSWORD,
             Self::Update => &perm::EDIT,
             Self::SetFlags => &perm::FLAGS,
+            Self::Create => &perm::CREATE,
         }
     }
 
@@ -95,7 +100,7 @@ impl Kind {
         matches!(self, Self::AddMember | Self::RemoveMember)
     }
 
-    fn audit_action(self) -> &'static str {
+    pub(crate) fn audit_action(self) -> &'static str {
         match self {
             Self::AddMember => "directory.group.add_member",
             Self::RemoveMember => "directory.group.remove_member",
@@ -105,11 +110,13 @@ impl Kind {
             Self::ResetPassword => "directory.user.reset_password",
             Self::Update => "directory.user.update",
             Self::SetFlags => "directory.user.set_flags",
+            Self::Create => "directory.user.create",
         }
     }
 }
 
-/// Параметры операции: атрибуты (`user.update`) и флаги (`user.set_flags`). У остальных — пусто.
+/// Параметры операции: атрибуты (`user.update`), флаги (`user.set_flags`), что создать (`user.create`).
+/// У остальных — пусто.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Params {
     /// Атрибут → новое значение; пустая строка — очистить. Имена — из списка, разрешённого в настройках.
@@ -117,6 +124,8 @@ pub struct Params {
     pub attributes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<FlagsInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<crate::create::CreateSpec>,
 }
 
 /// Флаги учётки; не передан — не менять.
@@ -197,6 +206,15 @@ pub fn authorize(
                 && !params.attributes.is_empty()
                 && params.attributes.keys().all(|a| s.attribute_allowed(a))
         }
+        // Создание: OU из разрешённых для создания (не встроенный контейнер), группы — из разрешённых,
+        // атрибуты — из разрешённых для правки. Учётки ещё нет, `target_dn` не участвует.
+        Kind::Create => params.create.as_ref().is_some_and(|c| {
+            s.create_allowed(&c.ou)
+                && pult_ad::dn::within(&c.dn, &c.ou)
+                && pult_ad::dn::parts(&c.dn).len() == pult_ad::dn::parts(&c.ou).len() + 1
+                && c.groups.iter().all(|g| s.group_allowed(g))
+                && c.attributes.keys().all(|a| s.attribute_allowed(a))
+        }),
         _ => s.user_allowed(target_dn),
     };
     if in_zone { Ok(()) } else { Err(ApiError::Forbidden) }
@@ -204,7 +222,7 @@ pub fn authorize(
 
 /// Привести параметры к виду для записи: имена атрибутов — как в схеме, значения обрезаны и проверены.
 /// Лишние параметры у других операций отбрасываются.
-async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiResult<Params> {
+pub(crate) async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiResult<Params> {
     let bad = |m: String| ApiError::bad_request("invalid_operation", m);
     match kind {
         Kind::Update => {
@@ -238,7 +256,7 @@ async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiResult<Params
                 }
                 out.insert(attr.to_string(), value);
             }
-            Ok(Params { attributes: out, flags: None })
+            Ok(Params { attributes: out, flags: None, create: None })
         }
         Kind::SetFlags => {
             let f = p.flags.filter(|f| !f.is_empty()).ok_or_else(|| bad("Укажите, какие флаги изменить.".into()))?;
@@ -247,7 +265,7 @@ async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiResult<Params
             {
                 return Err(bad("Срок действия учётки — дата между 2000 и 2200 годом.".into()));
             }
-            Ok(Params { attributes: BTreeMap::new(), flags: Some(f) })
+            Ok(Params { attributes: BTreeMap::new(), flags: Some(f), create: None })
         }
         _ => Ok(Params::default()),
     }
@@ -292,7 +310,7 @@ pub struct NewOperation {
 pub struct OperationView {
     pub id: Uuid,
     pub kind: String,
-    /// `queued`, `running`, `done`, `failed`.
+    /// `approval` (ждёт согласования), `queued`, `running`, `done`, `failed`.
     pub status: String,
     pub person_id: Option<Uuid>,
     pub login: String,
@@ -321,6 +339,18 @@ pub struct OperationView {
     pub error: Option<String>,
     /// Временный пароль ждёт показа запросившему.
     pub has_password: bool,
+    /// `user.create`: DN создаваемой учётки (запоминается до записи в AD — повтор продолжает с ним).
+    pub created_dn: Option<String>,
+    /// Согласование: пусто — не требовалось, `pending`, `approved`, `rejected`.
+    pub approval: Option<String>,
+    pub decided_by_name: Option<String>,
+    pub decision_comment: Option<String>,
+    /// `user.create` из карточки сотрудника: ФИО и подразделение сотрудника (их видит согласующий).
+    pub for_person_name: Option<String>,
+    pub for_person_department: Option<String>,
+    /// Учётка операции есть в справочнике (`ad_accounts`). У созданной `false` — ещё не появилась: связь с
+    /// сотрудником установит ближайшая синхронизация.
+    pub has_account: bool,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: OffsetDateTime,
@@ -329,16 +359,30 @@ pub struct OperationView {
     pub finished_at: Option<OffsetDateTime>,
 }
 
-const VIEW: &str = "SELECT o.id, o.kind, o.status, p.id AS person_id, a.sam_account_name AS login, o.target_dn, o.group_dn, o.params,
+const VIEW: &str = "SELECT o.id, o.kind, o.status, coalesce(p.id, o.for_person_id) AS person_id,
+        coalesce(a.sam_account_name, o.params->'create'->>'login', '') AS login, o.target_dn, o.group_dn, o.params,
         t.number AS ticket_number, o.basis, o.requested_by, o.robot,
         (SELECT coalesce(nullif(trim(concat_ws(' ', rp.last_name, rp.first_name)), ''), ra.display_name, ra.sam_account_name)
            FROM users ru JOIN ad_accounts ra ON ra.id = ru.ad_account_id
            LEFT JOIN persons rp ON rp.id = ru.person_id WHERE ru.id = o.requested_by) AS requested_by_name,
-        o.before, o.after, o.changed, o.verified, o.error, (o.secret IS NOT NULL) AS has_password, o.created_at, o.finished_at
+        o.before, o.after, o.changed, o.verified, o.error, (o.secret IS NOT NULL) AS has_password, o.created_dn,
+        o.approval, o.decision_comment,
+        (SELECT coalesce(nullif(trim(concat_ws(' ', dp.last_name, dp.first_name)), ''), da.display_name, da.sam_account_name)
+           FROM users du JOIN ad_accounts da ON da.id = du.ad_account_id
+           LEFT JOIN persons dp ON dp.id = du.person_id WHERE du.id = o.decided_by) AS decided_by_name,
+        (SELECT nullif(trim(concat_ws(' ', fp.last_name, fp.first_name, fp.middle_name)), '')
+           FROM persons fp WHERE fp.id = o.for_person_id) AS for_person_name,
+        (SELECT fd.name FROM persons fp JOIN departments fd ON fd.id = fp.department_id
+          WHERE fp.id = o.for_person_id) AS for_person_department,
+        (o.account_id IS NOT NULL) AS has_account,
+        o.created_at, o.finished_at
    FROM directory_operations o
-   JOIN ad_accounts a ON a.id = o.account_id
+   LEFT JOIN ad_accounts a ON a.id = o.account_id
    LEFT JOIN LATERAL (SELECT id FROM persons WHERE ad_account_id = a.id LIMIT 1) p ON true
    LEFT JOIN tickets t ON t.id = o.ticket_id";
+
+/// Выборка операций для списков (`WHERE`/`ORDER BY` добавляет вызывающий).
+pub(crate) const VIEW_SQL: &str = VIEW;
 
 pub async fn view(db: &sqlx::PgPool, id: Uuid) -> ApiResult<OperationView> {
     Ok(sqlx::query_as(&format!("{VIEW} WHERE o.id = $1")).bind(id).fetch_one(db).await?) // SAFE: константа VIEW
@@ -353,7 +397,7 @@ pub async fn for_ticket(db: &sqlx::PgPool, ticket: Uuid) -> ApiResult<Vec<Operat
 }
 
 /// Учётка записи текущего домена: DN и зашифрованный пароль.
-async fn writer(db: &sqlx::PgPool, domain: Uuid) -> Result<Option<(String, Vec<u8>)>, sqlx::Error> {
+pub(crate) async fn writer(db: &sqlx::PgPool, domain: Uuid) -> Result<Option<(String, Vec<u8>)>, sqlx::Error> {
     let row: Option<(Option<String>, Option<Vec<u8>>)> =
         sqlx::query_as("SELECT writer_bind_dn, writer_secret FROM ad_domains WHERE id = $1")
             .bind(domain)
@@ -373,8 +417,8 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
 /// Запросить операцию от имени робота исполнения: права — роли «Робот», область — та же, что у людей.
 /// Повтор с тем же ключом — та же операция.
 pub async fn request_robot(core: &Core, n: NewOperation) -> ApiResult<OperationView> {
-    if n.kind == Kind::ResetPassword {
-        // Временный пароль некому показать.
+    if matches!(n.kind, Kind::ResetPassword | Kind::Create) {
+        // Временный пароль некому показать; создавать учётки робот пока не умеет (ADR-0008, Р2–Р3).
         return Err(ApiError::Forbidden);
     }
     submit(core, Requester::Robot, n).await
@@ -384,6 +428,9 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     // Выключенный каталог не пишет в AD и через заявки (выдача доступа, пункты чек-листа).
     if !pult_core::org::module_enabled(core, pult_core::org::Gated::Directory).await {
         return Err(ApiError::NotFound);
+    }
+    if n.kind == Kind::Create {
+        return Err(ApiError::bad_request("invalid_operation", "Учётка создаётся формой «Создать учётку AD»."));
     }
     let key = n.idempotency_key.trim();
     if !(8..=200).contains(&key.chars().count()) {
@@ -511,7 +558,7 @@ async fn is_own(db: &sqlx::PgPool, user: Uuid, account: Uuid) -> Result<bool, sq
 }
 
 /// Операция с этим ключом: своя — вернуть, чужая — отказ (ключ не открывает чужие операции).
-async fn existing(core: &Core, who: Requester<'_>, key: &str) -> ApiResult<Option<OperationView>> {
+pub(crate) async fn existing(core: &Core, who: Requester<'_>, key: &str) -> ApiResult<Option<OperationView>> {
     let row: Option<(Uuid, Option<Uuid>, bool)> =
         sqlx::query_as("SELECT id, requested_by, robot FROM directory_operations WHERE idempotency_key = $1")
             .bind(key)
@@ -548,7 +595,7 @@ struct Claimed {
 struct ClaimRow {
     status: String,
     kind: String,
-    account_id: Uuid,
+    account_id: Option<Uuid>,
     target_dn: String,
     group_dn: Option<String>,
     params: Option<Value>,
@@ -559,7 +606,7 @@ struct ClaimRow {
 }
 
 /// Состояние учётки для журнала операций и аудита.
-fn state_json(s: &AccountState) -> Value {
+pub(crate) fn state_json(s: &AccountState) -> Value {
     json!({
         "dn": s.dn,
         "enabled": s.is_enabled(),
@@ -579,7 +626,8 @@ fn ts(ft: u64) -> Option<OffsetDateTime> {
 /// Неполученные временные пароли не хранятся дольше суток (вызывается и по расписанию).
 pub async fn prune_secrets(db: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
     Ok(sqlx::query(
-        "UPDATE directory_operations SET secret = NULL WHERE secret IS NOT NULL AND finished_at < now() - interval '1 day'",
+        "UPDATE directory_operations SET secret = NULL, create_secret = NULL
+          WHERE (secret IS NOT NULL OR create_secret IS NOT NULL) AND finished_at < now() - interval '1 day'",
     )
     .execute(db)
     .await?
@@ -628,11 +676,16 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
         return Err(ApiError::NotFound);
     };
     let kind = Kind::parse(&kind).ok_or_else(|| ApiError::internal(format!("неизвестная операция {kind}")))?;
-    if status == "done" || status == "failed" {
-        // Повторная доставка задачи: операция уже выполнена — ничего не делаем.
+    if matches!(status.as_str(), "done" | "failed" | "approval") {
+        // Повторная доставка задачи: операция уже выполнена (или ещё ждёт согласования) — ничего не делаем.
         tx.commit().await?;
         return Ok(Finished { view: view(&core.db, op).await?, fresh: false });
     }
+    if kind == Kind::Create {
+        tx.commit().await?;
+        return crate::create::execute(core, op, last_attempt).await;
+    }
+    let account = account.ok_or_else(|| ApiError::internal("у операции нет учётки"))?;
     let params: Params = match params {
         Some(v) => serde_json::from_value(v).map_err(ApiError::internal)?,
         None => Params::default(),
@@ -729,6 +782,7 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
         (Kind::Disable, _) => Change::SetEnabled(false),
         (Kind::ResetPassword, Some(p)) => Change::SetPassword { password: p, must_change: true },
         (Kind::ResetPassword, None) => return Err(Perform::Failed("нет пароля".into())),
+        (Kind::Create, _) => return Err(Perform::Failed("нет учётки".into())),
     };
     match pool.apply(&c.dn, change).await {
         Ok(a) => {
@@ -764,6 +818,7 @@ async fn finish(
                 Kind::Enable => a.after.is_enabled(),
                 Kind::Disable => !a.after.is_enabled(),
                 Kind::ResetPassword => a.after.pwd_last_set == 0,
+                Kind::Create => false,
             };
             let err = (!ok).then(|| "Повторное чтение из AD не подтвердило изменение.".to_string());
             (
@@ -829,7 +884,11 @@ async fn finish(
     Ok(Finished { view: view(&core.db, op).await?, fresh: true })
 }
 
-async fn store_state(ex: impl sqlx::PgExecutor<'_>, account: Uuid, s: &AccountState) -> Result<(), sqlx::Error> {
+pub(crate) async fn store_state(
+    ex: impl sqlx::PgExecutor<'_>,
+    account: Uuid,
+    s: &AccountState,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE ad_accounts SET user_account_control = $2, is_enabled = $3, lockout_time = $4, pwd_last_set = $5,
                 last_logon = $6, state_read_at = now() WHERE id = $1",
@@ -846,7 +905,7 @@ async fn store_state(ex: impl sqlx::PgExecutor<'_>, account: Uuid, s: &AccountSt
 }
 
 /// Временный пароль: 16 символов, все четыре класса символов (требования сложности AD), без похожих букв.
-fn temp_password() -> ApiResult<Secret> {
+pub(crate) fn temp_password() -> ApiResult<Secret> {
     use ring::rand::{SecureRandom, SystemRandom};
     const SETS: [&[u8]; 4] = [b"ABCDEFGHJKLMNPQRSTUVWXYZ", b"abcdefghijkmnopqrstuvwxyz", b"23456789", b"!#%+-=?@"];
     let rng = SystemRandom::new();
@@ -1015,6 +1074,7 @@ mod tests {
             groups: vec!["CN=Buh,OU=Groups,DC=x".into()],
             require_ticket: false,
             attributes: vec!["title".into()],
+            ..Default::default()
         };
         let p = Params::default();
         let user = "CN=Ivan,OU=Users,DC=x";
@@ -1040,8 +1100,9 @@ mod tests {
             "нет права добавлять"
         );
         // Правка — только разрешённые атрибуты и не пустая.
-        let title = Params { attributes: BTreeMap::from([("title".into(), "Инженер".into())]), flags: None };
-        let dept = Params { attributes: BTreeMap::from([("department".into(), "ИТ".into())]), flags: None };
+        let title =
+            Params { attributes: BTreeMap::from([("title".into(), "Инженер".into())]), ..Default::default() };
+        let dept = Params { attributes: BTreeMap::from([("department".into(), "ИТ".into())]), ..Default::default() };
         assert!(authorize(&g, &s, Kind::Update, user, None, &title).is_ok());
         assert!(authorize(&g, &s, Kind::Update, user, None, &dept).is_err(), "отдел не разрешён в настройках");
         assert!(authorize(&g, &s, Kind::Update, user, None, &p).is_err(), "пустая правка");

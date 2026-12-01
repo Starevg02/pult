@@ -36,6 +36,15 @@ pub struct DirectoryConfig {
     pub has_writer_password: bool,
     /// Домен подключён по LDAPS: без этого сброс пароля невозможен.
     pub ldaps: bool,
+    /// OU для создания учёток (`user.create`); пусто — создание недоступно.
+    pub create_ous: Vec<String>,
+    /// Разрешённые суффиксы UPN; пусто — DNS-имя домена.
+    pub upn_suffixes: Vec<String>,
+    /// Суффикс по умолчанию, если список пуст.
+    pub default_upn_suffix: String,
+    /// Шаблон логина; пусто — `{f}.{last}`.
+    pub login_template: String,
+    pub create_requires_approval: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -52,6 +61,19 @@ pub struct DirectoryConfigInput {
     pub writer_bind_dn: Option<String>,
     /// Не передан — пароль не меняется.
     pub writer_password: Option<String>,
+    #[serde(default)]
+    pub create_ous: Vec<String>,
+    #[serde(default)]
+    pub upn_suffixes: Vec<String>,
+    #[serde(default)]
+    pub login_template: String,
+    /// Не передано — создание через согласование.
+    #[serde(default = "yes")]
+    pub create_requires_approval: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 async fn config(core: &Core) -> ApiResult<DirectoryConfig> {
@@ -67,6 +89,7 @@ async fn config(core: &Core) -> ApiResult<DirectoryConfig> {
         None => None,
     };
     let (writer_bind_dn, has_writer_password) = writer.unwrap_or((None, false));
+    let default_upn_suffix = dom.as_ref().map(|d| pult_ad::dn::dns_name(&d.base_dn)).unwrap_or_default();
     Ok(DirectoryConfig {
         user_ous: s.user_ous,
         groups: s.groups,
@@ -76,6 +99,11 @@ async fn config(core: &Core) -> ApiResult<DirectoryConfig> {
         writer_bind_dn,
         has_writer_password,
         ldaps: dom.is_some_and(|d| d.tls_mode == "ldaps"),
+        create_ous: s.create_ous,
+        upn_suffixes: s.upn_suffixes,
+        default_upn_suffix,
+        login_template: s.login_template,
+        create_requires_approval: s.create_requires_approval,
     })
 }
 
@@ -104,6 +132,10 @@ pub(crate) async fn put_directory_config(
         groups: b.groups,
         require_ticket: b.require_ticket,
         attributes: b.attributes,
+        create_ous: b.create_ous,
+        upn_suffixes: b.upn_suffixes,
+        login_template: b.login_template,
+        create_requires_approval: b.create_requires_approval,
     }
     .validate()
     .map_err(|m| ApiError::bad_request("invalid_settings", m))?;
@@ -146,9 +178,15 @@ pub(crate) async fn put_directory_config(
         &user.actor,
         Entry::new("directory.settings.update", Source::Portal).object("settings", "directory").details(json!({
             "before": {"user_ous": before.user_ous, "groups": before.groups, "require_ticket": before.require_ticket,
-                       "attributes": before.attributes, "writer_bind_dn": before.writer_bind_dn},
+                       "attributes": before.attributes, "writer_bind_dn": before.writer_bind_dn,
+                       "create_ous": before.create_ous, "upn_suffixes": before.upn_suffixes,
+                       "login_template": before.login_template,
+                       "create_requires_approval": before.create_requires_approval},
             "after": {"user_ous": s.user_ous, "groups": s.groups, "require_ticket": s.require_ticket,
-                      "attributes": s.attributes, "writer_bind_dn": writer_dn},
+                      "attributes": s.attributes, "writer_bind_dn": writer_dn,
+                      "create_ous": s.create_ous, "upn_suffixes": s.upn_suffixes,
+                      "login_template": s.login_template,
+                      "create_requires_approval": s.create_requires_approval},
             "writer_password_changed": password_changed,
         })),
     )
@@ -206,7 +244,7 @@ pub(crate) async fn create_operation(
             kind: b.kind,
             target: Target::Person(b.person_id),
             group_dn: b.group_dn,
-            params: Params { attributes: b.attributes, flags: b.flags },
+            params: Params { attributes: b.attributes, flags: b.flags, create: None },
             basis: b.basis,
             ticket_id,
             checklist_item_id: None,

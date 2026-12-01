@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { api, ok, type AccessRequestView, type ChangeApprovalItem, type ComputerRow, type ExtensionLink, type Me, type MyAsset, type NotificationList, type Person, type TicketRow } from "./api/client";
+import { api, ok, type AccessRequestView, type ChangeApprovalItem, type OperationView, type ComputerRow, type ExtensionLink, type Me, type MyAsset, type NotificationList, type Person, type TicketRow } from "./api/client";
 import { Logo, RequireAuth } from "./auth";
 import { can, useLogout, useMe, useModule, useOrg, type ModuleKey } from "./session";
 import { asLang, LANGUAGES, savedLanguage, setLanguage } from "./i18n";
@@ -370,8 +370,16 @@ function Shell({ me }: { me: Me }) {
     enabled: on("helpdesk"),
     refetchInterval: 120_000,
   });
-  const waiting = (approvals.data?.filter((r) => r.status === "pending").length ?? 0) + (changeApprovals.data?.filter((r) => r.status === "pending").length ?? 0);
-  const anyApprovals = (approvals.data?.length ?? 0) + (changeApprovals.data?.length ?? 0) > 0;
+  // Создание учёток AD, ждущее согласования, — тем, у кого есть право создавать учётки.
+  const accountApprovals = useQuery({
+    queryKey: ["directory-approvals"],
+    queryFn: () => ok<OperationView[]>(api.GET("/api/directory/approvals")),
+    enabled: on("helpdesk") && on("directory") && can(me, "directory.user.create"),
+    refetchInterval: 120_000,
+  });
+  const accountWaiting = accountApprovals.data?.filter((o) => o.requested_by !== me.user_id).length ?? 0;
+  const waiting = (approvals.data?.filter((r) => r.status === "pending").length ?? 0) + (changeApprovals.data?.filter((r) => r.status === "pending").length ?? 0) + accountWaiting;
+  const anyApprovals = (approvals.data?.length ?? 0) + (changeApprovals.data?.length ?? 0) + (accountApprovals.data?.length ?? 0) > 0;
   // «Моё оборудование» — тем, за кем что-то закреплено.
   const myAssets = useQuery({
     queryKey: ["my-assets"],

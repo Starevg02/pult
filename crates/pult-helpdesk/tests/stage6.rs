@@ -321,7 +321,11 @@ async fn stage6_acceptance() {
         .await
         .unwrap();
     let items = tpl["checklist"].as_array().unwrap();
-    assert!(items.iter().any(|i| i["title"] == "AD account" && i["action"] == "directory.enable"), "{tpl}");
+    assert!(
+        items.iter().any(|i| i["title"] == "Create the AD account" && i["action"] == "directory.create_user"),
+        "{tpl}"
+    );
+    assert!(items.iter().all(|i| i["action"] != "directory.enable"), "старый пункт убран: {tpl}");
     assert!(tpl["description"].as_str().unwrap().starts_with("Name:\nDepartment"), "{tpl}");
     let bodies = names(&pool, "SELECT body FROM response_templates ORDER BY title").await;
     assert!(bodies.iter().any(|b| b.contains("{{requester.first_name}}") && b.starts_with("Hello")), "{bodies:?}");

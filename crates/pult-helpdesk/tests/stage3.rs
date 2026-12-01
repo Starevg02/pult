@@ -526,7 +526,8 @@ async fn stage3_acceptance() {
     body["template_id"] = onboarding["id"].clone();
     body["title"] = json!("Новый сотрудник: Петров");
     let n5 = create(&mut eng1, body).await;
-    // Шесть пунктов шаблона и «Подключить принтеры кабинета» (ADR-0008, Р1).
+    // Шесть пунктов шаблона, «Подключить принтеры кабинета» (ADR-0008, Р1); «Учётная запись в AD» заменён
+    // на «Создать учётку AD» (ADR-0007).
     assert_eq!(ticket(&mut eng1, n5).await["checklist"].as_array().unwrap().len(), 7);
     // Шаблон устарел: исполнитель пункта больше не инженер — заявка создаётся, пункт без исполнителя.
     let stale = uid("emp").await;

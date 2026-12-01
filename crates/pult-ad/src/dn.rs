@@ -37,9 +37,88 @@ pub fn same_dn(a: &str, b: &str) -> bool {
     parts(a) == parts(b)
 }
 
+/// Встроенные контейнеры домена (ADR-0007): в них и под ними Pult объекты не создаёт, что бы ни было
+/// в настройках и в правах учётки записи. `CN=Users` и `CN=Computers` — контейнеры по умолчанию, а не OU:
+/// делегирование на них обычно шире, чем нужно, а групповые политики к ним не привязываются.
+const BUILTIN: &[&str] = &[
+    "cn=users",
+    "cn=builtin",
+    "cn=computers",
+    "cn=system",
+    "cn=foreignsecurityprincipals",
+    "cn=managed service accounts",
+    "cn=program data",
+    "cn=lostandfound",
+    "cn=infrastructure",
+    "cn=configuration",
+    "cn=schema",
+    "ou=domain controllers",
+];
+
+/// DN — встроенный контейнер или что-то внутри него (`CN=Users,DC=x`, `OU=a,CN=System,DC=x`).
+pub fn in_builtin_container(dn: &str) -> bool {
+    parts(dn).iter().any(|p| {
+        let norm: String = match p.split_once('=') {
+            Some((t, v)) => format!("{}={}", t.trim(), v.trim()),
+            None => p.clone(),
+        };
+        BUILTIN.contains(&norm.as_str())
+    })
+}
+
+/// Тип первой части DN в нижнем регистре: `OU=Staff,DC=x` → `ou`.
+pub fn rdn_type(dn: &str) -> String {
+    parts(dn).first().and_then(|p| p.split_once('=')).map(|(t, _)| t.trim().to_string()).unwrap_or_default()
+}
+
+/// Учётки создаются только в OU (не в контейнере `CN=…` и не в корне домена) и не во встроенных
+/// контейнерах.
+pub fn is_creation_ou(dn: &str) -> bool {
+    rdn_type(dn) == "ou" && !in_builtin_container(dn)
+}
+
+/// DNS-имя домена по базовому DN: `OU=x,DC=corp,DC=local` → `corp.local` (суффикс UPN по умолчанию).
+pub fn dns_name(base_dn: &str) -> String {
+    parts(base_dn)
+        .iter()
+        .filter_map(|p| p.split_once('=').filter(|(t, _)| t.trim() == "dc").map(|(_, v)| v.trim().to_string()))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_containers() {
+        for dn in [
+            "CN=Users,DC=corp,DC=local",
+            "cn=users, dc=corp, dc=local",
+            "CN=Builtin,DC=corp,DC=local",
+            "OU=Domain Controllers,DC=corp,DC=local",
+            "OU=Sub,CN=Computers,DC=corp,DC=local",
+            "CN=x,CN=System,DC=corp,DC=local",
+            "CN=Managed Service Accounts,DC=corp,DC=local",
+        ] {
+            assert!(in_builtin_container(dn), "{dn}");
+            assert!(!is_creation_ou(dn), "{dn}");
+        }
+        for dn in ["OU=Users,DC=corp,DC=local", "OU=Staff,OU=Corp,DC=corp,DC=local", r"OU=CN\=Users,DC=x"] {
+            assert!(!in_builtin_container(dn), "{dn}");
+            assert!(is_creation_ou(dn), "{dn}");
+        }
+        assert!(!is_creation_ou("DC=corp,DC=local"), "корень домена — не OU");
+        assert!(!is_creation_ou("CN=Staff,DC=corp,DC=local"), "контейнер — не OU");
+        assert!(!is_creation_ou(""));
+    }
+
+    #[test]
+    fn dns_from_base() {
+        assert_eq!(dns_name("DC=corp,DC=local"), "corp.local");
+        assert_eq!(dns_name("OU=Company, dc=Example ,DC=com"), "example.com");
+        assert_eq!(dns_name("OU=x"), "");
+    }
 
     #[test]
     fn case_spaces_and_escapes() {

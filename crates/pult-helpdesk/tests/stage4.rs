@@ -614,9 +614,13 @@ async fn stage4_acceptance() {
         "{approvals}"
     );
 
-    // --- «Новый сотрудник»: учётка включается пунктом чек-листа через каталог ---
+    // --- Учётка включается пунктом чек-листа через каталог ---
+    // В «Новом сотруднике» вместо включения теперь создание (ADR-0007): пункт «включить» добавляется вручную.
     let (_, tpls) = eng1.get("/api/helpdesk/templates").await;
-    let tpl = tpls.as_array().unwrap().iter().find(|t| t["name"] == "Новый сотрудник").unwrap()["id"].clone();
+    let tpl = tpls.as_array().unwrap().iter().find(|t| t["name"] == "Новый сотрудник").unwrap();
+    let actions: Vec<&Value> = tpl["checklist"].as_array().unwrap().iter().map(|i| &i["action"]).collect();
+    assert!(actions.contains(&&json!("directory.create_user")) && !actions.contains(&&json!("directory.enable")));
+    let tpl = tpl["id"].clone();
     let (code, c3) = admin
         .post(
             "/api/helpdesk/tickets",
@@ -625,6 +629,13 @@ async fn stage4_acceptance() {
         .await;
     assert_eq!(code, StatusCode::CREATED, "{c3}");
     let n3 = c3["number"].as_i64().unwrap();
+    let (code, e) = eng2
+        .post(
+            &format!("/api/helpdesk/tickets/{n3}/checklist"),
+            json!({"items": [{"title": "Учётная запись в AD", "action": "directory.enable"}]}),
+        )
+        .await;
+    assert!(code.is_success(), "{e}");
     let (_, card) = eng2.get(&format!("/api/helpdesk/tickets/{n3}")).await;
     let item =
         card["checklist"].as_array().unwrap().iter().find(|i| i["action"] == "directory.enable").unwrap()["id"].clone();

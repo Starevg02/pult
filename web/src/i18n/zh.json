@@ -313,6 +313,11 @@
         "owner_changed": "群聊已指定新的所有者",
         "locked": "群聊没有所有者，已被锁定",
         "unlocked": "群聊已重新开放"
+      },
+      "directory": {
+        "approval": "AD 账户创建需要审批",
+        "approval_decided": "AD 账户创建的审批结果",
+        "user_create": "正在创建 AD 账户"
       }
     }
   },
@@ -671,7 +676,22 @@
       "groupsHint": "每行一个，完整 DN。",
       "requireTicket": "操作必须关联工单",
       "attributes": "可编辑的属性",
-      "attributesHint": "用于“编辑 AD 账户信息”操作。登录名、邮箱、组和安全属性不会通过 Pult 修改。写入账户需要对所选属性的写入权限。"
+      "attributesHint": "用于“编辑 AD 账户信息”操作。登录名、邮箱、组和安全属性不会通过 Pult 修改。写入账户需要对所选属性的写入权限。",
+      "creation": "账户创建",
+      "createOus": "用于创建账户的 OU",
+      "createOusHint": "每行一个 DN；账户在这些 OU 及其子 OU 中创建。留空则无法创建。不允许内置容器（CN=Users、CN=Builtin、Domain Controllers）。需将这些 OU 上的“创建用户对象”权限以及第 1 阶段的权限（重置密码、userAccountControl、pwdLastSet、属性）委派给写入账户，并在允许的组上委派“写入 member”。",
+      "upnSuffixes": "UPN 后缀",
+      "upnSuffixesHint": "每行一个。留空则仅使用域名（{{def}}）。",
+      "loginTemplate": "登录名模板",
+      "loginTemplateHint": "占位符：{first}、{last}、{middle} 为完整名称，{f}、{l}、{m} 为首字母；西里尔字母会被音译。留空则为 {f}.{last}（i.ivanov）。重复时添加编号：i.ivanov2。",
+      "requireApproval": "创建前须经另一人审批",
+      "noApprovalWarn": "无需审批时由一人创建账户；超级管理员将收到通知。",
+      "profiles": "账户配置文件",
+      "profilesHint": "部门和职位 → OU、组、属性和 UPN 后缀。创建表单会根据员工选择配置文件并填入值；这些值与手动输入一样会被校验。",
+      "profile": "账户配置文件",
+      "profileName": "名称",
+      "active": "启用",
+      "inactive": "未启用"
     },
     "access": {
       "intro": "每个资源有一位负责审批申请的所有者。更换所有者时，待处理的审批会一并移交。",
@@ -1712,7 +1732,8 @@
       "removeMember": "移出组",
       "update": "编辑 AD 账户信息",
       "setFlags": "账户标志",
-      "unknown": "操作"
+      "unknown": "操作",
+      "create": "创建 AD 账户"
     },
     "basisDefault": "工单 #{{n}}",
     "confirmText": "对账户 {{login}} 执行“{{action}}”。此更改将写入 AD 并记入审计。",
@@ -1728,7 +1749,8 @@
       "queued": "排队中",
       "running": "执行中",
       "done": "已完成",
-      "failed": "失败"
+      "failed": "失败",
+      "approval": "等待审批"
     },
     "unchanged": "无需更改",
     "showPassword": "显示临时密码",
@@ -1759,7 +1781,12 @@
       "physicalDeliveryOfficeName": "办公室",
       "description": "描述",
       "manager": "经理"
-    }
+    },
+    "approval": {
+      "approved": "审批人",
+      "rejected": "拒绝人"
+    },
+    "retry": "重试"
   },
   "remote": {
     "title": "计算机",
@@ -2706,5 +2733,34 @@
     "hint": "界面出现错误。请刷新页面；如果无效，请联系 IT 支持。",
     "reload": "刷新页面",
     "details": "供 IT 支持查看的详细信息"
+  },
+  "createAccount": {
+    "title": "创建 AD 账户",
+    "button": "创建 AD 账户",
+    "profile": "账户配置文件",
+    "noProfile": "无配置文件",
+    "ou": "创建位置（OU）",
+    "upnSuffix": "UPN 后缀",
+    "login": "登录名",
+    "loginHint": "留空则按模板 {{template}} 生成；如已被占用则加编号（i.ivanov2）。",
+    "groups": "组",
+    "noScope": "尚未配置账户创建：在“设置 → Active Directory：更改”中未指定用于创建账户的 OU。",
+    "noWriter": "尚未配置 AD 写入：没有写入账户。",
+    "noLdaps": "域未通过 LDAPS 连接 — 无法为新账户设置密码。",
+    "preview": "检查",
+    "previewTitle": "将创建",
+    "needsApproval": "创建将提交给另一位有权创建账户的人员审批。",
+    "changed": "字段已更改 — 请重新检查。",
+    "noMail": "不会创建邮箱 — 仅设置 UPN。",
+    "basisDefault": "新员工入职",
+    "create": "创建",
+    "waiting": "等待审批。另一位人员批准后将创建账户 — 结果将显示在工单和操作列表中。",
+    "running": "正在创建账户…",
+    "done": "账户 {{login}} 已创建并启用。首次登录时需更改密码。",
+    "approvals": "AD 账户创建",
+    "ownApproval": "此创建由您发起 — 需由他人审批。",
+    "adjusted": "模板生成的登录名已被占用，已选择下一个可用的登录名。",
+    "noApprover": "没有人可以审批：只有您有创建账户的权限。请将权限授予第二个人，或在目录设置中关闭审批。",
+    "forPerson": "员工"
   }
 }

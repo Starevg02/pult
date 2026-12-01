@@ -8,10 +8,10 @@ import { formatDate } from "../../format";
 import { can, useMe } from "../../session";
 import { Badge, Button, CopyButton, Dialog, ErrorBox, Field, Input, Select } from "../../ui";
 import { Delivery, StepActions } from "../access/Delivery";
-import { accessTone, groupName, KIND_KEY, KIND_PERM } from "./directoryUtil";
+import { accessTone, groupName, KIND_KEY, KIND_PERM, useRetry } from "./directoryUtil";
 import { dyn, type Tone } from "./helpdeskUtil";
 
-const opTone: Record<string, Tone> = { queued: "muted", running: "accent", done: "ok", failed: "bad" };
+const opTone: Record<string, Tone> = { approval: "accent", queued: "muted", running: "accent", done: "ok", failed: "bad" };
 
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
@@ -468,7 +468,14 @@ export function Operations({ d }: { d: TicketDetail }) {
               <Badge tone={opTone[o.status] ?? "muted"}>{dyn(t, `directory.status.${o.status}`)}</Badge>
             </div>
             {o.group_dn && <div className="truncate font-mono text-xs text-muted">{o.group_dn}</div>}
+            {o.kind === "user.create" && <div className="truncate font-mono text-xs text-muted">{o.created_dn ?? o.target_dn}</div>}
             <ParamsLine o={o} />
+            {o.approval && o.approval !== "pending" && (
+              <div className="text-xs text-muted">
+                {dyn(t, `directory.approval.${o.approval}`)}: {o.decided_by_name ?? ""}
+                {o.decision_comment && ` · ${o.decision_comment}`}
+              </div>
+            )}
             <div className="text-xs text-muted">
               {o.requested_by_name ?? ""} {formatDate(o.created_at, i18n.language)}
               {o.changed === false && ` · ${t("directory.unchanged")}`}
@@ -479,11 +486,28 @@ export function Operations({ d }: { d: TicketDetail }) {
                 {t("directory.showPassword")}
               </Button>
             )}
+            {o.kind === "user.create" && o.status === "failed" && o.approval !== "rejected" && (o.requested_by === me?.user_id || can(me, "directory.user.create")) && (
+              <RetryButton id={o.id} number={n} />
+            )}
           </li>
         ))}
       </ul>
       {shown && <PasswordDialog op={shown} number={n} onClose={() => setShown(null)} />}
     </Section>
+  );
+}
+
+/** Повторить неудавшееся создание учётки — с места остановки. */
+function RetryButton({ id, number }: { id: string; number: number }) {
+  const { t } = useTranslation();
+  const retry = useRetry(id, number);
+  return (
+    <>
+      <Button className="mt-1" onClick={() => retry.mutate()} disabled={retry.isPending}>
+        {t("directory.retry")}
+      </Button>
+      {retry.error && <ErrorBox error={retry.error} />}
+    </>
   );
 }
 

@@ -70,6 +70,35 @@ automatically.
   есть, очереди нет, IP очереди другой, очередь найдена по IP под другим именем; очереди без принтера в
   «Оборудовании» — отдельным списком с группой `PRN-…` (с «Проверить в AD» — есть ли группа).
 
+**Создание учётки AD** (ADR-0007, этап 2)
+
+- Операция `user.create`, разрешение `directory.user.create` (по умолчанию — суперадминистратор; роли «Робот» не
+  выдаётся). Кнопка «Создать учётку AD» — в карточке сотрудника справочника без учётки и у нового пункта чек-листа
+  «Создать учётку AD» шаблона «Новый сотрудник».
+- «Настройки → Active Directory: изменения»: OU для создания учёток (пусто — создание недоступно; встроенные
+  контейнеры не допускаются), суффиксы UPN, шаблон логина (по умолчанию `{f}.{last}` с транслитерацией:
+  Иван Иванов → `i.ivanov`), «Создание — только после согласования» (включено по умолчанию). Профили учётки:
+  подразделение и должность → OU, группы, атрибуты, суффикс UPN.
+- Предпросмотр без записи: DN, логин, UPN, группы. Логин и UPN уникальны по домену, имя — в OU; занятые —
+  следующий номер (`i.ivanov2`), какие именно заняты — не сообщается. Не больше 30 предпросмотров в минуту.
+- Согласование вторым человеком с тем же разрешением в «Согласованиях»: согласующий видит сотрудника, согласованные
+  имена запоминаются (смена перед записью — в аудит и в заявку). Некому согласовать — запрос отклоняется сразу.
+  Без согласования — уведомление суперадминистраторам.
+- Запись по шагам: создание отключённой учётки, пароль по LDAPS, включение и «сменить пароль при входе», группы,
+  повторное чтение. Сбой на середине — «учётка создана, но отключена», без удаления; «Повторить» (автор или
+  администратор каталога) продолжает только с учёткой, созданной этой операцией (`objectGUID`), и только пока ею
+  не пользовались; пароль задаётся один раз. Две выполняемые операции не займут одно имя. Временный пароль —
+  запросившему, один раз, после успеха.
+- Связь с сотрудником — только с правом править справочник и при совпадении ФИО; одно незавершённое создание
+  на сотрудника. Не удалось сразу прочитать учётку — связь установит ближайшая синхронизация.
+- После создания — учётка в каталоге портала, связана с сотрудником, пункт чек-листа выполнен. В шаблоне «Новый
+  сотрудник» пункт «Учётная запись в AD» (включение) заменён на «Создать учётку AD».
+- Жёсткие запреты: встроенные контейнеры (теперь и для операций над существующими учётками и группами), учётки с
+  `adminCount = 1`, привилегированные группы по SID, `adminCount = 1`, вложенные в привилегированные и группы без
+  прочитанного `objectSid` — в том числе для операции «Добавить в группу». В ФИО запрещены невидимые символы
+  форматирования (смена направления текста и т. п.).
+- Почтовый ящик не создаётся — только UPN.
+
 ### English
 
 **Access robot: granting and revoking access** (ADR-0008, stage R1)
@@ -129,6 +158,36 @@ automatically.
   queue exists, no queue, queue IP differs, queue found by IP under another name; queues without a printer in Assets
   are listed separately with their `PRN-…` group ("Check in AD" shows whether the group exists).
 
+**Creating an AD account** (ADR-0007, stage 2)
+
+- Operation `user.create`, permission `directory.user.create` (superadmin by default; never granted to the Robot
+  role). The "Create AD account" button is on the card of a directory employee without an account and on the new
+  "Create the AD account" checklist item of the "New employee" template.
+- "Settings → Active Directory: changes": OUs for new accounts (empty — creation is unavailable; built-in containers
+  are not allowed), UPN suffixes, login template (`{f}.{last}` with transliteration by default: Ivan Ivanov →
+  `i.ivanov`), "Creation only after approval" (on by default). Account profiles: department and position → OU,
+  groups, attributes, UPN suffix.
+- Preview without writing: DN, login, UPN, groups. The login and UPN are unique in the domain, the name in the OU;
+  taken ones get the next number (`i.ivanov2`), without telling which ones are taken. Up to 30 previews a minute.
+- Approval by a second person with the same permission in "Approvals": the approver sees the employee, the approved
+  names are kept (a change before writing goes to the audit log and the ticket). If there is no one to approve, the
+  request is refused at once. Without approval superadmins are notified.
+- Step-by-step write: a disabled account is created, the password is set over LDAPS, the account is enabled with
+  "change password at next sign-in", groups are added, the result is read back. A failure midway leaves "the account
+  was created but is disabled", nothing is deleted; "Retry" (the requester or a directory administrator) continues
+  only with the account this operation created (`objectGUID`) and only while it has not been used; the password is
+  set once. Two running operations cannot take the same name. The temporary password is shown once to the requester,
+  after success.
+- Linking to an employee requires the permission to edit the directory and a matching full name; one unfinished
+  creation per employee. If the account cannot be read back at once, the next sync links it.
+- After creation the account is in the portal directory, linked to the employee, and the checklist item is done. In
+  the "New employee" template the "AD account" item (enable) is replaced with "Create the AD account".
+- Hard bans: built-in containers (now also for operations on existing accounts and groups), accounts with
+  `adminCount = 1`, privileged groups by SID, `adminCount = 1`, groups nested in privileged ones and groups whose
+  `objectSid` cannot be read — including for the "Add to group" operation. Invisible formatting characters (text
+  direction overrides and the like) are not allowed in names.
+- No mailbox is created — only the UPN.
+
 ### 中文
 
 **执行机器人：授予和收回访问**（ADR-0008，阶段 R1）
@@ -174,6 +233,30 @@ automatically.
 - 检查项“连接办公室打印机”显示员工电脑上已有哪些办公室打印机。
 - “设置 → 打印机和组”：与打印服务器队列比对（安装代理并有共享打印机的电脑）——队列存在、没有队列、队列 IP 不同、
   按 IP 找到但名称不同；资产中没有对应打印机的队列单独列出，并附 `PRN-…` 组（“在 AD 中检查”显示该组是否存在）。
+
+**创建 AD 账户**（ADR-0007，第 2 阶段）
+
+- 操作 `user.create`，权限 `directory.user.create`（默认授予超级管理员；从不授予“机器人”角色）。“创建 AD 账户”按钮
+  位于没有账户的通讯录员工卡片中，以及“新员工”模板中新的“创建 AD 账户”检查项上。
+- “设置 → Active Directory：更改”：用于创建账户的 OU（留空则无法创建；不允许内置容器）、UPN 后缀、登录名模板
+  （默认 `{f}.{last}` 并进行音译：Иван Иванов → `i.ivanov`）、“创建前须经审批”（默认开启）。账户配置文件：
+  部门和职位 → OU、组、属性、UPN 后缀。
+- 不写入的预览：DN、登录名、UPN、组。登录名和 UPN 在整个域内唯一，名称在 OU 内唯一；已被占用时使用下一个编号
+  （`i.ivanov2`），但不说明哪些已被占用。每分钟最多 30 次预览。
+- 由拥有相同权限的另一人在“审批”中审批：审批人可以看到员工，已审批的名称会被记录（写入前如有变更，记入审计日志
+  和工单）。无人可审批时请求会被立即拒绝。无需审批时通知超级管理员。
+- 分步写入：创建禁用账户、通过 LDAPS 设置密码、启用并要求“下次登录时更改密码”、添加组、回读结果。中途失败时
+  显示“账户已创建但处于禁用状态”，不会删除任何内容；“重试”（请求者或目录管理员）仅针对本操作创建的账户
+  （`objectGUID`）且仅在该账户尚未被使用时继续；密码只设置一次。两个正在执行的操作不会占用同一名称。临时密码在
+  成功后仅向请求者显示一次。
+- 与员工关联需要编辑通讯录的权限且全名一致；每名员工只能有一个未完成的创建。如果无法立即读取账户，下次同步时
+  关联。
+- 创建后账户出现在门户目录中，与员工关联，检查项标记为完成。“新员工”模板中的“AD 账户”（启用）检查项被替换为
+  “创建 AD 账户”。
+- 硬性禁止：内置容器（现在也适用于对现有账户和组的操作）、`adminCount = 1` 的账户、按 SID 或 `adminCount = 1`
+  识别的特权组、嵌套在特权组中的组以及无法读取 `objectSid` 的组——包括“添加到组”操作。姓名中不允许不可见的格式
+  字符（文本方向控制等）。
+- 不创建邮箱——仅设置 UPN。
 
 ## 0.3.2 — объекты AD из заявки и исправления аудита · AD objects from a ticket and audit fixes · 工单中的 AD 对象操作与审计修复
 

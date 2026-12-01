@@ -4,8 +4,11 @@
 //! на bind как AD: код 49 и `data 52e/533/775…`. Поддерживает то, что использует Pult:
 //! bind, поиск по фильтру (в том числе постранично), поиск одной записи по DN, корневой DSE
 //! с `highestCommittedUSN`, запись (modify) учёткой записи: участник группы (добавить и убрать), `lockoutTime`,
-//! `userAccountControl`, `unicodePwd`, `pwdLastSet`, `accountExpires`, атрибуты карточки. Служебная учётка чтения писать не может —
-//! как с делегированием в настоящем AD. Каталог можно менять во время теста (отключить учётку и т. п.).
+//! `userAccountControl`, `unicodePwd`, `pwdLastSet`, `accountExpires`, атрибуты карточки; создание учётки (add) в
+//! существующей OU с проверкой DN и `sAMAccountName`. У групп есть `objectSid` (и `adminCount` у привилегированных),
+//! группы можно вкладывать друг в друга (поиск `member:1.2.840.113556.1.4.1941:=` — только прямое членство).
+//! Служебная учётка чтения писать не может — как с делегированием в настоящем AD. Каталог можно менять во время
+//! теста (отключить учётку, отказать в установке пароля и т. п.).
 //!
 //! Схему и поведение настоящего AD подделка не воспроизводит — для этого Samba AD в CI.
 
@@ -74,6 +77,10 @@ pub struct FakeUser {
     pub account_expires: u64,
     /// Прочие атрибуты карточки, которые меняет `user.update` (`title`, `department`…).
     pub extra: std::collections::BTreeMap<String, String>,
+    /// DN, если учётка не в `OU=Users` (создана через add).
+    pub dn_override: Option<String>,
+    /// `lastLogonTimestamp` (FILETIME), 0 — входа не было (у созданной через add).
+    pub last_logon: u64,
 }
 
 impl FakeUser {
@@ -95,11 +102,13 @@ impl FakeUser {
             upn: None,
             account_expires: 0,
             extra: std::collections::BTreeMap::new(),
+            dn_override: None,
+            last_logon: NOW_FILETIME,
         }
     }
 
     pub fn dn(&self) -> String {
-        format!("CN={},OU=Users,{BASE_DN}", self.display)
+        self.dn_override.clone().unwrap_or_else(|| format!("CN={},OU=Users,{BASE_DN}", self.display))
     }
 
     /// Отключённая учётка (`ACCOUNTDISABLE`): вход — `data 533`.
@@ -147,9 +156,11 @@ impl FakeUser {
             ("uSNChanged".into(), s(&self.usn.to_string())),
             ("lockoutTime".into(), s(&self.lockout.to_string())),
             ("pwdLastSet".into(), s(&self.pwd_last_set.to_string())),
-            ("lastLogonTimestamp".into(), s(&NOW_FILETIME.to_string())),
             ("accountExpires".into(), s(&self.account_expires.to_string())),
         ];
+        if self.last_logon != 0 {
+            a.push(("lastLogonTimestamp".into(), s(&self.last_logon.to_string())));
+        }
         for (k, v) in &self.extra {
             a.push((k.clone(), s(v)));
         }
@@ -221,12 +232,167 @@ type Group = (String, Vec<String>);
 /// Запись каталога: DN и атрибуты.
 type Entry = (String, Vec<(String, Vec<Vec<u8>>)>);
 
+/// OU, RID групп, отказы.
+#[derive(Default)]
+struct Extra {
+    /// OU (DN), кроме `OU=Users`.
+    ous: Vec<String>,
+    /// RID группы по имени; нет — обычный (1100 + номер).
+    rids: Vec<(String, u32)>,
+    /// Установка пароля отклоняется (как политикой домена).
+    fail_password: bool,
+    /// Группы, у которых `objectSid` не читается (нет прав).
+    no_sid: Vec<String>,
+}
+
 #[derive(Clone, Default)]
-pub struct Directory(Arc<Mutex<Vec<FakeUser>>>, Arc<Mutex<Vec<Group>>>, Arc<Mutex<Vec<FakeComputer>>>);
+pub struct Directory(
+    Arc<Mutex<Vec<FakeUser>>>,
+    Arc<Mutex<Vec<Group>>>,
+    Arc<Mutex<Vec<FakeComputer>>>,
+    Arc<Mutex<Extra>>,
+);
+
+/// `objectSid` домена подделки: S-1-5-21-1-2-3-<rid> (или S-1-5-32-<rid> для BUILTIN).
+fn sid(builtin: bool, rid: u32) -> Vec<u8> {
+    let subs: Vec<u32> = if builtin { vec![32, rid] } else { vec![21, 1, 2, 3, rid] };
+    let mut b = vec![1, u8::try_from(subs.len()).unwrap(), 0, 0, 0, 0, 0, 5];
+    for x in subs {
+        b.extend_from_slice(&x.to_le_bytes());
+    }
+    b
+}
+
+/// Родитель DN: всё после первой неэкранированной запятой.
+fn parent_dn(dn: &str) -> Option<&str> {
+    let mut esc = false;
+    for (i, c) in dn.char_indices() {
+        match c {
+            _ if esc => esc = false,
+            '\\' => esc = true,
+            ',' => return Some(dn[i + 1..].trim_start()),
+            _ => {}
+        }
+    }
+    None
+}
+
+const ENTRY_EXISTS: &str = "00000524: UpdErr: DSID-031A11E2, problem 6005 (ENTRY_EXISTS), data 0\0";
+const NO_OBJECT: &str = "0000208D: NameErr: DSID-0310028D, problem 2001 (NO_OBJECT)\0";
 
 impl Directory {
     pub fn new(users: Vec<FakeUser>) -> Self {
-        Self(Arc::new(Mutex::new(users)), Arc::default(), Arc::default())
+        Self(Arc::new(Mutex::new(users)), Arc::default(), Arc::default(), Arc::default())
+    }
+
+    /// OU, в которой можно создавать учётки (`OU=Users` есть всегда).
+    pub fn add_ou(&self, dn: &str) {
+        self.3.lock().unwrap().ous.push(dn.to_string());
+    }
+
+    /// Привилегированная группа: `objectSid` с этим RID (512 — Domain Admins; 544 и др. — BUILTIN) и
+    /// `adminCount = 1`.
+    pub fn add_privileged_group(&self, cn: &str, rid: u32) {
+        self.1.lock().unwrap().push((cn.to_string(), Vec::new()));
+        self.3.lock().unwrap().rids.push((cn.to_string(), rid));
+    }
+
+    /// Группа, у которой не читается `objectSid` (как при урезанных правах на чтение).
+    pub fn add_group_without_sid(&self, cn: &str) {
+        self.1.lock().unwrap().push((cn.to_string(), Vec::new()));
+        self.3.lock().unwrap().no_sid.push(cn.to_string());
+    }
+
+    /// Вложить группу `child` в группу `parent` (участник — DN группы).
+    pub fn nest_group(&self, parent: &str, child: &str) {
+        let mut groups = self.1.lock().unwrap();
+        let (_, members) = groups.iter_mut().find(|(n, _)| n == parent).expect("нет такой группы");
+        members.push(Self::group_dn(child));
+    }
+
+    /// Вход учёткой (как после первого входа сотрудника): появляется `lastLogonTimestamp`.
+    pub fn log_on(&self, sam: &str) {
+        let usn = self.next_usn();
+        let mut g = self.0.lock().unwrap();
+        let u = g.iter_mut().find(|u| u.sam.eq_ignore_ascii_case(sam)).expect("нет такой учётки");
+        u.last_logon = NOW_FILETIME;
+        u.usn = usn;
+    }
+
+    /// Отклонять установку пароля (`unicodePwd`), как политика домена.
+    pub fn fail_passwords(&self, on: bool) {
+        self.3.lock().unwrap().fail_password = on;
+    }
+
+    fn ou_entry(&self, dn: &str) -> Option<Entry> {
+        let users = format!("OU=Users,{BASE_DN}");
+        let ous = self.3.lock().unwrap().ous.clone();
+        let found = std::iter::once(users).chain(ous).find(|o| o.eq_ignore_ascii_case(dn))?;
+        let name = found.split(',').next().unwrap_or_default().split('=').nth(1).unwrap_or_default().to_string();
+        Some((
+            found,
+            vec![
+                ("objectClass".into(), vec![b"top".to_vec(), b"organizationalUnit".to_vec()]),
+                ("ou".into(), vec![name.into_bytes()]),
+            ],
+        ))
+    }
+
+    /// Создание учётки учёткой записи (add): родитель — существующая OU, DN и `sAMAccountName` свободны.
+    fn add_entry(&self, dn: &str, attrs: &[(String, Vec<Vec<u8>>)]) -> (LdapResultCode, &'static str) {
+        let first = |a: &str| {
+            attrs
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(a))
+                .and_then(|(_, v)| v.first())
+                .map(|v| String::from_utf8_lossy(v).to_string())
+        };
+        let classes: Vec<String> = attrs
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("objectClass"))
+            .map(|(_, v)| v.iter().map(|x| String::from_utf8_lossy(x).to_lowercase()).collect())
+            .unwrap_or_default();
+        if !classes.iter().any(|c| c == "user") {
+            return (LdapResultCode::UnwillingToPerform, "не поддерживается подделкой\0");
+        }
+        let Some(sam) = first("sAMAccountName") else {
+            return (LdapResultCode::ConstraintViolation, "нет sAMAccountName\0");
+        };
+        if parent_dn(dn).and_then(|p| self.ou_entry(p)).is_none() {
+            return (LdapResultCode::NoSuchObject, NO_OBJECT);
+        }
+        let usn = self.next_usn();
+        let groups = self.1.lock().unwrap().iter().map(|(cn, _)| cn.clone()).collect::<Vec<_>>();
+        let mut users = self.0.lock().unwrap();
+        if users.iter().any(|u| u.dn().eq_ignore_ascii_case(dn))
+            || groups.iter().any(|cn| Self::group_dn(cn).eq_ignore_ascii_case(dn))
+            || users.iter().any(|u| u.sam.eq_ignore_ascii_case(&sam))
+            || groups.iter().any(|cn| cn.eq_ignore_ascii_case(&sam))
+        {
+            return (LdapResultCode::EntryAlreadyExists, ENTRY_EXISTS);
+        }
+        let seed = users.iter().map(|u| u.guid_seed).max().unwrap_or(0).wrapping_add(1);
+        let mut u = FakeUser::person(&sam, "", "", seed);
+        u.given = first("givenName");
+        u.sn = first("sn");
+        u.display = first("displayName").unwrap_or_else(|| sam.clone());
+        u.mail = None;
+        u.upn = first("userPrincipalName");
+        u.uac = first("userAccountControl").and_then(|v| v.parse().ok()).unwrap_or(546);
+        u.status = (u.uac & 2 != 0).then_some("533");
+        u.pwd_last_set = 0;
+        u.last_logon = 0;
+        u.usn = usn;
+        u.dn_override = Some(dn.to_string());
+        for (k, v) in attrs {
+            if FAKE_EDITABLE.iter().any(|x| x.eq_ignore_ascii_case(k))
+                && let Some(v) = v.first()
+            {
+                u.extra.insert(k.clone(), String::from_utf8_lossy(v).to_string());
+            }
+        }
+        users.push(u);
+        (LdapResultCode::Success, "")
     }
 
     /// Группа безопасности с участниками (по `sAMAccountName`).
@@ -327,10 +493,18 @@ impl Directory {
             }
             return (LdapResultCode::Success, "");
         }
+        if self.3.lock().unwrap().fail_password
+            && m.changes.iter().any(|c| c.modification.atype.eq_ignore_ascii_case("unicodePwd"))
+        {
+            return (
+                LdapResultCode::ConstraintViolation,
+                "0000052D: AtrErr: DSID-03191083, #1: 0: 0000052D: problem 1005 (CONSTRAINT_ATT_TYPE), data 0, Att 9005a (unicodePwd)\0",
+            );
+        }
         let usn = self.next_usn();
         let mut users = self.0.lock().unwrap();
         let Some(u) = users.iter_mut().find(|u| u.dn().eq_ignore_ascii_case(&m.dn)) else {
-            return (LdapResultCode::NoSuchObject, "0000208D: NameErr: DSID-0310028D, problem 2001 (NO_OBJECT)\0");
+            return (LdapResultCode::NoSuchObject, NO_OBJECT);
         };
         for c in &m.changes {
             let v = value(c);
@@ -384,19 +558,35 @@ impl Directory {
 
     fn group_entries(&self) -> Vec<Entry> {
         let s = |v: &str| vec![v.as_bytes().to_vec()];
+        let (rids, no_sid) = {
+            let x = self.3.lock().unwrap();
+            (x.rids.clone(), x.no_sid.clone())
+        };
         self.1
             .lock()
             .unwrap()
             .iter()
-            .map(|(cn, members)| {
+            .enumerate()
+            .map(|(i, (cn, members))| {
                 let dn = Self::group_dn(cn);
-                let attrs = vec![
+                let rid = rids.iter().find(|(n, _)| n == cn).map(|(_, r)| *r);
+                let object_sid = match rid {
+                    Some(r) => sid((544..=582).contains(&r), r),
+                    None => sid(false, 1100 + u32::try_from(i).unwrap()),
+                };
+                let mut attrs = vec![
                     ("objectClass".into(), vec![b"top".to_vec(), b"group".to_vec()]),
                     ("objectCategory".into(), s("group")),
                     ("cn".into(), s(cn)),
                     ("sAMAccountName".into(), s(cn)),
                     ("member".into(), members.iter().map(|m| m.as_bytes().to_vec()).collect()),
                 ];
+                if !no_sid.contains(cn) {
+                    attrs.push(("objectSid".into(), vec![object_sid]));
+                }
+                if rid.is_some() {
+                    attrs.push(("adminCount".into(), s("1")));
+                }
                 (dn, attrs)
             })
             .collect()
@@ -501,6 +691,11 @@ fn matches(f: &LdapFilter, attrs: &[(String, Vec<Vec<u8>>)]) -> bool {
             let v: u64 = v.parse().unwrap_or(u64::MAX);
             values(a).iter().any(|x| String::from_utf8_lossy(x).parse::<u64>().is_ok_and(|n| n >= v))
         }
+        // `(member:1.2.840.113556.1.4.1941:=<DN>)` — в подделке только прямое членство (один уровень вложенности).
+        LdapFilter::Extensible(m) => m
+            .type_
+            .as_deref()
+            .is_some_and(|a| values(a).iter().any(|x| String::from_utf8_lossy(x).eq_ignore_ascii_case(&m.match_value))),
         _ => false,
     }
 }
@@ -511,6 +706,8 @@ pub struct Stats {
     pub user_binds: AtomicUsize,
     /// Выполненные (успешные) modify — для проверки, что повтор задачи не пишет второй раз.
     pub modifies: AtomicUsize,
+    /// Выполненные (успешные) add — созданные учётки.
+    pub adds: AtomicUsize,
 }
 
 /// Поддельный DC на 127.0.0.1 со случайным портом.
@@ -590,6 +787,22 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
                 }
                 vec![LdapMsg { msgid: id, op: LdapOp::ModifyResponse(result(code, text)), ctrl: vec![] }]
             }
+            LdapOp::AddRequest(a) => {
+                let (code, text) = if writer_bound {
+                    let attrs: Vec<(String, Vec<Vec<u8>>)> =
+                        a.attributes.iter().map(|x| (x.atype.clone(), x.vals.clone())).collect();
+                    dir.add_entry(&a.dn, &attrs)
+                } else {
+                    (
+                        LdapResultCode::InsufficentAccessRights,
+                        "00002098: SecErr: DSID-03150F94, problem 4003 (INSUFF_ACCESS_RIGHTS), data 0\0",
+                    )
+                };
+                if code == LdapResultCode::Success {
+                    st.adds.fetch_add(1, Ordering::Relaxed);
+                }
+                vec![LdapMsg { msgid: id, op: LdapOp::AddResponse(result(code, text)), ctrl: vec![] }]
+            }
             LdapOp::SearchRequest(s) if s.base.is_empty() && s.scope == LdapSearchScope::Base => vec![
                 entry(
                     id,
@@ -617,6 +830,7 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
                     .find(|u| u.dn().eq_ignore_ascii_case(&s.base))
                     .map(|u| dir.user_entry(u))
                     .or_else(|| dir.group_entries().into_iter().find(|(dn, _)| dn.eq_ignore_ascii_case(&s.base)))
+                    .or_else(|| dir.ou_entry(&s.base))
                     .or_else(|| s.base.eq_ignore_ascii_case(BASE_DN).then_some(domain));
                 match found {
                     Some((dn, a)) if matches(&s.filter, &a) => {

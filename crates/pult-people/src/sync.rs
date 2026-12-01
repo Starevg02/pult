@@ -574,6 +574,26 @@ pub async fn link_account(
         sync_user_person(tx, account_id).await?;
         return Ok(Linked::Already);
     }
+    // 0. Учётку создал Pult для сотрудника (каталог AD, `user.create`), но сразу в справочник она не попала:
+    //    связь — по objectGUID, запомненному в операции; выбор сотрудника не теряется.
+    let created_for: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT o.id, o.for_person_id FROM directory_operations o JOIN ad_accounts a ON a.id = $1
+           JOIN persons p ON p.id = o.for_person_id
+          WHERE o.kind = 'user.create' AND o.status = 'done' AND o.account_id IS NULL
+            AND o.created_guid = a.object_guid::text AND p.ad_account_id IS NULL AND NOT p.is_archived
+          ORDER BY o.finished_at DESC LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((op, person)) = created_for {
+        sqlx::query("UPDATE directory_operations SET account_id = $2 WHERE id = $1")
+            .bind(op)
+            .bind(account_id)
+            .execute(&mut **tx)
+            .await?;
+        return set_link(tx, person, account_id, "directory").await;
+    }
     let a: AccountNames =
         sqlx::query_as("SELECT sam_account_name, display_name, sn, given_name, mail FROM ad_accounts WHERE id = $1")
             .bind(account_id)

@@ -3,10 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, ok, type AccessEventView, type AccessRequestView, type ChangeApprovalItem } from "../../api/client";
+import { api, ok, type AccessEventView, type AccessRequestView, type ChangeApprovalItem, type OperationView } from "../../api/client";
+import { can, useMe, useModule } from "../../session";
 import { formatDate } from "../../format";
 import { Badge, Button, Card, Dialog, Empty, ErrorBox, Field, Input, PageHeader, Spinner } from "../../ui";
-import { accessTone, localDay, todayLocal, untilIso } from "../helpdesk/directoryUtil";
+import { accessTone, groupName, localDay, todayLocal, untilIso } from "../helpdesk/directoryUtil";
 import { Delivery, StepActions } from "./Delivery";
 import { dyn } from "../helpdesk/helpdeskUtil";
 import { TicketLink } from "../helpdesk/parts";
@@ -168,13 +169,28 @@ export function ApprovalsPage() {
   const pending = q.data?.filter((r) => r.status === "pending") ?? [];
   const decided = q.data?.filter((r) => r.status !== "pending") ?? [];
   const changes = useQuery({ queryKey: ["change-approvals"], queryFn: () => ok<ChangeApprovalItem[]>(api.GET("/api/helpdesk/change-approvals")) });
+  const me = useMe().data;
+  const directory = useModule("directory");
+  const accounts = useQuery({
+    queryKey: ["directory-approvals"],
+    queryFn: () => ok<OperationView[]>(api.GET("/api/directory/approvals")),
+    enabled: directory && can(me, "directory.user.create"),
+  });
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <PageHeader title={t("access.approvals")} />
       {q.error && <ErrorBox error={q.error} onRetry={() => void q.refetch()} />}
       {q.isPending && <Spinner />}
-      {q.data && pending.length === 0 && changes.data?.every((c) => c.status !== "pending") && <Empty>{t("access.approvalsEmpty")}</Empty>}
+      {q.data && pending.length === 0 && changes.data?.every((c) => c.status !== "pending") && !accounts.data?.length && <Empty>{t("access.approvalsEmpty")}</Empty>}
       <ChangeApprovals />
+      {accounts.data && accounts.data.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold text-muted">{t("createAccount.approvals")}</h2>
+          {accounts.data.map((o) => (
+            <AccountApprovalCard key={o.id} o={o} own={o.requested_by === me?.user_id} />
+          ))}
+        </section>
+      )}
       {pending.map((r) => (
         <ApprovalCard key={r.id} r={r} />
       ))}
@@ -206,6 +222,73 @@ export function ApprovalsPage() {
         </section>
       )}
     </div>
+  );
+}
+
+/** Создание учётки AD ждёт решения второго человека (запросивший сам не согласует). */
+function AccountApprovalCard({ o, own }: { o: OperationView; own: boolean }) {
+  const { t, i18n } = useTranslation();
+  const qc = useQueryClient();
+  const [comment, setComment] = useState("");
+  const decide = useMutation({
+    mutationFn: (approve: boolean) => ok(api.POST("/api/directory/operations/{id}/decision", { params: { path: { id: o.id } }, body: { approve, comment: comment.trim() || null } })),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["directory-approvals"] });
+      void qc.invalidateQueries({ queryKey: ["notifications"] });
+    },
+  });
+  const spec = (o.params as { create?: { groups?: string[]; attributes?: Record<string, string> } } | null | undefined)?.create;
+  return (
+    <Card className="p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">{t("directory.kind.create")}</span>
+        <span className="font-mono text-sm">{o.login}</span>
+        {o.ticket_number != null && (
+          <span className="ml-auto">
+            <TicketLink number={o.ticket_number} className="font-mono text-xs text-accent">
+              #{o.ticket_number}
+            </TicketLink>
+          </span>
+        )}
+      </div>
+      {o.for_person_name && (
+        <div className="mt-1 text-sm">
+          {t("createAccount.forPerson")}: <span className="font-medium">{o.for_person_name}</span>
+          {o.for_person_department && <span className="text-muted"> · {o.for_person_department}</span>}
+        </div>
+      )}
+      <div className="mt-1 font-mono text-xs break-all text-muted">{o.target_dn}</div>
+      {spec?.groups && spec.groups.length > 0 && (
+        <div className="text-xs text-muted">
+          {t("createAccount.groups")}: {spec.groups.map(groupName).join(", ")}
+        </div>
+      )}
+      {spec?.attributes && Object.keys(spec.attributes).length > 0 && (
+        <div className="text-xs text-muted">
+          {Object.entries(spec.attributes)
+            .map(([k, v]) => `${dyn(t, `directory.attr.${k}`)}: ${v}`)
+            .join(" · ")}
+        </div>
+      )}
+      <div className="mt-1 text-sm">{o.basis}</div>
+      <div className="text-xs text-muted">
+        {o.requested_by_name ?? ""} {formatDate(o.created_at, i18n.language)}
+      </div>
+      {own ? (
+        <p className="mt-2 text-xs text-muted">{t("createAccount.ownApproval")}</p>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          <Input className="min-w-48 flex-1" value={comment} maxLength={2000} onChange={(e) => setComment(e.target.value)} placeholder={t("access.comment")} />
+          <Button variant="primary" onClick={() => decide.mutate(true)} disabled={decide.isPending}>
+            {t("access.approve")}
+          </Button>
+          <Button variant="danger" onClick={() => decide.mutate(false)} disabled={decide.isPending}>
+            {t("access.reject")}
+          </Button>
+        </div>
+      )}
+      {decide.error && <ErrorBox error={decide.error} />}
+    </Card>
   );
 }
 
