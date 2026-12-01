@@ -176,7 +176,7 @@ export function ApprovalsPage() {
   const accounts = useQuery({
     queryKey: ["directory-approvals"],
     queryFn: () => ok<OperationView[]>(api.GET("/api/directory/approvals")),
-    enabled: directory && (can(me, "directory.user.create") || can(me, "directory.group.manage")),
+    enabled: directory && (can(me, "directory.user.create") || can(me, "directory.group.manage") || can(me, "directory.user.offboard")),
   });
   const steps = useScenarioApprovals();
   return (
@@ -241,7 +241,11 @@ function AccountApprovalCard({ o, own }: { o: OperationView; own: boolean }) {
       void qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
-  const params = o.params as { create?: { groups?: string[]; attributes?: Record<string, string> }; group?: { category?: string; scope?: string; description?: string } } | null | undefined;
+  const params = o.params as
+    | { create?: { groups?: string[]; attributes?: Record<string, string> }; group?: { category?: string; scope?: string; description?: string }; offboard?: { date?: string; description?: string; archive_ou?: string } }
+    | null
+    | undefined;
+  const leaving = params?.offboard;
   const spec = params?.create;
   const group = params?.group;
   return (
@@ -270,6 +274,13 @@ function AccountApprovalCard({ o, own }: { o: OperationView; own: boolean }) {
         </div>
       )}
       {o.kind === "group.delete" && <p className="mt-1 text-xs text-bad">{t("groups.deleteApprovalHint")}</p>}
+      {leaving && (
+        <div className="mt-1 space-y-0.5 text-xs">
+          <div>{t("directory.offboardDescription", { description: leaving.description ?? "" })}</div>
+          <div className="font-mono break-all text-muted">{t("directory.offboardArchive", { ou: leaving.archive_ou ?? "" })}</div>
+          <p className="text-bad">{t("directory.offboardApprovalHint")}</p>
+        </div>
+      )}
       {spec?.groups && spec.groups.length > 0 && (
         <div className="text-xs text-muted">
           {t("createAccount.groups")}: {spec.groups.map(groupName).join(", ")}

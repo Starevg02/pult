@@ -433,8 +433,9 @@ async fn apply_ad_fields(
     Ok(())
 }
 
-/// Учётка отключена или пропала: доступ закрыт сразу, сотрудник — в архив.
-async fn deactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<(), sqlx::Error> {
+/// Учётка отключена или пропала: доступ закрыт сразу, сотрудник — в архив. Так же — при увольнении через Pult
+/// (ADR-0007, этап 4).
+pub async fn deactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<(), sqlx::Error> {
     let users: Vec<Uuid> =
         sqlx::query_scalar("UPDATE users SET is_active = false WHERE ad_account_id = $1 AND is_active RETURNING id")
             .bind(account_id)

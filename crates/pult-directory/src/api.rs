@@ -49,6 +49,8 @@ pub struct DirectoryConfig {
     pub group_ous: Vec<String>,
     /// Создание группы — после согласования (удаление — всегда).
     pub group_create_requires_approval: bool,
+    /// Архивная OU для уволенных; пусто — увольнение с переносом недоступно.
+    pub archive_ou: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -79,6 +81,9 @@ pub struct DirectoryConfigInput {
     /// Не передано — создание группы без согласования.
     #[serde(default)]
     pub group_create_requires_approval: bool,
+    /// Архивная OU для уволенных (DN); пусто — увольнение с переносом недоступно.
+    #[serde(default)]
+    pub archive_ou: String,
 }
 
 fn yes() -> bool {
@@ -115,6 +120,7 @@ async fn config(core: &Core) -> ApiResult<DirectoryConfig> {
         create_requires_approval: s.create_requires_approval,
         group_ous: s.group_ous,
         group_create_requires_approval: s.group_create_requires_approval,
+        archive_ou: s.archive_ou,
     })
 }
 
@@ -149,6 +155,7 @@ pub(crate) async fn put_directory_config(
         create_requires_approval: b.create_requires_approval,
         group_ous: b.group_ous,
         group_create_requires_approval: b.group_create_requires_approval,
+        archive_ou: b.archive_ou,
     }
     .validate()
     .map_err(|m| ApiError::bad_request("invalid_settings", m))?;
@@ -198,13 +205,15 @@ pub(crate) async fn put_directory_config(
                        "login_template": before.login_template,
                        "create_requires_approval": before.create_requires_approval,
                        "group_ous": before.group_ous,
-                       "group_create_requires_approval": before.group_create_requires_approval},
+                       "group_create_requires_approval": before.group_create_requires_approval,
+                       "archive_ou": before.archive_ou},
             "after": {"user_ous": s.user_ous, "groups": s.groups, "require_ticket": s.require_ticket,
                       "attributes": s.attributes, "writer_bind_dn": writer_dn,
                       "create_ous": s.create_ous, "upn_suffixes": s.upn_suffixes,
                       "login_template": s.login_template,
                       "create_requires_approval": s.create_requires_approval,
-                      "group_ous": s.group_ous, "group_create_requires_approval": s.group_create_requires_approval},
+                      "group_ous": s.group_ous, "group_create_requires_approval": s.group_create_requires_approval,
+                      "archive_ou": s.archive_ou},
             "writer_password_changed": password_changed,
         })),
     )
@@ -212,6 +221,9 @@ pub(crate) async fn put_directory_config(
     tx.commit().await?;
     Ok(Json(config(&core).await?))
 }
+
+/// Право работать с заявками (модуль Helpdesk): только с ним можно указать заявку-основание.
+const TICKET_WORK: &str = "helpdesk.ticket.work";
 
 /// Запрос операции. `confirm` — пользователь подтвердил в интерфейсе.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -228,6 +240,12 @@ pub struct OperationInput {
     pub attributes: std::collections::BTreeMap<String, String>,
     /// Для `user.set_flags`.
     pub flags: Option<FlagsInput>,
+    /// Для `user.move`: целевая OU (DN).
+    pub to_ou: Option<String>,
+    /// Для `user.offboard`: дата увольнения `ГГГГ-ММ-ДД` (не указана — сегодня).
+    pub offboard_date: Option<String>,
+    /// Для `user.offboard` из пункта чек-листа «Уволить в AD»: пункт заявки (выполнится вместе с операцией).
+    pub checklist_item_id: Option<Uuid>,
     /// Основание: зачем.
     pub basis: String,
     pub ticket_number: Option<i64>,
@@ -247,6 +265,11 @@ pub(crate) async fn create_operation(
     if !b.confirm {
         return Err(ApiError::bad_request("confirm_required", "Подтвердите операцию."));
     }
+    // Заявка-основание: номер попадает в описание учётки и в журнал — только заявка, с которой запросивший может
+    // работать (право инженера), и проверка — до поиска заявки (без подсказки, есть ли такой номер).
+    if b.ticket_number.is_some() && !user.grants.is_superadmin() && !user.grants.permissions.contains(TICKET_WORK) {
+        return Err(ApiError::Forbidden);
+    }
     let ticket_id = match b.ticket_number {
         Some(n) => Some(
             sqlx::query_scalar::<_, Uuid>("SELECT id FROM tickets WHERE number = $1")
@@ -257,6 +280,20 @@ pub(crate) async fn create_operation(
         ),
         None => None,
     };
+    if let Some(item) = b.checklist_item_id {
+        // Пункт — «Уволить в AD» этой же заявки.
+        let fits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ticket_checklist_items WHERE id = $1 AND ticket_id = $2 AND action = $3)",
+        )
+        .bind(item)
+        .bind(ticket_id)
+        .bind(crate::offboard::CHECKLIST_ACTION)
+        .fetch_one(&core.db)
+        .await?;
+        if !fits || b.kind != Kind::Offboard {
+            return Err(ApiError::bad_request("invalid_operation", "Пункт чек-листа не из этой заявки."));
+        }
+    }
     let target = match (b.person_id, b.account_id) {
         (Some(p), None) => Target::Person(p),
         (None, Some(a)) => Target::Account(a),
@@ -269,10 +306,19 @@ pub(crate) async fn create_operation(
             kind: b.kind,
             target,
             group_dn: b.group_dn,
-            params: Params { attributes: b.attributes, flags: b.flags, ..Default::default() },
+            params: Params {
+                attributes: b.attributes,
+                flags: b.flags,
+                move_to: b.to_ou.map(|to_ou| crate::offboard::MoveSpec { to_ou, ..Default::default() }),
+                offboard: (b.kind == Kind::Offboard).then(|| crate::offboard::OffboardSpec {
+                    date: b.offboard_date.unwrap_or_default(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
             basis: b.basis,
             ticket_id,
-            checklist_item_id: None,
+            checklist_item_id: b.checklist_item_id,
             idempotency_key: b.idempotency_key,
             own_allowed: false,
         },

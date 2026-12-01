@@ -20,8 +20,8 @@ use ldap3_proto::{
     LdapCodec,
     control::LdapControl,
     proto::{
-        LdapBindCred, LdapBindResponse, LdapFilter, LdapModifyRequest, LdapModifyType, LdapMsg, LdapOp,
-        LdapPartialAttribute, LdapResult, LdapResultCode, LdapSearchResultEntry, LdapSearchScope,
+        LdapBindCred, LdapBindResponse, LdapFilter, LdapModifyDNRequest, LdapModifyRequest, LdapModifyType, LdapMsg,
+        LdapOp, LdapPartialAttribute, LdapResult, LdapResultCode, LdapSearchResultEntry, LdapSearchScope,
     },
 };
 use std::{
@@ -750,6 +750,45 @@ impl Directory {
             .collect()
     }
 
+    /// Перенос учётки учёткой записи (modifyDN с newSuperior, `deleteoldrdn`): родитель — существующая OU,
+    /// новый DN свободен; ссылки в `member` групп меняются на новый DN, как в AD. Группы подделка не переносит.
+    fn move_entry(&self, r: &LdapModifyDNRequest) -> (LdapResultCode, &'static str) {
+        let Some(sup) = r.new_superior.as_deref().filter(|_| r.deleteoldrdn) else {
+            return (LdapResultCode::UnwillingToPerform, "не поддерживается подделкой\0");
+        };
+        if self.ou_entry(sup).is_none() {
+            return (LdapResultCode::NoSuchObject, NO_OBJECT);
+        }
+        let new_dn = format!("{},{sup}", r.newrdn);
+        let usn = self.next_usn();
+        let mut groups = self.1.lock().unwrap();
+        let mut users = self.0.lock().unwrap();
+        if users.iter().any(|u| u.dn().eq_ignore_ascii_case(&new_dn))
+            || groups.iter().any(|g| g.dn.eq_ignore_ascii_case(&new_dn))
+        {
+            return (LdapResultCode::EntryAlreadyExists, ENTRY_EXISTS);
+        }
+        let Some(u) = users.iter_mut().find(|u| u.dn().eq_ignore_ascii_case(&r.dn)) else {
+            return (LdapResultCode::NoSuchObject, NO_OBJECT);
+        };
+        let old = u.dn();
+        u.dn_override = Some(new_dn.clone());
+        u.usn = usn;
+        for g in groups.iter_mut() {
+            for m in &mut g.members {
+                if m.eq_ignore_ascii_case(&old) {
+                    m.clone_from(&new_dn);
+                }
+            }
+        }
+        (LdapResultCode::Success, "")
+    }
+
+    /// DN учётки по `sAMAccountName`.
+    pub fn user_dn(&self, sam: &str) -> Option<String> {
+        self.0.lock().unwrap().iter().find(|u| u.sam.eq_ignore_ascii_case(sam)).map(FakeUser::dn)
+    }
+
     /// Удаление объекта учёткой записи (delete). Как AD: удаляется и непустая группа; ссылки на неё в
     /// `member` других групп исчезают.
     fn delete_entry(&self, dn: &str) -> (LdapResultCode, &'static str) {
@@ -888,6 +927,10 @@ pub struct Stats {
     pub adds: AtomicUsize,
     /// Выполненные (успешные) delete.
     pub deletes: AtomicUsize,
+    /// Выполненные (успешные) modifyDN — переносы учёток.
+    pub moves: AtomicUsize,
+    /// Все полученные запросы LDAP (bind, поиск, запись) — для проверки, что к AD не обращались вовсе.
+    pub requests: AtomicUsize,
 }
 
 /// Поддельный DC на 127.0.0.1 со случайным портом.
@@ -937,6 +980,7 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
     let mut user_bound: Option<String> = None;
     while let Some(Ok(msg)) = reader.next().await {
         let id = msg.msgid;
+        st.requests.fetch_add(1, Ordering::Relaxed);
         let users = dir.snapshot();
         let replies = match msg.op {
             LdapOp::BindRequest(b) => {
@@ -996,6 +1040,20 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
                     st.deletes.fetch_add(1, Ordering::Relaxed);
                 }
                 vec![LdapMsg { msgid: id, op: LdapOp::DelResponse(result(code, text)), ctrl: vec![] }]
+            }
+            LdapOp::ModifyDNRequest(r) => {
+                let (code, text) = if writer_bound {
+                    dir.move_entry(&r)
+                } else {
+                    (
+                        LdapResultCode::InsufficentAccessRights,
+                        "00002098: SecErr: DSID-03150F94, problem 4003 (INSUFF_ACCESS_RIGHTS), data 0\0",
+                    )
+                };
+                if code == LdapResultCode::Success {
+                    st.moves.fetch_add(1, Ordering::Relaxed);
+                }
+                vec![LdapMsg { msgid: id, op: LdapOp::ModifyDNResponse(result(code, text)), ctrl: vec![] }]
             }
             LdapOp::SearchRequest(s) if s.base.is_empty() && s.scope == LdapSearchScope::Base => vec![
                 entry(

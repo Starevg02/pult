@@ -17,6 +17,8 @@ export const KIND_KEY: Record<string, string> = {
   "group.create": "groupCreate",
   "group.update": "groupUpdate",
   "group.delete": "groupDelete",
+  "user.move": "move",
+  "user.offboard": "offboard",
 };
 
 export const KIND_PERM: Record<OperationKind, string> = {
@@ -32,6 +34,8 @@ export const KIND_PERM: Record<OperationKind, string> = {
   "group.create": "directory.group.manage",
   "group.update": "directory.group.manage",
   "group.delete": "directory.group.manage",
+  "user.move": "directory.user.move",
+  "user.offboard": "directory.user.offboard",
 };
 
 /** Группа по DN — для показа: первое CN (`CN=Бухгалтерия,OU=…` → «Бухгалтерия»). */

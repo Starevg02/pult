@@ -16,6 +16,7 @@ pub mod escape;
 pub mod failover;
 pub mod group;
 pub mod pool;
+pub mod relocate;
 pub mod sync;
 pub mod write;
 
@@ -27,5 +28,6 @@ pub use group::{
     OwnerCheck,
 };
 pub use pool::{AuthenticatedUser, DcCheck, DcPool, connection_hint};
+pub use relocate::Moved;
 pub use sync::{AdAccount, AdComputer, SyncBatch};
 pub use write::{AccountState, Applied, Change, Flags};

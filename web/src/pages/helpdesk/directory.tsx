@@ -10,6 +10,7 @@ import { Badge, Button, CopyButton, Dialog, ErrorBox, Field, Input, Select } fro
 import { Delivery, StepActions } from "../access/Delivery";
 import { accessTone, groupName, KIND_KEY, KIND_PERM, useRetry } from "./directoryUtil";
 import { dyn, type Tone } from "./helpdeskUtil";
+import { MoveDialog, OffboardDialog } from "./offboard";
 
 /** Операции над самой группой: в списке показывается её DN. */
 const GROUP_OBJECT: string[] = ["group.create", "group.update", "group.delete"];
@@ -140,6 +141,7 @@ export function AccountPanel({ d }: { d: TicketDetail }) {
   const person = d.ticket.requester_person_id;
   const [show, setShow] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
+  const [moving, setMoving] = useState<"move" | "offboard" | null>(null);
   const enabled = !!person && d.can_work && can(me, "directory.account.view");
   const q = useQuery({
     queryKey: ["ad-account", person],
@@ -174,6 +176,7 @@ export function AccountPanel({ d }: { d: TicketDetail }) {
           <div className="mt-1 flex flex-wrap gap-1">
             <Badge tone={a.enabled ? "ok" : "bad"}>{a.enabled ? t("directory.enabled") : t("directory.disabled")}</Badge>
             {a.locked && <Badge tone="bad">{t("directory.locked")}</Badge>}
+            {a.archived && <Badge tone="muted">{t("directory.archived")}</Badge>}
             {a.must_change_password && <Badge tone="accent">{t("directory.mustChange")}</Badge>}
             {a.password_never_expires && <Badge tone="accent">{t("directory.neverExpires")}</Badge>}
             {a.account_expires_at && (
@@ -210,10 +213,20 @@ export function AccountPanel({ d }: { d: TicketDetail }) {
             )}
             {allowed("user.update") && a.editable_attributes.length > 0 && <Button onClick={() => start("user.update")}>{t("directory.kind.update")}</Button>}
             {allowed("user.set_flags") && <Button onClick={() => start("user.set_flags")}>{t("directory.kind.setFlags")}</Button>}
+            {(a.archived ? can(me, "directory.user.restore") : allowed("user.move")) && a.move_targets.length > 0 && (
+              <Button onClick={() => setMoving("move")}>{t(a.archived ? "directory.restore" : "directory.kind.move")}</Button>
+            )}
+            {allowed("user.offboard") && a.can_offboard && (
+              <Button variant="danger" onClick={() => setMoving("offboard")}>
+                {t("directory.kind.offboard")}
+              </Button>
+            )}
           </div>
         </>
       )}
       {pending && a && <OperationDialog d={d} person={person} account={a} pending={pending} onClose={() => setPending(null)} />}
+      {moving === "move" && <MoveDialog person={person} ticket={d.ticket.number} onClose={() => setMoving(null)} />}
+      {moving === "offboard" && <OffboardDialog person={person} ticket={{ number: d.ticket.number }} onClose={() => setMoving(null)} />}
     </Section>
   );
 }
@@ -370,9 +383,11 @@ function OperationDialog({ d, person, account, pending, onClose }: { d: TicketDe
 /** Что меняла операция: атрибуты или флаги — коротко, для списка операций заявки. */
 function ParamsLine({ o }: { o: OperationView }) {
   const { t, i18n } = useTranslation();
-  const p = o.params as { attributes?: Record<string, string>; flags?: Flags } | null | undefined;
+  const p = o.params as { attributes?: Record<string, string>; flags?: Flags; move_to?: { to_ou?: string }; offboard?: { description?: string } } | null | undefined;
   if (!p) return null;
   const parts: string[] = [];
+  if (p.move_to?.to_ou) parts.push(t("directory.moveTarget", { ou: p.move_to.to_ou }));
+  if (p.offboard?.description) parts.push(t("directory.offboardDescription", { description: p.offboard.description }));
   for (const [k, v] of Object.entries(p.attributes ?? {})) parts.push(`${dyn(t, `directory.attr.${k}`)}: ${v || "—"}`);
   const f = p.flags;
   if (f?.password_never_expires !== undefined) parts.push(`${t("directory.neverExpires")}: ${f.password_never_expires ? t("directory.yes") : t("directory.no")}`);

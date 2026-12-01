@@ -1029,7 +1029,6 @@ OU для групп не заданы в настройках каталога 
 Область группы — глобальная или локальная в домене.	The group scope must be global or domain local.
 Описание и владелец группы {login} изменены.	The description and owner of group {login} were changed.
 Описание — не длиннее {MAX_DESCRIPTION} символов.	The description must be at most {MAX_DESCRIPTION} characters.
-Повторить можно только неудавшееся создание учётки или группы.	Only a failed account or group creation can be retried.
 Ресурс «{}» запроса доступа	Access request resource “{}”
 Создавать, изменять (описание, владелец) и удалять группы AD в «OU для групп» (удаление — после согласования вторым человеком)	Create, change (description, owner) and delete AD groups in the “Group OUs” (deletion requires approval by a second person)
 Создание группы отклонено при согласовании.	The group creation was rejected during approval.
@@ -1205,3 +1204,69 @@ AD отклонил операцию (код LDAP {rc}).	AD rejected the operati
 согласовать некому: у согласующего нет действующей учётки в Pult, либо он сам заявитель, запустивший или сотрудник шагов сценария. Свяжите учётку и нажмите «Продолжить».	nobody can approve: the approver has no active Pult account, or is the requester, the one who started it or a person targeted by the scenario steps. Link the account and click “Continue”.
 уведомление не отправлено: получателей нет (проверьте, кому оно адресовано).	notification not sent: no recipients (check who it is addressed to).
 шаг завис: его задача не выполняется. Нажмите «Продолжить» — сделанное не повторится.	the step is stuck: its job is not running. Click “Continue” — what was done will not be repeated.
+, заявка #{n}	, ticket #{n}
+{who}: перенести учётку в OU {}	{who}: move the account to OU {}
+{who}: уволить в AD — отключить, убрать из групп, записать описание, перенести в архивную OU (после согласования вторым человеком)	{who}: offboard in AD — disable, remove from groups, write the description, move to the archive OU (after approval by a second person)
+Архивная OU из запроса больше не разрешена настройками — запросите увольнение заново.	The archive OU from the request is no longer allowed by the settings — request the offboarding again.
+Архивная OU не должна пересекаться с OU для создания учёток и групп: {o}	The archive OU must not overlap the OUs for creating accounts and groups: {o}
+Архивная OU — это OU, не встроенный контейнер: {a}	The archive OU must be an OU, not a built-in container: {a}
+В целевой OU уже есть объект с таким именем (CN) — перенос не выполнен. Переименуйте один из объектов в AD и повторите.	The target OU already has an object with this name (CN) — the account was not moved. Rename one of the objects in AD and try again.
+Группа вне области записи: Pult её не меняет — уберите учётку из группы вручную.	The group is outside the write scope: Pult does not change it — remove the account from the group manually.
+Группы AD (убрана из них): {}	AD groups (removed from them): {}
+Группы вне области записи (остались, их меняет администратор): {}	Groups outside the write scope (kept; an administrator changes them): {}
+Дата увольнения — ГГГГ-ММ-ДД, между 2000 и 2200 годом.	The leaving date is YYYY-MM-DD, between the years 2000 and 2200.
+Доступы: {}	Access: {}
+Не задана архивная OU для уволенных («Настройки → Active Directory: изменения») — увольнение недоступно.	No archive OU for former employees is set (“Settings → Active Directory: changes”) — offboarding is unavailable.
+Нет связи с контроллерами домена: попытки исчерпаны. Нажмите «Повторить».	No connection to the domain controllers: attempts exhausted. Click “Retry”.
+Объект — компьютер, а не учётка сотрудника: Pult его не переносит.	The object is a computer, not an employee account: Pult does not move it.
+Повторить можно только неудавшиеся создание учётки или группы, перенос или увольнение.	Only a failed account or group creation, move or offboarding can be retried.
+Повторное чтение из AD не подтвердило описание.	Re-reading from AD did not confirm the description.
+Повторное чтение из AD не подтвердило отключение.	Re-reading from AD did not confirm the account was disabled.
+Повторное чтение из AD: учётка всё ещё в группе {g}.	Re-reading from AD: the account is still in the group {g}.
+Принтеры: {}	Printers: {}
+Пункт чек-листа не из этой заявки.	The checklist item is not from this ticket.
+Согласовать увольнение некому: нужен второй человек с правом «Увольнять в AD», не запросивший и не сам увольняемый.	Nobody can approve the offboarding: a second person with the “Offboard in AD” permission is needed, other than the requester and the person leaving.
+Сотрудник уволен в AD: учётка {login} отключена, убрана из групп, описание «{}», перенесена в архивную OU ({}). Сотрудник — в архиве справочника, вход в Pult закрыт.	The employee was offboarded in AD: account {login} is disabled, removed from groups, description “{}”, moved to the archive OU ({}). The employee is archived in the directory; Pult sign-in is closed.
+Уволен {d}	Left {d}
+Уволен {d}, заявка #{n}	Left {d}, ticket #{n}
+Уволить в AD: отключить, убрать из групп, перенести в архив	Offboard in AD: disable, remove from groups, move to the archive
+Увольнение запрашивается формой «Уволить».	Offboarding is requested with the “Offboard” form.
+Увольнение не завершено ({}). Причина: {reason} Нажмите «Повторить» — выполнение продолжится с этого места.	Offboarding is not finished ({}). Reason: {reason} Click “Retry” to continue from this point.
+Увольнение отклонено при согласовании.	The offboarding was rejected at approval.
+Увольнение этой учётки уже запрошено и не завершено.	Offboarding of this account is already requested and not finished.
+Увольнять в AD: отключить учётку, убрать из групп, записать описание и перенести в архивную OU (после согласования вторым человеком)	Offboard in AD: disable the account, remove it from groups, write the description and move it to the archive OU (after approval by a second person)
+Укажите OU, куда перенести учётку.	Specify the OU to move the account to.
+Учётка {login} перенесена в AD: {}.	Account {login} was moved in AD: {}.
+Учётка {login} уже была в этой OU, AD не меняли ({}).	Account {login} was already in this OU; AD was not changed ({}).
+Учётка не найдена в AD по objectGUID.	The account was not found in AD by objectGUID.
+Учётка уже в архивной OU.	The account is already in the archive OU.
+Учётка уже в этой OU.	The account is already in this OU.
+Что было выдано сотруднику ({}):	What the employee had been granted ({}):
+Это не DN: {a}	Not a DN: {a}
+Это не DN: {to}	Not a DN: {to}
+Это служебная учётка Pult — Pult её не переносит и не отключает.	This is a Pult service account — Pult does not move or disable it.
+групп области записи не было	there were no groups in the write scope
+группы не тронуты	groups not changed
+забран	revoked
+из групп убрана: {} из {}	removed from groups: {} of {}
+не забран: группа вне области записи	not revoked: the group is outside the write scope
+не перенесена	not moved
+нет параметров переноса	no move parameters
+нет параметров увольнения	no offboarding parameters
+нет связи с контроллерами домена, попытки исчерпаны.	no connection to the domain controllers, attempts exhausted.
+описание записано	description written
+описание не записано	description not written
+отзыв поставлен роботу	revocation queued for the robot
+перенесена в архивную OU	moved to the archive OU
+перенос учётки	account move
+увольнение	offboarding
+учётка не отключена	account not disabled
+учётка отключена	account disabled
+Переносить учётки AD между разрешёнными OU (не в архивную OU)	Move AD accounts between allowed OUs (not to the archive OU)
+Возвращать учётки AD из архивной OU уволенных в разрешённые OU	Restore AD accounts from the offboarded archive OU to allowed OUs
+Архивная OU не должна пересекаться с OU, где можно менять учётки: {o}	The archive OU must not overlap the OUs where accounts may be changed: {o}
+Некорректный objectGUID — Pult по нему не ищет.	Invalid objectGUID — Pult does not search by it.
+Согласование устарело (прошло больше 7 дней или учётку перенесли после согласования) — нужно новое согласование: запросите увольнение заново.	The approval is stale (more than 7 days have passed or the account was moved after approval) — a new approval is required: request the offboarding again.
+Привилегированная группа: Pult её не меняет — уберите учётку из группы вручную.	Privileged group: Pult does not change it — remove the account from the group manually.
+не забран: привилегированная группа, уберите вручную	not revoked: privileged group, remove manually
+Привилегированные группы (Pult их не меняет — уберите вручную): {}	Privileged groups (Pult does not change them — remove manually): {}

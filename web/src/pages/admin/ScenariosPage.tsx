@@ -195,6 +195,8 @@ function ParamRow({ p, src, onChange, form, cat, resources }: { p: ParamInfo; sr
           )}
         </div>
       )}
+      {/* Целевая OU переноса: константой; из поля формы — только после шага согласования (проверяет сервер). */}
+      {p.name === "ou" && <div className="text-xs text-muted md:col-span-3">{t("scenario.ouHint")}</div>}
     </div>
   );
 }

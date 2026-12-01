@@ -156,6 +156,31 @@ automatically.
 - Новая таблица-зеркало групп и их участников; миграция `20261207000000_directory_groups`. Учётке записи нужны
   права на OU для групп — см. `docs/directory.md`.
 
+**Перенос и увольнение в AD** (ADR-0007, этап 4)
+
+- «Переместить» (`directory.user.move`): учётка — по `objectGUID` в другую разрешённую OU с тем же именем; обе OU
+  проверяются, занятое имя в целевой OU — понятный отказ без суффиксов; повтор не переносит второй раз. В аудите —
+  DN «было/стало», справочник сразу с новым DN.
+- «Уволить» (`directory.user.offboard`) — всегда после согласования вторым человеком (не запросившим и не самим
+  увольняемым): отключить, убрать из групп области записи (список «до» запоминается), описание «Уволен ДД.ММ.ГГГГ,
+  заявка #N», перенос в архивную OU. Ход отмечается; ошибка на середине говорит, что сделано, «Повторить» сверяет
+  факт в AD (снова включили — отключит, добавили в группу области — уберёт) и сделанное второй раз не пишет.
+  Привилегированная группа внутри области не останавливает увольнение — в отчёте «уберите вручную». Согласованию
+  больше 7 дней или учётку перенесли после согласования — нужно новое; второй запрос той же учётки — отказ. После
+  успеха сотрудник — в архиве справочника, вход в Pult закрыт, доступы, выданные через Pult, забираются; отчёт «что
+  было выдано» (группы, доступы, принтеры) — в заявку и руководителю (ему — без номеров заявок и групп вне области).
+- Без права на перенос или увольнение — отказ до обращения к AD, одинаковый для любых учёток. Номер заявки в
+  операции — только с правом работать с заявками.
+- Настройка «Архивная OU для уволенных»: пусто — увольнения нет; не встроенный контейнер, не пересекается с OU
+  пользователей и OU для создания. Учётки в ней — только просмотр; в архив переносит только увольнение, вернуть
+  оттуда — отдельное право `directory.user.restore`. Удаления учёток в Pult нет — удаляет администратор домена.
+- Кнопки «Переместить» и «Уволить» — в карточке заявки и карточке сотрудника; в шаблоне «Увольнение сотрудника»
+  пункт «Отключить учётную запись в AD» заменён пунктом «Уволить в AD». Шаги сценария `ad.move` и `ad.offboard`;
+  роли «Робот» эти права по умолчанию не выдаются. Привилегированные и служебные учётки не переносятся и не
+  увольняются.
+- Миграция `20261209000000_directory_offboard`. Учётке записи для переноса нужно удаление объектов в исходной OU и
+  создание в целевой — см. `docs/directory.md`.
+
 ### English
 
 **Execution robot scenarios** (ADR-0008, stage R2)
@@ -303,6 +328,33 @@ automatically.
 - New mirror table of groups and their members; migration `20261207000000_directory_groups`. The write account needs
   rights on the group OUs — see `docs/directory.md`.
 
+**Moving and offboarding in AD** (ADR-0007, stage 4)
+
+- "Move" (`directory.user.move`): the account is moved by `objectGUID` to another allowed OU with the same name;
+  both OUs are checked, a taken name in the target OU is a clear refusal with no suffixes; a retry does not move it
+  twice. The audit log has the DN before/after, and the directory gets the new DN at once.
+- "Offboard" (`directory.user.offboard`) — always after approval by a second person (not the requester and not the
+  person leaving): disable, remove from the groups in the write scope (the list "before" is saved), description
+  "Left DD.MM.YYYY, ticket #N", move to the archive OU. Progress is recorded; a failure midway says what was done,
+  and "Retry" checks the facts in AD (re-enabled — disables again, added to a group in scope — removes it) and does
+  not write what is already done. A privileged group in scope does not stop offboarding — the report says "remove
+  manually". An approval older than 7 days or an account moved after approval needs a new approval; a second request
+  for the same account is refused. After success the employee is archived in the directory, Pult sign-in is closed,
+  access granted through Pult is revoked, and a report of what was granted (groups, access, printers) goes to the
+  ticket and to the manager (without ticket numbers and groups outside the scope).
+- Without the move or offboard permission the request is refused before AD is contacted, the same way for any
+  account. A ticket number in an operation requires the permission to work with tickets.
+- Setting "Archive OU for former employees": empty means no offboarding; not a built-in container and must not
+  overlap the user OUs or the creation OUs. Accounts in it are view-only; only offboarding moves accounts there, and
+  moving them back needs the separate `directory.user.restore` permission. Pult does not delete accounts — a domain
+  administrator does.
+- "Move" and "Offboard" buttons are in the ticket card and the employee card; in the "Employee leaving" template
+  the "Disable the AD account" item is replaced with "Offboard in AD". Scenario steps `ad.move` and `ad.offboard`;
+  the "Robot" role does not get these permissions by default. Privileged and service accounts are never moved or
+  offboarded.
+- Migration `20261209000000_directory_offboard`. To move accounts the write account needs to delete objects in the
+  source OU and create them in the target OU — see `docs/directory.md`.
+
 ### 中文
 
 **执行机器人场景**（ADR-0008，阶段 R2）
@@ -413,6 +465,24 @@ automatically.
   可“重试”；被拒绝时可手动启用资源。
 - 特权组（按 SID、`adminCount = 1`、嵌套）从不被修改或删除，其成员也不会被修改——现在“从组中移除”也适用。
 - 新增组及其成员的镜像表；迁移 `20261207000000_directory_groups`。写入账户需要组 OU 上的权限——参见
+  `docs/directory.md`。
+
+**AD 中的移动与离职**（ADR-0007，第 4 阶段）
+
+- “移动”（`directory.user.move`）：按 `objectGUID` 将账户以相同名称移至另一个允许的 OU；两个 OU 都会检查，目标
+  OU 中名称已被占用时明确拒绝、不加后缀；重试不会重复移动。审计日志记录 DN 前后对比，通讯录立即更新为新 DN。
+- “离职”（`directory.user.offboard`）——始终需要第二人审批（不能是申请人或离职者本人）：停用、移出写入范围内的组
+  （保存“之前”的列表）、描述“已离职 DD.MM.YYYY，工单 #N”、移至存档 OU。进度会记录；中途失败时说明已完成的部分，
+  “重试”会核对 AD 中的实际状态（被重新启用则再次停用，被加入范围内的组则移除），已完成的不会重复写入。范围内的
+  特权组不会中止离职——报告中提示“请手动移除”。审批超过 7 天或审批后账户被移动则需要重新审批；同一账户的第二个
+  申请会被拒绝。成功后员工在通讯录中归档、Pult 登录关闭、通过 Pult 授予的访问权限被收回；授予情况报告（组、访问
+  权限、打印机）发送到工单和直属上级（发给上级的不含工单编号和范围外的组）。
+- 没有移动或离职权限时，在访问 AD 之前即拒绝，对任何账户都相同。操作中指定工单编号需要处理工单的权限。
+- 设置“离职员工存档 OU”：留空则无法离职；不能是内置容器，不得与用户 OU 和创建用 OU 重叠。其中的账户仅可查看；
+  只有离职会将账户移入，移回需要单独的 `directory.user.restore` 权限。Pult 不删除账户——由域管理员删除。
+- “移动”和“离职”按钮位于工单卡片和员工卡片中；“员工离职”模板中的“停用 AD 账户”项替换为“在 AD 中办理离职”。
+  场景步骤 `ad.move` 和 `ad.offboard`；“机器人”角色默认不授予这些权限。特权账户和服务账户从不移动或离职。
+- 迁移 `20261209000000_directory_offboard`。移动账户时写入账户需要在源 OU 中删除对象、在目标 OU 中创建对象——参见
   `docs/directory.md`。
 
 ## 0.3.2 — объекты AD из заявки и исправления аудита · AD objects from a ticket and audit fixes · 工单中的 AD 对象操作与审计修复

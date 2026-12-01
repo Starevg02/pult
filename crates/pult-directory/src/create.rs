@@ -786,25 +786,36 @@ pub async fn decide(
     approve: bool,
     comment: Option<String>,
 ) -> ApiResult<OperationView> {
-    if !who.grants.has(&perm::CREATE) && !who.grants.has(&perm::GROUP_MANAGE) {
+    if !who.grants.has(&perm::CREATE) && !who.grants.has(&perm::GROUP_MANAGE) && !who.grants.has(&perm::OFFBOARD) {
         return Err(ApiError::Forbidden);
     }
     let comment = comment.map(|c| c.trim().chars().take(2000).collect::<String>()).filter(|c| !c.is_empty());
     let mut tx = core.db.begin().await?;
-    type DecideRow = (String, String, Option<Uuid>, Option<Value>, Option<Uuid>);
+    type DecideRow = (String, String, Option<Uuid>, Option<Value>, Option<Uuid>, Option<Uuid>);
     let row: Option<DecideRow> = sqlx::query_as(
-        "SELECT kind, status, requested_by, params, on_behalf_of FROM directory_operations WHERE id = $1 FOR UPDATE",
+        "SELECT kind, status, requested_by, params, on_behalf_of, account_id FROM directory_operations
+          WHERE id = $1 FOR UPDATE",
     )
     .bind(op)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((kind, status, by, params, on_behalf)) = row else { return Err(ApiError::NotFound) };
+    let Some((kind, status, by, params, on_behalf, account)) = row else { return Err(ApiError::NotFound) };
     let kind = Kind::parse(&kind).filter(|k| APPROVABLE.contains(k));
     let Some(kind) = kind.filter(|_| status == "approval") else {
         return Err(ApiError::Conflict { current: json!(ops::view(&core.db, op).await?.localized()) });
     };
     who.require(kind.permission())?;
     if by == Some(who.user_id) || on_behalf == Some(who.user_id) {
+        return Err(ApiError::bad_request("own_operation", "Свою операцию согласует другой человек."));
+    }
+    // Своё увольнение не согласуют: учётка операции — учётка согласующего.
+    let own_account: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND ad_account_id = $2)")
+            .bind(who.user_id)
+            .bind(account)
+            .fetch_one(&mut *tx)
+            .await?;
+    if own_account {
         return Err(ApiError::bad_request("own_operation", "Свою операцию согласует другой человек."));
     }
     if approve {
@@ -834,6 +845,7 @@ pub async fn decide(
             Kind::GroupCreate => "Создание группы отклонено при согласовании.",
             Kind::GroupUpdate => "Изменение группы отклонено при согласовании.",
             Kind::GroupDelete => "Удаление группы отклонено при согласовании.",
+            Kind::Offboard => "Увольнение отклонено при согласовании.",
             _ => "Создание учётки отклонено при согласовании.",
         })
         .execute(&mut *tx)
@@ -846,10 +858,22 @@ pub async fn decide(
         .find_map(|p| params.as_ref().and_then(|v| v.pointer(p)).and_then(Value::as_str))
         .unwrap_or_default()
         .to_string();
+    let login = match account {
+        Some(a) if login.is_empty() => {
+            sqlx::query_scalar::<_, String>("SELECT sam_account_name FROM ad_accounts WHERE id = $1")
+                .bind(a)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or_default()
+        }
+        _ => login,
+    };
     if let Some(by) = by {
         let note = json!({"title": login, "operation": op, "approved": approve});
         if kind == Kind::Create {
             pult_core::notify::notify(&mut *tx, by, "directory.approval_decided", note).await?;
+        } else if kind == Kind::Offboard {
+            pult_core::notify::notify(&mut *tx, by, "directory.offboard_decided", note).await?;
         } else {
             pult_core::notify::notify(&mut *tx, by, "directory.group_approval_decided", note).await?;
         }
@@ -865,6 +889,8 @@ pub async fn decide(
                 (Kind::GroupUpdate, false) => "directory.group.update_rejected",
                 (Kind::GroupDelete, true) => "directory.group.delete_approved",
                 (Kind::GroupDelete, false) => "directory.group.delete_rejected",
+                (Kind::Offboard, true) => "directory.user.offboard_approved",
+                (Kind::Offboard, false) => "directory.user.offboard_rejected",
                 (_, true) => "directory.user.create_approved",
                 (_, false) => "directory.user.create_rejected",
             },
@@ -879,13 +905,27 @@ pub async fn decide(
 }
 
 /// Операции, которые ждут согласования.
-const APPROVABLE: [Kind; 4] = [Kind::Create, Kind::GroupCreate, Kind::GroupUpdate, Kind::GroupDelete];
+const APPROVABLE: [Kind; 5] = [Kind::Create, Kind::GroupCreate, Kind::GroupUpdate, Kind::GroupDelete, Kind::Offboard];
 
-/// Вид, статус, согласование, автор, номер попытки операции и запросил ли её робот.
-type RetryRow = (String, String, Option<String>, Option<Uuid>, i32, bool);
+/// Строка операции для «Повторить».
+#[derive(sqlx::FromRow)]
+struct RetryRow {
+    kind: String,
+    status: String,
+    approval: Option<String>,
+    requested_by: Option<Uuid>,
+    attempt: i32,
+    robot: bool,
+    /// Кто согласовал и давно ли (больше [`crate::offboard::APPROVAL_DAYS`] дней).
+    decided_by: Option<Uuid>,
+    approval_stale: bool,
+    params: Option<serde_json::Value>,
+    /// DN учётки в каталоге портала сейчас.
+    account_dn: Option<String>,
+}
 
-/// Повторить неудавшееся создание учётки или группы: операция снова в очереди и продолжит с места остановки — с
-/// объектом, чей `objectGUID` запомнен. Если учётка ещё не создавалась, имена подбираются заново.
+/// Повторить неудавшееся создание учётки или группы, перенос или увольнение: операция снова в очереди и продолжит с
+/// места остановки — с объектом, чей `objectGUID` запомнен. Если учётка ещё не создавалась, имена подбираются заново.
 /// Может запросивший или администратор каталога (`directory.manage`); создание группы — только с правом управлять
 /// группами (или каталогом). Выполняется с правами запросившего.
 pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<OperationView> {
@@ -902,33 +942,61 @@ pub async fn retry_robot(core: &Core, on_behalf: Uuid, op: Uuid) -> ApiResult<Op
 async fn retry_as(core: &Core, who: By<'_>, op: Uuid) -> ApiResult<OperationView> {
     let mut tx = core.db.begin().await?;
     let row: Option<RetryRow> = sqlx::query_as(
-        "SELECT kind, status, approval, requested_by, attempt, robot FROM directory_operations
-          WHERE id = $1 FOR UPDATE",
+        "SELECT o.kind, o.status, o.approval, o.requested_by, o.attempt, o.robot, o.decided_by,
+                coalesce(o.decided_at < now() - make_interval(days => $2), false) AS approval_stale, o.params,
+                (SELECT a.dn FROM ad_accounts a WHERE a.id = o.account_id) AS account_dn
+           FROM directory_operations o
+          WHERE o.id = $1 FOR UPDATE OF o",
     )
     .bind(op)
+    .bind(crate::offboard::APPROVAL_DAYS as i32)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((kind, status, approval, by, attempt, robot)) = row else { return Err(ApiError::NotFound) };
+    let Some(RetryRow {
+        kind,
+        status,
+        approval,
+        requested_by: by,
+        attempt,
+        robot,
+        decided_by,
+        approval_stale,
+        params,
+        account_dn,
+    }) = row
+    else {
+        return Err(ApiError::NotFound);
+    };
     let allowed = match who {
         By::User(u) => by == Some(u.user_id) || u.grants.has(&perm::MANAGE),
-        By::Robot { grants, .. } => robot && kind == Kind::Create.code() && grants.has(&perm::CREATE),
+        By::Robot { grants, .. } => {
+            robot
+                && Kind::parse(&kind).is_some_and(|k| {
+                    matches!(k, Kind::Create | Kind::Move | Kind::Offboard) && grants.has(k.permission())
+                })
+        }
     };
     if !allowed {
         return Err(ApiError::Forbidden);
     }
-    let kind = Kind::parse(&kind).filter(|k| matches!(k, Kind::Create | Kind::GroupCreate));
+    let kind =
+        Kind::parse(&kind).filter(|k| matches!(k, Kind::Create | Kind::GroupCreate | Kind::Move | Kind::Offboard));
     let Some(kind) = kind.filter(|_| status == "failed" && approval.as_deref() != Some("rejected")) else {
         return Err(ApiError::bad_request(
             "not_retryable",
-            "Повторить можно только неудавшееся создание учётки или группы.",
+            "Повторить можно только неудавшиеся создание учётки или группы, перенос или увольнение.",
         ));
     };
     if kind == Kind::GroupCreate && !who.grants().has(&perm::GROUP_MANAGE) && !who.grants().has(&perm::MANAGE) {
         return Err(ApiError::Forbidden);
     }
+    if kind == Kind::Offboard && offboard_approval_stale(approval_stale, params.as_ref(), account_dn.as_deref()) {
+        return Err(ApiError::bad_request("approval_stale", crate::offboard::STALE_APPROVAL));
+    }
     let attempt = attempt + 1;
-    // Робот продолжает от имени нажавшего «Продолжить».
-    let on_behalf = who.robot().then(|| who.user_id());
+    // Робот продолжает от имени нажавшего «Продолжить» — кроме согласовавшего: иначе операцию с согласованием
+    // выполнил бы тот же человек, что её согласовал (разделение обязанностей). Тогда — от имени прежнего.
+    let on_behalf = who.robot().then(|| who.user_id()).filter(|u| Some(*u) != decided_by);
     let requeue = "UPDATE directory_operations SET status = 'queued', error = NULL, verified = NULL, changed = NULL,
                           after = NULL, finished_at = NULL, reported_at = NULL, attempt = $2,
                           created_dn = CASE WHEN created_guid IS NULL THEN NULL ELSE created_dn END,
@@ -939,6 +1007,7 @@ async fn retry_as(core: &Core, who: By<'_>, op: Uuid) -> ApiResult<OperationView
         Ok(_) => sp.commit().await?,
         Err(e) => match unique_violation(&e) {
             Some(c) if c == PERSON_ACTIVE => return Err(already_requested()),
+            Some(c) if c == crate::offboard::OFFBOARD_ACTIVE => return Err(crate::offboard::already_requested()),
             Some(c) if crate::group_ops::is_group_unique(&c) => {
                 return Err(ApiError::bad_request(
                     "already_requested",
@@ -969,7 +1038,12 @@ async fn retry_as(core: &Core, who: By<'_>, op: Uuid) -> ApiResult<OperationView
         &mut *tx,
         &who.actor(),
         Entry::new(
-            if kind == Kind::GroupCreate { "directory.group.create_retry" } else { "directory.user.create_retry" },
+            match kind {
+                Kind::GroupCreate => "directory.group.create_retry",
+                Kind::Move => "directory.user.move_retry",
+                Kind::Offboard => "directory.user.offboard_retry",
+                _ => "directory.user.create_retry",
+            },
             Source::Portal,
         )
         .object("directory_operation", op)
@@ -980,22 +1054,40 @@ async fn retry_as(core: &Core, who: By<'_>, op: Uuid) -> ApiResult<OperationView
     ops::view(&core.db, op).await
 }
 
+/// Согласование увольнения не годится для «Повторить»: дано больше [`crate::offboard::APPROVAL_DAYS`] дней назад
+/// или учётку после согласования перенесли (DN не тот, что видел согласующий, и не в архивной OU).
+fn offboard_approval_stale(stale: bool, params: Option<&serde_json::Value>, dn: Option<&str>) -> bool {
+    if stale {
+        return true;
+    }
+    let spec = params.and_then(|p| p.get("offboard"));
+    let field = |k: &str| spec.and_then(|o| o.get(k)).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let (from, archive) = (field("from_dn"), field("archive_ou"));
+    match dn {
+        Some(dn) => !pult_ad::dn::same_dn(dn, &from) && (archive.is_empty() || !pult_ad::dn::within(dn, &archive)),
+        None => true,
+    }
+}
+
 /// Операции, которые ждут согласования: создания учёток (с правом создавать учётки), создания и удаления групп
 /// (с правом управлять группами).
 pub async fn pending(core: &Core, who: &CurrentUser) -> ApiResult<Vec<OperationView>> {
     let (users, groups) = (who.grants.has(&perm::CREATE), who.grants.has(&perm::GROUP_MANAGE));
-    if !users && !groups {
+    let offboard = who.grants.has(&perm::OFFBOARD);
+    if !users && !groups && !offboard {
         return Err(ApiError::Forbidden);
     }
     Ok(sqlx::query_as(&format!(
         "{} WHERE o.status = 'approval'
             AND ((o.kind = 'user.create' AND $1)
-                 OR (o.kind IN ('group.create', 'group.update', 'group.delete') AND $2))
+                 OR (o.kind IN ('group.create', 'group.update', 'group.delete') AND $2)
+                 OR (o.kind = 'user.offboard' AND $3))
           ORDER BY o.created_at LIMIT 200", // SAFE: константа VIEW_SQL
         ops::VIEW_SQL
     ))
     .bind(users)
     .bind(groups)
+    .bind(offboard)
     .fetch_all(&core.db)
     .await?)
 }
@@ -1535,7 +1627,7 @@ pub mod api {
         Ok((StatusCode::ACCEPTED, Json(op.localized())))
     }
 
-    /// Операции, которые ждут согласования: создание учётки, создание и удаление группы.
+    /// Операции, которые ждут согласования: создание учётки, создание, изменение и удаление группы, увольнение.
     #[utoipa::path(get, path = "/api/directory/approvals", tag = "directory",
         responses((status = 200, body = Vec<OperationView>)))]
     pub(crate) async fn list_account_approvals(
@@ -1551,7 +1643,7 @@ pub mod api {
         pub comment: Option<String>,
     }
 
-    /// Согласовать или отклонить операцию: создание учётки, создание или удаление группы.
+    /// Согласовать или отклонить операцию: создание учётки, операцию с группой, увольнение.
     #[utoipa::path(post, path = "/api/directory/operations/{id}/decision", tag = "directory", params(("id" = Uuid, Path)),
         request_body = CreateDecision, responses((status = 200, body = OperationView), (status = 409, body = pult_core::error::ErrorBody)))]
     pub(crate) async fn decide_account_creation(
@@ -1563,7 +1655,7 @@ pub mod api {
         Ok(Json(super::decide(&core, &user, id, b.approve, b.comment).await?))
     }
 
-    /// Повторить неудавшееся создание учётки или группы: продолжит с места остановки.
+    /// Повторить неудавшееся создание учётки или группы, перенос или увольнение: продолжит с места остановки.
     #[utoipa::path(post, path = "/api/directory/operations/{id}/retry", tag = "directory", params(("id" = Uuid, Path)),
         responses((status = 202, body = OperationView)))]
     pub(crate) async fn retry_account_creation(

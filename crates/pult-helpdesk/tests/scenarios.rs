@@ -457,7 +457,7 @@ async fn acceptance() {
     assert_eq!(code, StatusCode::BAD_REQUEST, "руководитель из заявки: {e}");
     let (code, cat) = admin.get("/api/admin/helpdesk/scenarios/catalog").await;
     assert_eq!(code, StatusCode::OK, "{cat}");
-    assert_eq!(cat["kinds"].as_array().unwrap().len(), 15, "{cat}");
+    assert_eq!(cat["kinds"].as_array().unwrap().len(), 17, "{cat}");
     assert_eq!(cat["mass_threshold"], 2);
     assert!(cat["profiles"].to_string().contains("Бухгалтерия"), "{cat}");
 

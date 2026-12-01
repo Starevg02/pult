@@ -75,10 +75,14 @@ const BATCH: usize = 50;
 
 // ------------------------------------------------------------------ Шаги и параметры
 
-/// Вид шага. Новые виды (этап 4: перевод, увольнение) — новые варианты с кодом `ad.*`.
+/// Вид шага. Операции каталога — коды `ad.*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
     CreateUser,
+    /// Перенос учётки в другую OU (этап 4).
+    Move,
+    /// Увольнение в AD: отключить, убрать из групп, описание, архивная OU (этап 4; всегда через согласование).
+    Offboard,
     Enable,
     Disable,
     AccountExpires,
@@ -143,8 +147,10 @@ const fn choice(name: &'static str, required: bool, choices: &'static [&'static 
 const PERSON: ParamSpec = p("person", Ty::Person, true);
 
 impl StepKind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::CreateUser,
+        Self::Move,
+        Self::Offboard,
         Self::Enable,
         Self::Disable,
         Self::AccountExpires,
@@ -164,6 +170,8 @@ impl StepKind {
     pub fn code(self) -> &'static str {
         match self {
             Self::CreateUser => "ad.create_user",
+            Self::Move => "ad.move",
+            Self::Offboard => "ad.offboard",
             Self::Enable => "ad.enable",
             Self::Disable => "ad.disable",
             Self::AccountExpires => "ad.account_expires",
@@ -189,6 +197,8 @@ impl StepKind {
     pub fn ad_kind(self) -> Option<Kind> {
         match self {
             Self::CreateUser => Some(Kind::Create),
+            Self::Move => Some(Kind::Move),
+            Self::Offboard => Some(Kind::Offboard),
             Self::Enable => Some(Kind::Enable),
             Self::Disable => Some(Kind::Disable),
             Self::AccountExpires => Some(Kind::SetFlags),
@@ -209,6 +219,9 @@ impl StepKind {
             p("person", Ty::Person, false),
         ];
         const ONLY_PERSON: &[ParamSpec] = &[PERSON];
+        // Перенос: OU (DN) — из разрешённых для переноса; увольнение: дата для описания (пусто — сегодня).
+        const MOVE: &[ParamSpec] = &[PERSON, p("ou", Ty::Text, true)];
+        const OFFBOARD: &[ParamSpec] = &[PERSON, p("date", Ty::Date, false)];
         // Срок: дата или явное «Убрать срок» (`never`); пустая дата — ошибка шага, а не бессрочная учётка.
         const EXPIRES: &[ParamSpec] = &[PERSON, p("date", Ty::Date, false), p("never", Ty::Bool, false)];
         const ATTRS: &[ParamSpec] = &[PERSON, p("attributes", Ty::Attributes, true)];
@@ -235,6 +248,8 @@ impl StepKind {
         const RESOLVE: &[ParamSpec] = &[p("text", Ty::Template, false), p("closure_code", Ty::Text, false)];
         match self {
             Self::CreateUser => CREATE,
+            Self::Move => MOVE,
+            Self::Offboard => OFFBOARD,
             Self::Enable | Self::Disable => ONLY_PERSON,
             Self::AccountExpires => EXPIRES,
             Self::SetAttributes => ATTRS,
@@ -864,6 +879,22 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
                 person_id: try_p!(p.id("person")),
             }))
         }
+        StepKind::Move => {
+            let to_ou = try_p!(p.req_text("ou"));
+            let params = Params {
+                move_to: Some(pult_directory::offboard::MoveSpec { to_ou, ..Default::default() }),
+                ..Default::default()
+            };
+            Plan::Ops(vec![op(Kind::Move, try_p!(p.req_id("person")), None, params)])
+        }
+        StepKind::Offboard => {
+            let date = try_p!(p.date("date")).map(|d| d.to_string()).unwrap_or_default();
+            let params = Params {
+                offboard: Some(pult_directory::offboard::OffboardSpec { date, ..Default::default() }),
+                ..Default::default()
+            };
+            Plan::Ops(vec![op(Kind::Offboard, try_p!(p.req_id("person")), None, params)])
+        }
         StepKind::Enable | StepKind::Disable => {
             let k = if kind == StepKind::Enable { Kind::Enable } else { Kind::Disable };
             Plan::Ops(vec![op(k, try_p!(p.req_id("person")), None, Params::default())])
@@ -994,6 +1025,13 @@ async fn describe(db: &PgPool, pl: &Plan) -> ApiResult<Vec<String>> {
                     (Kind::AddMember, Some(g)) => format!("{who}: добавить в группу {g}"),
                     (Kind::RemoveMember, Some(g)) => format!("{who}: убрать из группы {g}"),
                     (Kind::Enable, _) => format!("{who}: включить учётку"),
+                    (Kind::Move, _) => format!(
+                        "{who}: перенести учётку в OU {}",
+                        o.params.move_to.as_ref().map(|m| m.to_ou.as_str()).unwrap_or_default()
+                    ),
+                    (Kind::Offboard, _) => format!(
+                        "{who}: уволить в AD — отключить, убрать из групп, записать описание, перенести в архивную OU (после согласования вторым человеком)"
+                    ),
                     (Kind::Disable, _) => format!("{who}: отключить учётку"),
                     (Kind::SetFlags, _) => match o.params.flags.and_then(|f| f.account_expires).and_then(|e| e.at) {
                         Some(at) => format!("{who}: учётка не действует с {}", at.date()),
@@ -1642,6 +1680,18 @@ async fn excluded(db: &PgPool, st: &StepRow, t: &TicketCtx, r: &Resolver<'_>) ->
     Ok(users)
 }
 
+/// Неудавшаяся (не отклонённая) операция шага с этим номером — последняя по времени.
+async fn failed_op(db: &PgPool, step: Uuid, i: usize) -> ApiResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM directory_operations
+          WHERE robot AND idempotency_key LIKE $1 AND status = 'failed' AND approval IS DISTINCT FROM 'rejected'
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(format!("{KEY_PREFIX}{step}:{i}:%"))
+    .fetch_optional(db)
+    .await?)
+}
+
 /// Номер операции шага уже выполнен или ещё выполняется (какой-либо попыткой): новую не ставить.
 async fn index_taken(db: &PgPool, step: Uuid, i: usize) -> ApiResult<bool> {
     Ok(sqlx::query_scalar(
@@ -1670,6 +1720,18 @@ async fn run_ops(
         }
         if !may_go(core, st.id, st.attempt, true).await? {
             return Ok(());
+        }
+        // Перенос и увольнение после ошибки продолжаются той же операцией (сделанные шаги, согласование).
+        if matches!(o.kind, Kind::Move | Kind::Offboard)
+            && let Some(op) = failed_op(&core.db, st.id, i).await?
+        {
+            match dir_create::retry_robot(core, st.acting_user, op).await {
+                Ok(_) => continue,
+                Err(e) if transient(&e) => return Err(e),
+                Err(e) => {
+                    return fail_now(core, st.id, st.attempt, tr_to(lang, &error_text(&e)).into_owned(), lang).await;
+                }
+            }
         }
         let n = NewOperation {
             kind: o.kind,
@@ -3729,7 +3791,8 @@ mod tests {
         for k in StepKind::ALL {
             assert_eq!(StepKind::parse(k.code()), Some(k));
         }
-        assert_eq!(StepKind::parse("ad.move"), None);
+        assert_eq!(StepKind::parse("ad.move"), Some(StepKind::Move));
+        assert_eq!(StepKind::parse("ad.delete"), None, "удаления учётки нет");
         assert!(StepKind::ALL.iter().filter(|k| k.code().starts_with("ad.")).all(|k| k.ad_kind().is_some()));
     }
 
@@ -3786,6 +3849,19 @@ mod tests {
             &[("person", c(json!(ID))), ("resources", c(json!([ID]))), ("approval", c(json!("none")))],
         );
         assert!(validate(&[none], &form).unwrap_err().contains("лишний"));
+        // Перенос и увольнение: сотрудник или целевая OU из формы/заявки — только после согласования.
+        let form = [field("who", "person"), field("where", "text")];
+        let ou = || c(json!("OU=Staff,DC=example,DC=com"));
+        let move_ou = step("ad.move", &[("person", c(json!(ID))), ("ou", Source::Field { key: "where".into() })]);
+        assert!(validate(std::slice::from_ref(&move_ou), &form).unwrap_err().contains("Согласование"));
+        let move_person = step("ad.move", &[("person", Source::Field { key: "who".into() }), ("ou", ou())]);
+        assert!(validate(std::slice::from_ref(&move_person), &form).is_err());
+        assert!(validate(&[step("ad.move", &[("person", c(json!(ID))), ("ou", ou())])], &form).is_ok(), "константы");
+        let engineer = step("approval", &[("approver", c(json!("engineer")))]);
+        assert!(validate(&[engineer.clone(), move_ou, move_person], &form).is_ok());
+        let offboard = step("ad.offboard", &[("person", requester())]);
+        assert!(validate(std::slice::from_ref(&offboard), &form).is_err());
+        assert!(validate(&[engineer, offboard], &form).is_ok());
     }
 
     #[test]

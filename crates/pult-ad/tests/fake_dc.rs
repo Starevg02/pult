@@ -372,6 +372,22 @@ fn pool_with_service_password(dcs: &[&FakeDc], trusted: &TestCa, svc_pass: &str)
     .unwrap()
 }
 
+// ---------- Поиск по objectGUID ----------
+
+#[tokio::test]
+async fn bad_guid_is_refused_before_ldap() {
+    let ca = TestCa::new("PULT-TEST-CA");
+    let dc = FakeDc::start(&ca).await;
+    let p = pool(&[&dc], &ca);
+    // Значение подставляется в `<GUID=…>`: не GUID — отказ без обращения к DC.
+    for bad in ["", "x)(objectClass=*", "a5a5a5a5>,DC=x", "a5a5a5a5-a5a5;CN=x"] {
+        for e in [p.object_by_guid(bad).await.map(|_| ()), p.account_by_guid(bad).await.map(|_| ())] {
+            assert!(matches!(&e, Err(AdError::Ldap { rc: 34, text }) if text.contains("objectGUID")), "{bad}: {e:?}");
+        }
+    }
+    assert_eq!(dc.stats.service_binds.load(Ordering::Relaxed), 0, "к DC не обращались");
+}
+
 // ---------- Вход и перебор DC ----------
 
 #[tokio::test]

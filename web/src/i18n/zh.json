@@ -323,7 +323,10 @@
         "approval_decided": "AD 账户创建的审批结果",
         "user_create": "正在创建 AD 账户",
         "group_approval": "AD 组操作需要审批",
-        "group_approval_decided": "AD 组操作的审批结果"
+        "group_approval_decided": "AD 组操作的审批结果",
+        "offboard_approval": "需要审批 AD 离职",
+        "offboard_decided": "AD 离职审批结果",
+        "offboard_report": "员工已离职：授予情况"
       }
     }
   },
@@ -706,7 +709,11 @@
       "groupOus": "组 OU",
       "groupOusHint": "每行一个；包括嵌套 OU。Pult 在此创建、修改和删除组，这些 OU 中的任何组都允许添加和移除成员 — 此处只放由 Pult 管理的组。不要在这些 OU 上授予“Manager can update membership list”权限：组所有者会绕过 Pult 修改成员。为空表示组操作不可用。不允许使用内置容器（CN=Users、CN=Builtin）。",
       "groupApproval": "创建组需第二人审批",
-      "groupDeleteHint": "删除组始终需要审批。Pult 从不修改特权组（adminCount = 1、嵌套在管理组中）。"
+      "groupDeleteHint": "删除组始终需要审批。Pult 从不修改特权组（adminCount = 1、嵌套在管理组中）。",
+      "offboardSection": "离职",
+      "archiveOu": "离职员工存档 OU",
+      "archiveOuHint": "“离职”将账户移入的 OU 的 DN。留空则无法办理离职。不能是内置容器，且不得与创建账户和组的 OU 重叠。其中的账户仅可查看或移回。写入账户需要：在源 OU 中删除对象并在存档 OU 中创建（移动）、写入 description 和 userAccountControl、写入组的 member。",
+      "noDeleteHint": "Pult 不删除账户：离职员工的账户由域管理员删除（例如在“Active Directory 用户和计算机”中）。"
     },
     "access": {
       "intro": "每个资源有一位负责审批申请的所有者。更换所有者时，待处理的审批会一并移交。",
@@ -1760,7 +1767,9 @@
       "create": "创建 AD 账户",
       "groupCreate": "创建 AD 组",
       "groupUpdate": "修改 AD 组",
-      "groupDelete": "删除 AD 组"
+      "groupDelete": "删除 AD 组",
+      "move": "移动",
+      "offboard": "离职"
     },
     "basisDefault": "工单 #{{n}}",
     "confirmText": "对账户 {{login}} 执行“{{action}}”。此更改将写入 AD 并记入审计。",
@@ -1813,7 +1822,25 @@
       "approved": "审批人",
       "rejected": "拒绝人"
     },
-    "retry": "重试"
+    "retry": "重试",
+    "archived": "在存档 OU 中",
+    "archivedHint": "账户在存档 OU 中：仅可查看或移回。",
+    "moveTo": "目标 OU",
+    "moveTarget": "移至 OU：{{ou}}",
+    "noMoveTargets": "没有可将此账户移入的允许 OU。",
+    "moveHint": "账户以相同名称（CN）移至所选 OU。如果该处已有同名对象，则不移动。权限、组和密码不变。",
+    "moveQueued": "移动已加入队列。",
+    "person": "员工",
+    "offboardHint": "账户将被停用、移出写入范围内的组，写入描述“已离职 DD.MM.YYYY，工单 #N”，并移至存档 OU。通过 Pult 授予的访问权限将被收回，授予情况报告会发送到工单和直属上级。需第二人审批后执行。Pult 不删除账户——由域管理员删除。",
+    "offboardDate": "离职日期",
+    "offboardTicket": "工单",
+    "offboardTicketHint": "编号将写入账户描述；留空则不写。",
+    "offboardSent": "离职已提交审批。",
+    "offboardDescription": "描述：“{{description}}”",
+    "offboardArchive": "存档 OU：{{ou}}",
+    "offboardApprovalHint": "账户将被停用、移出组并移至存档 OU；通过 Pult 授予的访问权限将被收回。",
+    "restore": "从存档恢复",
+    "offboardDateHint": "留空表示 Helpdesk 时区的今天。"
   },
   "remote": {
     "title": "计算机",
@@ -2897,7 +2924,9 @@
       "notify": "通知",
       "wait_date": "等待日期",
       "inventory_check": "按资产清单检查电脑",
-      "resolve": "解决工单"
+      "resolve": "解决工单",
+      "ad_move": "将账户移至其他 OU",
+      "ad_offboard": "在 AD 中办理离职（需审批）"
     },
     "param": {
       "person": "员工",
@@ -2921,7 +2950,8 @@
       "offset_days": "偏移天数",
       "what": "检查内容",
       "never": "取消期限",
-      "closure_code": "关闭代码"
+      "closure_code": "关闭代码",
+      "ou": "OU（DN）"
     },
     "choice": {
       "manager": "主管",
@@ -3007,6 +3037,7 @@
     },
     "passwordExpired": "密码已过期——请手动重置。",
     "targetHint": "员工或取值来自表单或工单的 AD 和访问步骤，之前必须有“审批”步骤（第二位工程师或以固定值指定的主管）：否则申请人可以自行选择要修改谁的账户。不经审批只能为申请人本人授予访问权限——仍由资源所有者审批，所有者批准后机器人立即授予，即使自动授予已关闭。收件人、审批人和通知文本只能是固定值。",
-    "robotRoleHint": "默认情况下，“机器人”角色只能管理组。“创建账户”、“启用”、“重置密码”等步骤需要管理员在“角色和权限”中为“机器人”角色授予相应的 directory.* 权限后才能执行。"
+    "robotRoleHint": "默认情况下，“机器人”角色只能管理组。“创建账户”、“启用”、“重置密码”等步骤需要管理员在“角色和权限”中为“机器人”角色授予相应的 directory.* 权限后才能执行。",
+    "ouHint": "请将目标 OU 设为常量。只有在场景前面有审批步骤时，才能取自表单字段。"
   }
 }

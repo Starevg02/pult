@@ -39,6 +39,7 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
   const [approval, setApproval] = useState(data.create_requires_approval);
   const [groupOus, setGroupOus] = useState(data.group_ous.join("\n"));
   const [groupApproval, setGroupApproval] = useState(data.group_create_requires_approval);
+  const [archive, setArchive] = useState(data.archive_ou);
   const toggle = (a: string, on: boolean) => setAttrs((cur) => (on ? [...cur.filter((x) => x !== a), a] : cur.filter((x) => x !== a)));
   const save = useMutation({
     meta: { toast: t("common.saved") },
@@ -58,6 +59,7 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
             create_requires_approval: approval,
             group_ous: lines(groupOus),
             group_create_requires_approval: groupApproval,
+            archive_ou: archive.trim(),
           },
         }),
       ),
@@ -153,6 +155,11 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
           {t("admin.directory.groupApproval")}
         </label>
         <p className="text-xs text-muted">{t("admin.directory.groupDeleteHint")}</p>
+        <h2 className="border-t border-line pt-4 text-sm font-semibold">{t("admin.directory.offboardSection")}</h2>
+        <Field label={t("admin.directory.archiveOu")} hint={t("admin.directory.archiveOuHint")}>
+          <Input className="font-mono text-xs" value={archive} onChange={(e) => setArchive(e.target.value)} placeholder="OU=Fired,DC=…" />
+        </Field>
+        <p className="text-xs text-muted">{t("admin.directory.noDeleteHint")}</p>
         <div>
           {save.error && <ErrorBox error={save.error} />}
           <Button variant="primary" onClick={() => save.mutate()} disabled={save.isPending}>

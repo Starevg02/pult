@@ -1405,6 +1405,9 @@ async fn run_checklist_item(
         "directory.create_user" => {
             return Err(ApiError::bad_request("invalid_item", "Учётка создаётся формой «Создать учётку AD»."));
         }
+        "directory.offboard" => {
+            return Err(ApiError::bad_request("invalid_item", "Увольнение запрашивается формой «Уволить»."));
+        }
         _ => return Err(ApiError::bad_request("invalid_item", "Неизвестное действие пункта.")),
     };
     debug_assert!(checklist::ACTIONS.contains(&action.as_str()));
@@ -1482,6 +1485,8 @@ fn outcome(v: &OperationView) -> String {
             "group.create" => "создание группы",
             "group.update" => "изменение группы",
             "group.delete" => "удаление группы",
+            "user.move" => "перенос учётки",
+            "user.offboard" => "увольнение",
             _ => "сброс пароля",
         };
         let error = v.error.as_deref().unwrap_or("");
@@ -1539,9 +1544,204 @@ fn outcome(v: &OperationView) -> String {
             "Группа {login} удалена из AD ({}). Полное описание группы сохранено в журнале аудита.",
             v.target_dn
         ),
+        ("user.move", true) => format!("Учётка {login} перенесена в AD: {}.", after_dn(v)),
+        ("user.move", false) => format!("Учётка {login} уже была в этой OU, AD не меняли ({}).", after_dn(v)),
+        ("user.offboard", _) => {
+            let description =
+                v.params.as_ref().and_then(|p| p.pointer("/offboard/description")).and_then(Value::as_str);
+            format!(
+                "Сотрудник уволен в AD: учётка {login} отключена, убрана из групп, описание «{}», перенесена в архивную OU ({}). Сотрудник — в архиве справочника, вход в Pult закрыт.",
+                description.unwrap_or_default(),
+                after_dn(v)
+            )
+        }
         _ => format!("Пароль учётки {login} сброшен, при входе нужно сменить. Временный пароль — у запросившего."),
     };
     format!("{text} Проверено повторным чтением из AD.")
+}
+
+/// DN учётки после операции.
+fn after_dn(v: &OperationView) -> &str {
+    v.after.as_ref().and_then(|a| a.get("dn")).and_then(Value::as_str).unwrap_or(&v.target_dn)
+}
+
+/// Выданный через Pult доступ уволенного сотрудника.
+#[derive(sqlx::FromRow)]
+struct Granted {
+    id: Uuid,
+    name: String,
+    kind: String,
+    group_dn: Option<String>,
+    number: Option<i64>,
+}
+
+/// Список строк отчёта.
+fn list(items: &[String]) -> String {
+    if items.is_empty() { "—".to_string() } else { items.join(", ") }
+}
+
+/// Группа по DN — первое CN для отчёта.
+fn group_label(dn: &str) -> String {
+    let value = dn.split_once('=').map_or(dn, |(_, v)| v);
+    let mut out = String::new();
+    let mut esc = false;
+    for c in value.chars() {
+        match c {
+            _ if esc => {
+                out.push(c);
+                esc = false;
+            }
+            '\\' => esc = true,
+            ',' => break,
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Отчёт «что было выдано»: полный — в комментарий заявки, короткий — руководителю (без номеров чужих заявок
+/// и без групп вне области записи).
+struct OffboardReport {
+    full: String,
+    manager: String,
+}
+
+/// Увольнение выполнено: забрать выданные через Pult доступы (R1) и собрать отчёт «что было выдано» — группы,
+/// доступы, принтеры. Доступ через группу, из которой учётку уже убрало увольнение, закрывается сразу; доступ
+/// через группу вне области записи или привилегированную — с ошибкой (её убирает администратор); остальное
+/// (вручную, вебхук) — отзывом робота.
+async fn offboard_report(
+    tx: &mut Transaction<'_, Postgres>,
+    v: &OperationView,
+    by: Option<Uuid>,
+    lang: l10n::Lang,
+    c: &notify::Ctx,
+) -> ApiResult<OffboardReport> {
+    let done: pult_directory::offboard::OffboardSteps = v
+        .params
+        .as_ref()
+        .and_then(|p| p.pointer("/offboard/done"))
+        .and_then(|d| serde_json::from_value(d.clone()).ok())
+        .unwrap_or_default();
+    let granted: Vec<Granted> = match v.person_id {
+        Some(person) => {
+            sqlx::query_as(
+                "SELECT q.id, r.name, coalesce(q.granted_kind, r.kind) AS kind,
+                        coalesce(q.granted_group_dn, r.group_dn) AS group_dn, t.number
+                   FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
+                   LEFT JOIN tickets t ON t.id = q.ticket_id
+                  WHERE q.person_id = $1 AND q.status = 'done' AND q.pending IS NULL
+                  ORDER BY r.name",
+            )
+            .bind(person)
+            .fetch_all(&mut **tx)
+            .await?
+        }
+        None => Vec::new(),
+    };
+    let (mut resources, mut printers) = (Vec::new(), Vec::new());
+    // Те же строки без номеров заявок — для руководителя.
+    let (mut resources_short, mut printers_short) = (Vec::new(), Vec::new());
+    for g in &granted {
+        sqlx::query("UPDATE access_requests SET revoke_reason = 'offboard', revoke_requested_by = $2 WHERE id = $1")
+            .bind(g.id)
+            .bind(by)
+            .execute(&mut **tx)
+            .await?;
+        robot::queue(tx, g.id, Step::Revoke, by, json!({"operation": v.id, "offboard": true})).await?;
+        let state = match g.group_dn.as_deref().filter(|d| robot::by_group(&g.kind, Some(d))) {
+            Some(dn) => {
+                let in_list = |l: &[String]| l.iter().any(|k| pult_directory::zones::same_dn(k, dn));
+                let (outside, privileged) = (in_list(&done.kept), in_list(&done.privileged));
+                let kept = outside || privileged;
+                let message = if privileged {
+                    Some(
+                        tr_to(lang, "Привилегированная группа: Pult её не меняет — уберите учётку из группы вручную.")
+                            .into_owned(),
+                    )
+                } else {
+                    outside.then(|| {
+                        tr_to(lang, "Группа вне области записи: Pult её не меняет — уберите учётку из группы вручную.")
+                            .into_owned()
+                    })
+                };
+                let seq: i32 = sqlx::query_scalar("SELECT step_seq FROM access_requests WHERE id = $1")
+                    .bind(g.id)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                let o = Outcome {
+                    ok: !kept,
+                    message,
+                    operation: Some(v.id),
+                    group_dn: None,
+                    by,
+                    robot: v.robot,
+                    kept: None,
+                };
+                robot::complete(tx, g.id, Step::Revoke, Some(seq), o, lang, c).await?;
+                if privileged {
+                    "не забран: привилегированная группа, уберите вручную"
+                } else if outside {
+                    "не забран: группа вне области записи"
+                } else {
+                    "забран"
+                }
+            }
+            None => "отзыв поставлен роботу",
+        };
+        let short = format!("«{}» — {}", g.name, tr_to(lang, state));
+        let ticket = g.number.map(|n| format!(", заявка #{n}")).unwrap_or_default();
+        let line = format!("{short}{ticket}");
+        if g.kind == "printer" {
+            printers.push(line);
+            printers_short.push(short);
+        } else {
+            resources.push(line);
+            resources_short.push(short);
+        }
+    }
+    let removed: Vec<String> = done.removed.iter().map(|g| group_label(g)).collect();
+    let kept: Vec<String> = done.kept.iter().map(|g| group_label(g)).collect();
+    let privileged: Vec<String> = done.privileged.iter().map(|g| group_label(g)).collect();
+    let head = tr_to(lang, &format!("Что было выдано сотруднику ({}):", v.login)).into_owned();
+    let groups = tr_to(lang, &format!("Группы AD (убрана из них): {}", list(&removed))).into_owned();
+    let mut full = vec![head.clone(), groups.clone()];
+    if !privileged.is_empty() {
+        full.push(
+            tr_to(
+                lang,
+                &format!("Привилегированные группы (Pult их не меняет — уберите вручную): {}", list(&privileged)),
+            )
+            .into_owned(),
+        );
+    }
+    full.extend([
+        tr_to(lang, &format!("Группы вне области записи (остались, их меняет администратор): {}", list(&kept)))
+            .into_owned(),
+        tr_to(lang, &format!("Доступы: {}", list(&resources))).into_owned(),
+        tr_to(lang, &format!("Принтеры: {}", list(&printers))).into_owned(),
+    ]);
+    let manager = [
+        head,
+        groups,
+        tr_to(lang, &format!("Доступы: {}", list(&resources_short))).into_owned(),
+        tr_to(lang, &format!("Принтеры: {}", list(&printers_short))).into_owned(),
+    ];
+    Ok(OffboardReport { full: full.join("\n"), manager: manager.join("\n") })
+}
+
+/// Пользователи руководителя (DN из `manager` учётки уволенного). DN сравниваются как DN (регистр, пробелы,
+/// экранирование), а не как строки.
+async fn manager_users(tx: &mut Transaction<'_, Postgres>, v: &OperationView) -> Result<Vec<Uuid>, sqlx::Error> {
+    let dn = v.params.as_ref().and_then(|p| p.pointer("/offboard/done/manager_dn")).and_then(Value::as_str);
+    let Some(dn) = dn.filter(|d| !d.is_empty()) else { return Ok(Vec::new()) };
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT u.id, a.dn FROM ad_accounts a JOIN users u ON u.ad_account_id = a.id
+          WHERE u.is_active AND NOT a.is_missing",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().filter(|(_, a)| pult_directory::zones::same_dn(a, dn)).map(|(u, _)| u).collect())
 }
 
 /// Операция «Выполнить» действительно выдаёт этот доступ: та же операция или добавление того же сотрудника
@@ -1579,6 +1779,14 @@ pub(crate) async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
     if let Some((req, _, _)) = req {
         sqlx::query("SELECT 1 FROM access_requests WHERE id = $1 FOR UPDATE").bind(req).execute(&mut *tx).await?;
     }
+    // Увольнение: его доступы будут забраны — заблокировать их до заявки.
+    let offboard = v.kind == Kind::Offboard.code() && v.status == "done";
+    if offboard && let Some(person) = v.person_id {
+        sqlx::query("SELECT 1 FROM access_requests WHERE person_id = $1 AND status = 'done' ORDER BY id FOR UPDATE")
+            .bind(person)
+            .execute(&mut *tx)
+            .await?;
+    }
     // Заявка, пункт чек-листа, кто запросил, ключ идемпотентности.
     type Reported = (Option<Uuid>, Option<Uuid>, Option<Uuid>, String);
     let row: Option<Reported> = sqlx::query_as(
@@ -1592,6 +1800,7 @@ pub(crate) async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
         // Итог уже в заявке.
         return Ok(());
     };
+    let report = if offboard { Some(offboard_report(&mut tx, v, by, lang, &c).await?) } else { None };
     if let Some(ticket) = ticket {
         let t: T = sqlx::query_as(&tickets::select_t("WHERE id = $1")).bind(ticket).fetch_one(&mut *tx).await?;
         let system = Who::system();
@@ -1603,6 +1812,16 @@ pub(crate) async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
             ..Default::default()
         };
         tickets::insert_comment(&mut tx, t.id, &system, &note).await?;
+        if let Some(r) = &report {
+            let note = NewComment {
+                body: r.full.clone(),
+                internal: true,
+                author_name: Some(tr_to(lang, "Каталог AD").into_owned()),
+                source: "system".into(),
+                ..Default::default()
+            };
+            tickets::insert_comment(&mut tx, t.id, &system, &note).await?;
+        }
         tickets::event(
             &mut tx,
             t.id,
@@ -1642,6 +1861,13 @@ pub(crate) async fn follow_up(core: &Core, v: &OperationView) -> ApiResult<()> {
                 kept: None,
             };
             robot::complete(&mut tx, req, step, seq, o, lang, &c).await?;
+        }
+    }
+    // Отчёт о выданном — руководителю уволенного (если он известен в AD): без номеров заявок и групп вне области.
+    if let Some(r) = &report {
+        let note = json!({"title": v.login, "operation": v.id, "text": r.manager});
+        for u in manager_users(&mut tx, v).await? {
+            pult_core::notify::notify(&mut *tx, u, "directory.offboard_report", note.clone()).await?;
         }
     }
     // Операция шага сценария: шаг проверит итог своей задачей.

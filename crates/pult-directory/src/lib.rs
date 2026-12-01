@@ -20,6 +20,7 @@ pub mod group_mirror;
 pub mod group_ops;
 pub mod groups;
 pub mod naming;
+pub mod offboard;
 pub mod ops;
 pub mod profiles;
 pub mod zones;
@@ -82,6 +83,22 @@ pub mod perm {
         description: "Создавать, изменять (описание, владелец) и удалять группы AD в «OU для групп» (удаление — после согласования вторым человеком)",
         default_roles: &[ROLE_SUPERADMIN],
     };
+    pub const MOVE: Permission = Permission {
+        code: "directory.user.move",
+        description: "Переносить учётки AD между разрешёнными OU (не в архивную OU)",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
+    /// Возврат уволенного из архивной OU — отдельное право: роли «Робот» его не выдают.
+    pub const RESTORE: Permission = Permission {
+        code: "directory.user.restore",
+        description: "Возвращать учётки AD из архивной OU уволенных в разрешённые OU",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
+    pub const OFFBOARD: Permission = Permission {
+        code: "directory.user.offboard",
+        description: "Увольнять в AD: отключить учётку, убрать из групп, записать описание и перенести в архивную OU (после согласования вторым человеком)",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
     pub const MANAGE: Permission = Permission {
         code: "directory.manage",
         description: "Настраивать запись в AD: учётку записи, разрешённые OU и группы",
@@ -101,6 +118,9 @@ pub fn permissions() -> Vec<Permission> {
         perm::FLAGS,
         perm::CREATE,
         perm::GROUP_MANAGE,
+        perm::MOVE,
+        perm::RESTORE,
+        perm::OFFBOARD,
         perm::MANAGE,
     ]
 }

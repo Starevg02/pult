@@ -12,6 +12,7 @@ import { PersonPicker } from "./NewTicketPage";
 import { StatusBadge, TicketLink } from "./parts";
 import { ChecklistRunDialog } from "./directory";
 import { CreateAccountDialog } from "./createAccount";
+import { OffboardDialog } from "./offboard";
 import { useModule } from "../../session";
 
 const slaTone: Record<string, Tone> = { ok: "ok", warning: "accent", breached: "bad", paused: "muted", met: "ok" };
@@ -304,7 +305,8 @@ export function Checklist({ d }: { d: TicketDetail }) {
       )}
       {(add.error || toggle.error || remove.error) && <ErrorBox error={add.error ?? toggle.error ?? remove.error} />}
       {running && running.action === "directory.create_user" && <CreateAccountDialog who={{}} ticket={{ number: n, item: running.id }} onClose={() => setRunning(null)} />}
-      {running && running.action !== "directory.create_user" && (
+      {running && running.action === "directory.offboard" && <OffboardDialog ticket={{ number: n, item: running.id }} onClose={() => setRunning(null)} />}
+      {running && running.action !== "directory.create_user" && running.action !== "directory.offboard" && (
         <ChecklistRunDialog number={n} item={running.id} action={running.action} title={running.title} onClose={() => setRunning(null)} />
       )}
     </Section>

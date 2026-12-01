@@ -2507,7 +2507,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Операции, которые ждут согласования: создание учётки, создание и удаление группы. */
+        /** Операции, которые ждут согласования: создание учётки, создание, изменение и удаление группы, увольнение. */
         get: operations["list_account_approvals"];
         put?: never;
         post?: never;
@@ -2691,7 +2691,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Согласовать или отклонить операцию: создание учётки, создание или удаление группы. */
+        /** Согласовать или отклонить операцию: создание учётки, операцию с группой, увольнение. */
         post: operations["decide_account_creation"];
         delete?: never;
         options?: never;
@@ -2725,7 +2725,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Повторить неудавшееся создание учётки или группы: продолжит с места остановки. */
+        /** Повторить неудавшееся создание учётки или группы, перенос или увольнение: продолжит с места остановки. */
         post: operations["retry_account_creation"];
         delete?: never;
         options?: never;
@@ -6290,10 +6290,14 @@ export interface components {
             account_id: string;
             /** @description Разрешённые группы, в которых учётки ещё нет. */
             addable_groups: string[];
+            /** @description Учётка в архивной OU (уволена): только чтение и возврат переносом. */
+            archived: boolean;
             /** @description Заполненные атрибуты из белого списка (`displayName`, `title`…). */
             attributes: {
                 [key: string]: string;
             };
+            /** @description Увольнение доступно: задана архивная OU и учётка в области записи. */
+            can_offboard: boolean;
             dn: string;
             /** @description Атрибуты, которые разрешено править (настройки). */
             editable_attributes: string[];
@@ -6304,6 +6308,11 @@ export interface components {
             last_logon_at?: string | null;
             locked: boolean;
             login: string;
+            /**
+             * @description Куда можно перенести (`user.move`): OU области записи и OU для создания — кроме текущей. Архивная OU — не
+             *     цель переноса (туда переносит увольнение); из архива переносит право `directory.user.restore`.
+             */
+            move_targets: string[];
             /** @description Сменить пароль при следующем входе. */
             must_change_password: boolean;
             /**
@@ -7804,6 +7813,8 @@ export interface components {
         };
         /** @description Настройки записи для админки; пароль учётки записи не возвращается. */
         DirectoryConfig: {
+            /** @description Архивная OU для уволенных; пусто — увольнение с переносом недоступно. */
+            archive_ou: string;
             /** @description Атрибуты, которые можно править операцией `user.update`. */
             attributes: string[];
             /** @description OU для создания учёток (`user.create`); пусто — создание недоступно. */
@@ -7831,6 +7842,8 @@ export interface components {
             writer_bind_dn?: string | null;
         };
         DirectoryConfigInput: {
+            /** @description Архивная OU для уволенных (DN); пусто — увольнение с переносом недоступно. */
+            archive_ou?: string;
             attributes?: string[];
             create_ous?: string[];
             /** @description Не передано — создание через согласование. */
@@ -9223,6 +9236,11 @@ export interface components {
             };
             /** @description Основание: зачем. */
             basis: string;
+            /**
+             * Format: uuid
+             * @description Для `user.offboard` из пункта чек-листа «Уволить в AD»: пункт заявки (выполнится вместе с операцией).
+             */
+            checklist_item_id?: string | null;
             confirm?: boolean;
             flags?: components["schemas"]["FlagsInput"] | null;
             /** @description Для `group.add_member` и `group.remove_member`. */
@@ -9230,6 +9248,8 @@ export interface components {
             /** @description Один ключ на одно намерение: повтор запроса не создаёт вторую операцию. */
             idempotency_key: string;
             kind: components["schemas"]["OperationKind"];
+            /** @description Для `user.offboard`: дата увольнения `ГГГГ-ММ-ДД` (не указана — сегодня). */
+            offboard_date?: string | null;
             /**
              * Format: uuid
              * @description Сотрудник, чью учётку меняем.
@@ -9237,12 +9257,14 @@ export interface components {
             person_id?: string | null;
             /** Format: int64 */
             ticket_number?: number | null;
+            /** @description Для `user.move`: целевая OU (DN). */
+            to_ou?: string | null;
         };
         /**
          * @description Операция записи. Других нет: произвольного LDAP modify модуль не умеет.
          * @enum {string}
          */
-        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags" | "user.create" | "group.create" | "group.update" | "group.delete";
+        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags" | "user.create" | "group.create" | "group.update" | "group.delete" | "user.move" | "user.offboard";
         OperationView: {
             after?: Record<string, never> | null;
             /** @description Согласование: пусто — не требовалось, `pending`, `approved`, `rejected`. */

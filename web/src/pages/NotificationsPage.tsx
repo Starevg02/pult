@@ -17,6 +17,8 @@ type AlertPayload = { source?: string; title?: string; host?: string | null };
 type ChatPayload = { chat?: string; title?: string | null };
 // Стена профиля: чья стена и текст записи.
 type WallPayload = { wall?: string; title?: string };
+// Уведомление с текстом (отчёт об увольнении руководителю): заголовок и многострочный текст.
+type TextPayload = { title?: string; text?: string };
 
 export function NotificationsPage() {
   const { t, i18n } = useTranslation();
@@ -61,6 +63,11 @@ export function NotificationsPage() {
                     <Link to="/people/$id" params={{ id: String((n.payload as unknown as WallPayload).wall) }} className="block truncate text-xs text-accent" onClick={opened}>
                       {(n.payload as unknown as WallPayload).title ?? ""}
                     </Link>
+                  ) : typeof (n.payload as unknown as TextPayload).text === "string" ? (
+                    <div className="text-xs text-muted">
+                      <div className="truncate">{(n.payload as unknown as TextPayload).title ?? ""}</div>
+                      <div className="mt-1 whitespace-pre-wrap break-words">{(n.payload as unknown as TextPayload).text}</div>
+                    </div>
                   ) : typeof (n.payload as unknown as AlertPayload).title === "string" ? (
                     <div className="truncate text-xs text-muted">
                       {[(n.payload as unknown as AlertPayload).source, (n.payload as unknown as AlertPayload).title, (n.payload as unknown as AlertPayload).host].filter(Boolean).join(" · ")}

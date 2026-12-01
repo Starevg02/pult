@@ -54,10 +54,14 @@ pub enum Kind {
     GroupUpdate,
     #[serde(rename = "group.delete")]
     GroupDelete,
+    #[serde(rename = "user.move")]
+    Move,
+    #[serde(rename = "user.offboard")]
+    Offboard,
 }
 
 impl Kind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::AddMember,
         Self::RemoveMember,
         Self::Unlock,
@@ -70,6 +74,8 @@ impl Kind {
         Self::GroupCreate,
         Self::GroupUpdate,
         Self::GroupDelete,
+        Self::Move,
+        Self::Offboard,
     ];
 
     pub fn code(self) -> &'static str {
@@ -86,6 +92,8 @@ impl Kind {
             Self::GroupCreate => "group.create",
             Self::GroupUpdate => "group.update",
             Self::GroupDelete => "group.delete",
+            Self::Move => "user.move",
+            Self::Offboard => "user.offboard",
         }
     }
 
@@ -105,6 +113,8 @@ impl Kind {
             Self::SetFlags => &perm::FLAGS,
             Self::Create => &perm::CREATE,
             Self::GroupCreate | Self::GroupUpdate | Self::GroupDelete => &perm::GROUP_MANAGE,
+            Self::Move => &perm::MOVE,
+            Self::Offboard => &perm::OFFBOARD,
         }
     }
 
@@ -132,6 +142,8 @@ impl Kind {
             Self::GroupCreate => "directory.group.create",
             Self::GroupUpdate => "directory.group.update",
             Self::GroupDelete => "directory.group.delete",
+            Self::Move => "directory.user.move",
+            Self::Offboard => "directory.user.offboard",
         }
     }
 }
@@ -156,6 +168,12 @@ pub struct Params {
     /// `group.update`: новое описание и владелец.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_change: Option<crate::group_ops::GroupChangeSpec>,
+    /// `user.move`: куда перенести учётку.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<crate::offboard::MoveSpec>,
+    /// `user.offboard`: дата, описание, архивная OU и ход выполнения по шагам.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offboard: Option<crate::offboard::OffboardSpec>,
 }
 
 /// Флаги учётки; не передан — не менять.
@@ -224,7 +242,7 @@ pub fn authorize(
     group_dn: Option<&str>,
     params: &Params,
 ) -> ApiResult<()> {
-    if !grants.has(kind.permission()) {
+    if !grants.has(required_permission(s, kind, target_dn)) {
         return Err(ApiError::Forbidden);
     }
     let in_zone = match kind {
@@ -253,9 +271,24 @@ pub fn authorize(
                 && pult_ad::dn::parts(&g.dn).len() == pult_ad::dn::parts(&g.ou).len() + 1
         }),
         Kind::GroupUpdate | Kind::GroupDelete => s.in_group_ou(target_dn),
+        // Перенос: откуда — область записи или архив (возврат уволенного, право `directory.user.restore`), куда —
+        // OU области или создания; в архив переносит только увольнение.
+        Kind::Move => {
+            params.move_to.as_ref().is_some_and(|m| s.move_source_allowed(target_dn) && s.move_target_allowed(&m.to_ou))
+        }
+        // Увольнение: без архивной OU недоступно; повтор после переноса застаёт учётку уже в архиве.
+        Kind::Offboard => !s.archive_ou.is_empty() && s.move_source_allowed(target_dn),
         _ => s.user_allowed(target_dn),
     };
     if in_zone { Ok(()) } else { Err(ApiError::Forbidden) }
+}
+
+/// Какое право нужно на операцию с учёткой `target_dn`: возврат из архивной OU — `directory.user.restore`.
+pub fn required_permission(s: &DirectorySettings, kind: Kind, target_dn: &str) -> &'static Permission {
+    match kind {
+        Kind::Move if s.in_archive(target_dn) => &perm::RESTORE,
+        k => k.permission(),
+    }
 }
 
 /// Привести параметры к виду для записи: имена атрибутов — как в схеме, значения обрезаны и проверены.
@@ -304,6 +337,23 @@ pub(crate) async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiRe
                 return Err(bad("Срок действия учётки — дата между 2000 и 2200 годом.".into()));
             }
             Ok(Params { flags: Some(f), ..Default::default() })
+        }
+        Kind::Move => {
+            let to = p.move_to.map(|m| m.to_ou.trim().to_string()).filter(|o| !o.is_empty());
+            let to = to.ok_or_else(|| bad("Укажите OU, куда перенести учётку.".into()))?;
+            if !crate::zones::is_dn(&to) {
+                return Err(bad(format!("Это не DN: {to}")));
+            }
+            let spec = crate::offboard::MoveSpec { to_ou: to, ..Default::default() };
+            Ok(Params { move_to: Some(spec), ..Default::default() })
+        }
+        Kind::Offboard => {
+            let date = p.offboard.map(|o| o.date.trim().to_string()).unwrap_or_default();
+            if !date.is_empty() && crate::offboard::parse_date(&date).is_none() {
+                return Err(bad("Дата увольнения — ГГГГ-ММ-ДД, между 2000 и 2200 годом.".into()));
+            }
+            let spec = crate::offboard::OffboardSpec { date, ..Default::default() };
+            Ok(Params { offboard: Some(spec), ..Default::default() })
         }
         _ => Ok(Params::default()),
     }
@@ -459,7 +509,8 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
 /// Запросить операцию от имени робота исполнения: права — роли «Робот», область — та же, что у людей.
 /// Повтор с тем же ключом — та же операция.
 pub async fn request_robot(core: &Core, n: NewOperation) -> ApiResult<OperationView> {
-    if matches!(n.kind, Kind::ResetPassword | Kind::Create) || n.kind.is_group_object() {
+    // Перенос и увольнение робот делает только по сценарию, за человека (`request_robot_for`).
+    if matches!(n.kind, Kind::ResetPassword | Kind::Create | Kind::Move | Kind::Offboard) || n.kind.is_group_object() {
         // Временный пароль некому показать; создавать учётки и группы робот пока не умеет (ADR-0008, Р2–Р3).
         return Err(ApiError::Forbidden);
     }
@@ -519,6 +570,21 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     if s.require_ticket && n.ticket_id.is_none() {
         return Err(ApiError::bad_request("ticket_required", "Укажите заявку — основание операции."));
     }
+    let grants = match who {
+        Requester::User(u) => u.grants.clone(),
+        Requester::Robot => rbac::robot_grants(&core.db).await?,
+        Requester::RobotFor(u) => rbac::robot_grants_for(&core.db, u).await?,
+    };
+    // Перенос и увольнение читают AD уже при запросе: без права — отказ до любых проверок учётки (одинаковый
+    // для всех учёток, без обращения к AD).
+    let may = match n.kind {
+        Kind::Move => grants.has(&perm::MOVE) || grants.has(&perm::RESTORE),
+        Kind::Offboard => grants.has(&perm::OFFBOARD),
+        _ => true,
+    };
+    if !may {
+        return Err(ApiError::Forbidden);
+    }
     let target: Option<(Uuid, String)> = match n.target {
         Target::Person(p) => {
             sqlx::query_as(
@@ -560,28 +626,39 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     } else {
         None
     };
-    let params = normalize(&core.db, n.kind, n.params).await?;
-    let grants = match who {
-        Requester::User(u) => u.grants.clone(),
-        Requester::Robot => rbac::robot_grants(&core.db).await?,
-        Requester::RobotFor(u) => rbac::robot_grants_for(&core.db, u).await?,
-    };
+    let mut params = normalize(&core.db, n.kind, n.params).await?;
+    if matches!(n.kind, Kind::Move | Kind::Offboard) {
+        if n.kind == Kind::Offboard && s.archive_ou.is_empty() {
+            return Err(crate::offboard::no_archive());
+        }
+        // Право и область — по DN из каталога портала, до чтения AD.
+        authorize(&grants, &s, n.kind, &dn, None, &params)?;
+        params = crate::offboard::prepare(core, &s, n.kind, account, &dn, params, n.ticket_id).await?;
+    }
     authorize(&grants, &s, n.kind, &dn, group.as_deref(), &params)?;
     let (requested_by, robot, on_behalf_of) = match who {
         Requester::User(u) => (Some(u.user_id), false, None),
         Requester::Robot => (None, true, None),
         Requester::RobotFor(u) => (None, true, Some(u)),
     };
-    let params_json = matches!(n.kind, Kind::Update | Kind::SetFlags)
+    let params_json = matches!(n.kind, Kind::Update | Kind::SetFlags | Kind::Move | Kind::Offboard)
         .then(|| serde_json::to_value(&params))
         .transpose()
         .map_err(ApiError::internal)?;
+    // Увольнение — всегда через согласование вторым человеком (ADR-0007, этап 4).
+    let approval = n.kind == Kind::Offboard;
+    if approval {
+        crate::offboard::check_approvers(core, person_user, account).await?;
+    }
 
     let mut tx = core.db.begin().await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO directory_operations (idempotency_key, kind, account_id, target_dn, group_dn, ticket_id,
-                                           checklist_item_id, basis, requested_by, params, robot, on_behalf_of)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                                           checklist_item_id, basis, requested_by, params, robot, on_behalf_of,
+                                           status, approval, for_person_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                 CASE WHEN $13 THEN 'approval' ELSE 'queued' END, CASE WHEN $13 THEN 'pending' END,
+                 CASE WHEN $13 THEN (SELECT id FROM persons WHERE ad_account_id = $3 LIMIT 1) END)
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(key)
@@ -596,13 +673,20 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     .bind(&params_json)
     .bind(robot)
     .bind(on_behalf_of)
+    .bind(approval)
     .fetch_optional(&mut *tx)
-    .await?;
+    .await
+    .map_err(crate::offboard::map_active)?;
     let Some(id) = id else {
         // Тот же ключ успели занять параллельным запросом.
         tx.rollback().await?;
         return existing(core, who, key).await?.ok_or(ApiError::Forbidden);
     };
+    if approval {
+        crate::offboard::requested(&mut tx, id, person_user, account, &params, basis).await?;
+        tx.commit().await?;
+        return view(&core.db, id).await;
+    }
     pult_jobs::enqueue(
         &mut *tx,
         &NewJob::new(JOB, json!({"operation": id})).idempotency_key(format!("directory:{id}")),
@@ -800,6 +884,10 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
         tx.commit().await?;
         return crate::group_ops::execute(core, op, last_attempt).await;
     }
+    if matches!(kind, Kind::Move | Kind::Offboard) {
+        tx.commit().await?;
+        return crate::offboard::execute(core, op, last_attempt).await;
+    }
     let account = account.ok_or_else(|| ApiError::internal("у операции нет учётки"))?;
     let params: Params = match params {
         Some(v) => serde_json::from_value(v).map_err(ApiError::internal)?,
@@ -907,7 +995,7 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
         (Kind::Disable, _) => Change::SetEnabled(false),
         (Kind::ResetPassword, Some(p)) => Change::SetPassword { password: p, must_change: true },
         (Kind::ResetPassword, None) => return Err(Perform::Failed("нет пароля".into())),
-        (Kind::Create | Kind::GroupCreate | Kind::GroupUpdate | Kind::GroupDelete, _) => {
+        (Kind::Create | Kind::GroupCreate | Kind::GroupUpdate | Kind::GroupDelete | Kind::Move | Kind::Offboard, _) => {
             return Err(Perform::Failed("нет учётки".into()));
         }
     };
@@ -945,7 +1033,12 @@ async fn finish(
                 Kind::Enable => a.after.is_enabled(),
                 Kind::Disable => !a.after.is_enabled(),
                 Kind::ResetPassword => a.after.pwd_last_set == 0,
-                Kind::Create | Kind::GroupCreate | Kind::GroupUpdate | Kind::GroupDelete => false,
+                Kind::Create
+                | Kind::GroupCreate
+                | Kind::GroupUpdate
+                | Kind::GroupDelete
+                | Kind::Move
+                | Kind::Offboard => false,
             };
             let err = (!ok).then(|| "Повторное чтение из AD не подтвердило изменение.".to_string());
             (
@@ -1178,6 +1271,13 @@ pub struct AccountView {
     pub removable_groups: Vec<String>,
     /// Разрешённые группы, в которых учётки ещё нет.
     pub addable_groups: Vec<String>,
+    /// Учётка в архивной OU (уволена): только чтение и возврат переносом.
+    pub archived: bool,
+    /// Куда можно перенести (`user.move`): OU области записи и OU для создания — кроме текущей. Архивная OU — не
+    /// цель переноса (туда переносит увольнение); из архива переносит право `directory.user.restore`.
+    pub move_targets: Vec<String>,
+    /// Увольнение доступно: задана архивная OU и учётка в области записи.
+    pub can_offboard: bool,
 }
 
 pub async fn account_state(core: &Core, ad: &AdHandle, person: Uuid) -> ApiResult<AccountView> {
@@ -1215,6 +1315,24 @@ pub async fn account_state(core: &Core, ad: &AdHandle, person: Uuid) -> ApiResul
     } else {
         Vec::new()
     };
+    let archived = s.in_archive(&st.dn);
+    let move_targets = if s.move_source_allowed(&st.dn) {
+        let parent = pult_ad::relocate::split_rdn(&st.dn).map(|(_, p)| p.to_string()).unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        for ou in s.user_ous.iter().chain(&s.create_ous) {
+            if !ou.is_empty()
+                && s.move_target_allowed(ou)
+                && !pult_ad::dn::same_dn(ou, &parent)
+                && !out.iter().any(|x| pult_ad::dn::same_dn(x, ou))
+            {
+                out.push(ou.clone());
+            }
+        }
+        out
+    } else {
+        Vec::new()
+    };
+    let can_offboard = in_zone && !s.archive_ou.is_empty();
     let set = ts(st.pwd_last_set);
     let expires = match (set, max_age) {
         (Some(set), Some(age)) if st.user_account_control & pult_ad::write::UAC_DONT_EXPIRE_PASSWORD == 0 => {
@@ -1244,6 +1362,9 @@ pub async fn account_state(core: &Core, ad: &AdHandle, person: Uuid) -> ApiResul
         addable_groups,
         attributes: st.attributes,
         groups: st.member_of,
+        archived,
+        move_targets,
+        can_offboard,
     })
 }
 

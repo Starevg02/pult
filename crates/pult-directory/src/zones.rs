@@ -30,6 +30,10 @@ pub struct DirectorySettings {
     pub group_ous: Vec<String>,
     /// Создание группы — только после согласования (по умолчанию нет). Удаление — всегда через согласование.
     pub group_create_requires_approval: bool,
+    /// Архивная OU для уволенных (DN): сюда `user.offboard` переносит учётку. Пусто — увольнение с переносом
+    /// недоступно. Учётки в ней только читаются и возвращаются обратно переносом (`user.move`); OU не
+    /// пересекается с OU для создания учёток и групп.
+    pub archive_ou: String,
 }
 
 impl Default for DirectorySettings {
@@ -45,6 +49,7 @@ impl Default for DirectorySettings {
             create_requires_approval: true,
             group_ous: Vec::new(),
             group_create_requires_approval: false,
+            archive_ou: String::new(),
         }
     }
 }
@@ -66,8 +71,33 @@ pub fn is_dn(s: &str) -> bool {
 impl DirectorySettings {
     /// Учётка из разрешённых OU. Во встроенных контейнерах (`CN=Users`, `CN=Builtin`…) — никогда (ADR-0007),
     /// что бы ни было в настройках.
+    /// Учётки в архивной OU — нет: уволенного только читают и возвращают переносом.
     pub fn user_allowed(&self, dn: &str) -> bool {
-        !pult_ad::dn::in_builtin_container(dn) && self.user_ous.iter().any(|ou| within(dn, ou))
+        !pult_ad::dn::in_builtin_container(dn) && !self.in_archive(dn) && self.user_ous.iter().any(|ou| within(dn, ou))
+    }
+
+    /// Учётка в архивной OU (на любой глубине).
+    pub fn in_archive(&self, dn: &str) -> bool {
+        !self.archive_ou.is_empty() && within(dn, &self.archive_ou)
+    }
+
+    /// Откуда можно перенести учётку (`user.move`): из области записи или из архива (возврат уволенного).
+    pub fn move_source_allowed(&self, dn: &str) -> bool {
+        !pult_ad::dn::in_builtin_container(dn) && (self.user_allowed(dn) || self.in_archive(dn))
+    }
+
+    /// Куда можно перенести учётку (`user.move`): OU из области записи учёток или OU для создания (сами или
+    /// вложенные). Архивная OU — нет: туда переносит только увольнение. Встроенные контейнеры — никогда.
+    pub fn move_target_allowed(&self, ou: &str) -> bool {
+        let inside = |o: &String| same_dn(o, ou) || within(ou, o);
+        pult_ad::dn::is_creation_ou(ou)
+            && !self.in_archive_ou(ou)
+            && (self.user_ous.iter().any(inside) || self.create_ous.iter().any(inside))
+    }
+
+    /// OU — архивная или внутри неё.
+    fn in_archive_ou(&self, ou: &str) -> bool {
+        !self.archive_ou.is_empty() && (same_dn(ou, &self.archive_ou) || within(ou, &self.archive_ou))
     }
 
     /// Группа из разрешённых (в списке или внутри OU групп); группы встроенных контейнеров — никогда.
@@ -159,6 +189,24 @@ impl DirectorySettings {
         for ou in &self.group_ous {
             if !pult_ad::dn::is_creation_ou(ou) {
                 return Err(format!("Группы создаются только в OU, не во встроенных контейнерах: {ou}"));
+            }
+        }
+        self.archive_ou = self.archive_ou.trim().to_string();
+        if !self.archive_ou.is_empty() {
+            let a = &self.archive_ou;
+            if !is_dn(a) {
+                return Err(format!("Это не DN: {a}"));
+            }
+            if !pult_ad::dn::is_creation_ou(a) {
+                return Err(format!("Архивная OU — это OU, не встроенный контейнер: {a}"));
+            }
+            let overlap = |o: &&String| same_dn(o, a) || within(o, a) || within(a, o);
+            if let Some(o) = self.create_ous.iter().chain(&self.group_ous).find(overlap) {
+                return Err(format!("Архивная OU не должна пересекаться с OU для создания учёток и групп: {o}"));
+            }
+            // Уволенные — вне области изменений: архив не внутри OU пользователей и не шире их.
+            if let Some(o) = self.user_ous.iter().find(overlap) {
+                return Err(format!("Архивная OU не должна пересекаться с OU, где можно менять учётки: {o}"));
             }
         }
         for dn in self.user_ous.iter().chain(&self.groups) {
@@ -282,6 +330,67 @@ mod tests {
         ] {
             assert!(bad.validate().is_err());
         }
+    }
+
+    #[test]
+    fn archive_area() {
+        let s = DirectorySettings {
+            user_ous: vec!["OU=Staff,DC=x".into()],
+            create_ous: vec!["OU=New,OU=Staff,DC=x".into()],
+            archive_ou: " OU=Fired,DC=x ".into(),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(s.archive_ou, "OU=Fired,DC=x");
+        assert!(s.user_allowed("CN=a,OU=Sales,OU=Staff,DC=x"));
+        assert!(!s.user_allowed("CN=a,OU=Fired,DC=x"), "в архиве — только чтение и возврат");
+        assert!(s.in_archive("cn=a, ou=fired, dc=x"));
+        assert!(s.move_source_allowed("CN=a,OU=Fired,DC=x"), "возврат из архива");
+        assert!(s.move_source_allowed("CN=a,OU=Sales,OU=Staff,DC=x"));
+        assert!(!s.move_source_allowed("CN=a,OU=Other,DC=x"), "вне области");
+        assert!(!s.move_source_allowed("CN=Administrator,CN=Users,DC=x"));
+        // Цель: OU области, OU создания (и вложенные); не родитель области, не встроенный контейнер и не архив —
+        // в архив переносит только увольнение.
+        for ok in ["OU=Staff,DC=x", "OU=Sales,OU=Staff,DC=x", "OU=New,OU=Staff,DC=x"] {
+            assert!(s.move_target_allowed(ok), "{ok}");
+        }
+        for bad in
+            ["DC=x", "OU=Other,DC=x", "CN=Users,DC=x", "CN=Sub,OU=Staff,DC=x", "OU=Fired,DC=x", "OU=Sub,OU=Fired,DC=x"]
+        {
+            assert!(!s.move_target_allowed(bad), "{bad}");
+        }
+        assert!(!DirectorySettings::default().in_archive("CN=a,OU=Fired,DC=x"), "пусто — архива нет");
+        // Встроенный контейнер, не OU, пересечение с OU пользователей, создания или групп — отказ.
+        for (users, archive) in [
+            ("OU=Staff,DC=x", "OU=Staff,DC=x"),
+            ("OU=Staff,DC=x", "OU=Fired,OU=Staff,DC=x"),
+            ("OU=Fired,OU=Staff,DC=x", "OU=Staff,DC=x"),
+            ("DC=x", "OU=Fired,DC=x"),
+        ] {
+            let s =
+                DirectorySettings { user_ous: vec![users.into()], archive_ou: archive.into(), ..Default::default() };
+            assert!(s.validate().is_err(), "{users} / {archive}");
+        }
+        for (archive, create, groups) in [
+            ("CN=Users,DC=x", "", ""),
+            ("CN=Fired,DC=x", "", ""),
+            ("OU=New,OU=Staff,DC=x", "OU=New,OU=Staff,DC=x", ""),
+            ("OU=Fired,OU=New,DC=x", "OU=New,DC=x", ""),
+            ("OU=Staff,DC=x", "OU=New,OU=Staff,DC=x", ""),
+            ("OU=Fired,DC=x", "", "OU=Fired,DC=x"),
+            ("не DN", "", ""),
+        ] {
+            let s = DirectorySettings {
+                archive_ou: archive.into(),
+                create_ous: [create].into_iter().filter(|v| !v.is_empty()).map(String::from).collect(),
+                group_ous: [groups].into_iter().filter(|v| !v.is_empty()).map(String::from).collect(),
+                ..Default::default()
+            };
+            assert!(s.validate().is_err(), "{archive} / {create} / {groups}");
+        }
+        let s: DirectorySettings = serde_json::from_value(serde_json::json!({"user_ous": []})).unwrap();
+        assert!(s.archive_ou.is_empty(), "старые настройки без поля");
     }
 
     #[test]

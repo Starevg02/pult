@@ -7,6 +7,7 @@ import { api, ApiError, ok, type DictItem, type Duplicate, type FieldSource, typ
 import { can, useModule } from "../session";
 import { Button, Dialog, ErrorBox, Field, Input, Select } from "../ui";
 import { CreateAccountDialog } from "./helpdesk/createAccount";
+import { MoveDialog, OffboardDialog } from "./helpdesk/offboard";
 
 type Key = "last_name" | "first_name" | "middle_name" | "work_phone" | "mobile_phone" | "email" | "room";
 
@@ -52,6 +53,12 @@ export function PersonEditor({
   const directory = useModule("directory");
   const [creating, setCreating] = useState(false);
   const canCreate = !!person && !person.ad_login && directory && can(me, "directory.user.create");
+  // Перенос и увольнение — у сотрудника с учёткой AD (кнопки видны с правом; доступность решает сервер).
+  const [moving, setMoving] = useState<"move" | "offboard" | null>(null);
+  const withAccount = !!person?.ad_login && directory && can(me, "directory.account.view");
+  // Возврат из архивной OU — отдельное право; есть ли что переносить, решает форма (по данным учётки).
+  const canMove = withAccount && (can(me, "directory.user.move") || can(me, "directory.user.restore"));
+  const canOffboard = withAccount && can(me, "directory.user.offboard");
 
   const save = useMutation({
     meta: { toast: t("common.saved") },
@@ -167,10 +174,16 @@ export function PersonEditor({
         {save.error && !conflict && <ErrorBox error={save.error} />}
         {check.error && <ErrorBox error={check.error} />}
         <div className="flex justify-end gap-2 border-t border-line pt-4">
-          {canCreate && (
-            <Button className="mr-auto" onClick={() => setCreating(true)}>
-              {t("createAccount.button")}
-            </Button>
+          {(canCreate || canMove || canOffboard) && (
+            <div className="mr-auto flex flex-wrap gap-2">
+              {canCreate && <Button onClick={() => setCreating(true)}>{t("createAccount.button")}</Button>}
+              {canMove && <Button onClick={() => setMoving("move")}>{t("directory.kind.move")}</Button>}
+              {canOffboard && (
+                <Button variant="danger" onClick={() => setMoving("offboard")}>
+                  {t("directory.kind.offboard")}
+                </Button>
+              )}
+            </div>
           )}
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="submit" variant="primary" disabled={save.isPending || check.isPending}>
@@ -191,6 +204,8 @@ export function PersonEditor({
           onClose={() => setCreating(false)}
         />
       )}
+      {moving === "move" && person && <MoveDialog person={person.id} onClose={() => setMoving(null)} />}
+      {moving === "offboard" && person && <OffboardDialog person={person.id} onClose={() => setMoving(null)} />}
     </Dialog>
   );
 }

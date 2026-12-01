@@ -434,12 +434,17 @@ impl DcPool {
 
     /// Есть ли объект с этим `objectGUID` (где угодно в домене): DN или `None`. Поиск по `<GUID=…>`.
     pub async fn object_by_guid(&self, guid: &str) -> Result<Option<String>, AdError> {
+        // Значение идёт в DN поиска `<GUID=…>`: только шестнадцатеричные цифры и дефисы.
+        if !crate::relocate::guid_ok(guid.trim()) {
+            return Err(AdError::Ldap { rc: 34, text: crate::relocate::BAD_GUID.into() });
+        }
         let base = format!("<GUID={}>", guid.trim());
         let (_, out) = self
             .with_service_conn(|mut ldap| {
                 let base = base.clone();
                 async move {
-                    let res = ldap.search(&base, Scope::Base, "(objectClass=*)", vec!["objectGUID"]).await.map_err(to_ad)?;
+                    let res =
+                        ldap.search(&base, Scope::Base, "(objectClass=*)", vec!["objectGUID"]).await.map_err(to_ad)?;
                     let found = match res.success() {
                         Ok((rs, _)) => rs.into_iter().next().map(|e| SearchEntry::construct(e).dn),
                         Err(ldap3::LdapError::LdapResult { result }) if result.rc == 32 => None,

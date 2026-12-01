@@ -325,7 +325,10 @@
         "approval_decided": "Decision on AD account creation",
         "user_create": "An AD account is being created",
         "group_approval": "An AD group operation needs approval",
-        "group_approval_decided": "Decision on an AD group operation"
+        "group_approval_decided": "Decision on an AD group operation",
+        "offboard_approval": "An AD offboarding needs approval",
+        "offboard_decided": "Decision on an AD offboarding",
+        "offboard_report": "Employee offboarded: what was granted"
       }
     }
   },
@@ -708,7 +711,11 @@
       "groupOus": "Group OUs",
       "groupOusHint": "One per line; nested OUs too. Pult creates, changes and deletes groups here, and any group in these OUs is allowed for adding and removing members — keep only groups managed by Pult here. Do not grant \"Manager can update membership list\" on these OUs: the group owner would change membership bypassing Pult. Empty means group operations are unavailable. Built-in containers (CN=Users, CN=Builtin) are not allowed.",
       "groupApproval": "Group creation requires approval by a second person",
-      "groupDeleteHint": "Group deletion always requires approval. Pult never changes privileged groups (adminCount = 1, nested in administrative groups)."
+      "groupDeleteHint": "Group deletion always requires approval. Pult never changes privileged groups (adminCount = 1, nested in administrative groups).",
+      "offboardSection": "Offboarding",
+      "archiveOu": "Archive OU for former employees",
+      "archiveOuHint": "DN of the OU that “Offboard” moves the account to. Empty — offboarding is unavailable. Not a built-in container and must not overlap the OUs for creating accounts and groups. Accounts in it are view-only and can only be moved back. The write account needs: delete objects in the source OU and create them in the archive OU (move), write description and userAccountControl, write member of groups.",
+      "noDeleteHint": "Pult does not delete accounts: a domain administrator deletes a former employee’s account (for example, in “Active Directory Users and Computers”)."
     },
     "access": {
       "intro": "Each resource has one owner who approves requests. Changing the owner hands pending approvals over.",
@@ -1766,7 +1773,9 @@
       "create": "Create AD account",
       "groupCreate": "Create AD group",
       "groupUpdate": "Change AD group",
-      "groupDelete": "Delete AD group"
+      "groupDelete": "Delete AD group",
+      "move": "Move",
+      "offboard": "Offboard"
     },
     "basisDefault": "Request #{{n}}",
     "confirmText": "“{{action}}” for account {{login}}. The change will be written to AD and audited.",
@@ -1819,7 +1828,25 @@
       "approved": "Approved by",
       "rejected": "Rejected by"
     },
-    "retry": "Retry"
+    "retry": "Retry",
+    "archived": "In the archive OU",
+    "archivedHint": "The account is in the archive OU: view only, or move it back.",
+    "moveTo": "Target OU",
+    "moveTarget": "To OU: {{ou}}",
+    "noMoveTargets": "There are no allowed OUs to move this account to.",
+    "moveHint": "The account is moved to the selected OU with the same name (CN). If an object with this name already exists there, nothing is moved. Permissions, groups and the password do not change.",
+    "moveQueued": "The move is queued.",
+    "person": "Employee",
+    "offboardHint": "The account will be disabled, removed from the groups in the write scope, get the description “Left DD.MM.YYYY, ticket #N” and be moved to the archive OU. Access granted through Pult is revoked; a report of what was granted goes to the ticket and to the manager. Runs after approval by a second person. Pult does not delete the account — a domain administrator does that.",
+    "offboardDate": "Leaving date",
+    "offboardTicket": "Ticket",
+    "offboardTicketHint": "The number goes into the account description; leave empty for none.",
+    "offboardSent": "The offboarding was sent for approval.",
+    "offboardDescription": "Description: “{{description}}”",
+    "offboardArchive": "Archive OU: {{ou}}",
+    "offboardApprovalHint": "The account will be disabled, removed from groups and moved to the archive OU; access granted through Pult will be revoked.",
+    "restore": "Restore from archive",
+    "offboardDateHint": "Empty means today in the Helpdesk time zone."
   },
   "remote": {
     "title": "Computers",
@@ -2913,7 +2940,9 @@
       "notify": "Notification",
       "wait_date": "Wait for a date",
       "inventory_check": "Check the PC against the inventory",
-      "resolve": "Resolve the ticket"
+      "resolve": "Resolve the ticket",
+      "ad_move": "Move the account to another OU",
+      "ad_offboard": "Offboard in AD (after approval)"
     },
     "param": {
       "person": "Employee",
@@ -2937,7 +2966,8 @@
       "offset_days": "Offset, days",
       "what": "What to check",
       "never": "Remove expiry",
-      "closure_code": "Closure code"
+      "closure_code": "Closure code",
+      "ou": "OU (DN)"
     },
     "choice": {
       "manager": "manager",
@@ -3023,6 +3053,7 @@
     },
     "passwordExpired": "The password has expired — reset it manually.",
     "targetHint": "AD and access steps whose person or values come from the form or the ticket need an earlier “Approval” step (second engineer or a manager set as a value): otherwise the requester would choose whose account to change. Without approval you can only grant access to the requester — the resource owner still approves it, and the robot grants right after that even if automatic granting is off. Recipients, approvers and notification text are values only.",
-    "robotRoleHint": "By default the “Robot” role can only manage groups. Steps such as “Create account”, “Enable” or “Reset password” work once an administrator grants the “Robot” role the needed directory.* permissions in “Roles and permissions”."
+    "robotRoleHint": "By default the “Robot” role can only manage groups. Steps such as “Create account”, “Enable” or “Reset password” work once an administrator grants the “Robot” role the needed directory.* permissions in “Roles and permissions”.",
+    "ouHint": "Set the target OU as a constant. Take it from a form field only if the scenario has an approval step earlier."
   }
 }

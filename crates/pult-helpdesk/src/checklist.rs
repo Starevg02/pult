@@ -48,8 +48,14 @@ pub struct NewItem {
 
 /// Действия пунктов чек-листа: каталог AD и «Подключить принтеры кабинета» (список принтеров кабинета из
 /// «Оборудования» дописывается в текст пункта при создании).
-pub const ACTIONS: &[&str] =
-    &["directory.enable", "directory.disable", "directory.add_member", "printers.room", "directory.create_user"];
+pub const ACTIONS: &[&str] = &[
+    "directory.enable",
+    "directory.disable",
+    "directory.add_member",
+    "printers.room",
+    "directory.create_user",
+    "directory.offboard",
+];
 
 fn yes() -> bool {
     true

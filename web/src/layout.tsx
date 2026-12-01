@@ -376,7 +376,7 @@ function Shell({ me }: { me: Me }) {
   const accountApprovals = useQuery({
     queryKey: ["directory-approvals"],
     queryFn: () => ok<OperationView[]>(api.GET("/api/directory/approvals")),
-    enabled: on("helpdesk") && on("directory") && (can(me, "directory.user.create") || can(me, "directory.group.manage")),
+    enabled: on("helpdesk") && on("directory") && (can(me, "directory.user.create") || can(me, "directory.group.manage") || can(me, "directory.user.offboard")),
     refetchInterval: 120_000,
   });
   // Шаги сценариев робота, ждущие решения: руководителю, владельцу ресурса, второму инженеру.
