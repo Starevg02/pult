@@ -38,7 +38,8 @@
     "groupIt": "IT team",
     "groupHelp": "Help",
     "groupMine": "Personal",
-    "feed": "Feed"
+    "feed": "Feed",
+    "adGroups": "AD groups"
   },
   "login": {
     "title": "Sign in to the IT portal",
@@ -319,7 +320,9 @@
       "directory": {
         "approval": "AD account creation needs approval",
         "approval_decided": "Decision on AD account creation",
-        "user_create": "An AD account is being created"
+        "user_create": "An AD account is being created",
+        "group_approval": "An AD group operation needs approval",
+        "group_approval_decided": "Decision on an AD group operation"
       }
     }
   },
@@ -693,7 +696,12 @@
       "profile": "Account profile",
       "profileName": "Name",
       "active": "Active",
-      "inactive": "inactive"
+      "inactive": "inactive",
+      "groupSection": "AD groups",
+      "groupOus": "Group OUs",
+      "groupOusHint": "One per line; nested OUs too. Pult creates, changes and deletes groups here, and any group in these OUs is allowed for adding and removing members — keep only groups managed by Pult here. Do not grant \"Manager can update membership list\" on these OUs: the group owner would change membership bypassing Pult. Empty means group operations are unavailable. Built-in containers (CN=Users, CN=Builtin) are not allowed.",
+      "groupApproval": "Group creation requires approval by a second person",
+      "groupDeleteHint": "Group deletion always requires approval. Pult never changes privileged groups (adminCount = 1, nested in administrative groups)."
     },
     "access": {
       "intro": "Each resource has one owner who approves requests. Changing the owner hands pending approvals over.",
@@ -734,7 +742,12 @@
       "programHint": "As in the installed software list — to check it is on the PC.",
       "extension": "Extension",
       "extensionHint": "Only extensions with a webhook: they receive access.grant and access.revoke.",
-      "manualHint": "The robot adds a \"grant\" or \"revoke\" checklist item; ticking it completes the step."
+      "manualHint": "The robot adds a \"grant\" or \"revoke\" checklist item; ticking it completes the step.",
+      "newGroup": "Create a new AD group",
+      "newGroupHint": "The resource is saved inactive and turns on by itself once the group is created.",
+      "newGroupApproval": "A second person approves the group creation; the resource turns on by itself once the group is created.",
+      "newGroupState": "New group: {{status}}",
+      "newGroupRejected": "Group creation was rejected — turn the resource on manually or set another group."
     },
     "oidc": {
       "title": "OpenID Connect sign-in (SSO)",
@@ -1739,7 +1752,10 @@
       "update": "Edit AD account details",
       "setFlags": "Account flags",
       "unknown": "Operation",
-      "create": "Create AD account"
+      "create": "Create AD account",
+      "groupCreate": "Create AD group",
+      "groupUpdate": "Change AD group",
+      "groupDelete": "Delete AD group"
     },
     "basisDefault": "Request #{{n}}",
     "confirmText": "“{{action}}” for account {{login}}. The change will be written to AD and audited.",
@@ -2778,5 +2794,68 @@
     "adjusted": "The login from the template is taken — the next free one was chosen.",
     "noApprover": "There is no one to approve: only you can create accounts. Grant the permission to a second person or turn off approval in the directory settings.",
     "forPerson": "Employee"
+  },
+  "groups": {
+    "title": "AD groups",
+    "refresh": "Refresh from AD",
+    "create": "Create group",
+    "intro": "Groups from the group OUs and allowed groups. The list and membership come from the directory mirror, which refreshes from AD by itself; groups outside the area are not shown.",
+    "notConfigured": "Group OUs are not set in the directory settings — groups cannot be created, changed or deleted.",
+    "search": "Search by name, sAMAccountName or description",
+    "empty": "No groups",
+    "members": "members: {{n}}",
+    "privileged": "Privileged",
+    "viewOnly": "View only",
+    "pick": "Pick a group on the left",
+    "deleted": "Deleted",
+    "sam": "Pre-Windows 2000 name (sAMAccountName)",
+    "type": "Type and scope",
+    "description": "Description",
+    "owner": "Owner (managedBy)",
+    "privilegedHint": "Pult does not change privileged groups or show their membership — a domain administrator does this.",
+    "viewOnlyHint": "The group is in a built-in container: its membership cannot be changed through Pult and is not shown.",
+    "addMember": "Add member",
+    "removeMember": "Remove",
+    "edit": "Change",
+    "delete": "Delete group",
+    "membersTitle": "Members",
+    "searchMembers": "Search members",
+    "noMembers": "No members",
+    "memberKind": {
+      "user": "account",
+      "group": "group",
+      "other": "object"
+    },
+    "prev": "Back",
+    "next": "Next",
+    "ownerSearch": "Find an account or group (2+ characters)",
+    "ownerHint": "Only a non-privileged account or group from the directory. Empty means no owner.",
+    "name": "Group name (CN)",
+    "nameHint": "Up to 64 characters, unique in the domain.",
+    "samHint": "Up to 256 characters; empty means the same as the group name.",
+    "categoryLabel": "Group type",
+    "category": {
+      "security": "Security group",
+      "distribution": "Distribution group"
+    },
+    "scopeLabel": "Scope",
+    "scope": {
+      "global": "Global",
+      "domain_local": "Domain local",
+      "universal": "Universal"
+    },
+    "createApprovalHint": "A second person with the right to manage groups approves group creation and owner changes.",
+    "noApprover": "No one can approve: only you have the right to manage groups.",
+    "deleteText": "Delete group “{{name}}” from AD?",
+    "deleteHint": "Only an empty group can be deleted, one that is not the primary group of any account and is not used by access resources or account profiles. The deletion runs after approval by a second person; the full group description is kept in the audit log.",
+    "deleteApprovalHint": "Deleting a group from AD cannot be undone. Make sure the group is no longer needed.",
+    "removeText": "Remove {{name}} from group “{{group}}”?",
+    "person": "Employee",
+    "ticket": "Request No.",
+    "ticketHint": "Required if “Operations require a request” is on in the directory settings.",
+    "samFromNameBad": "The name contains characters not allowed in sAMAccountName (\" / \\ [ ] : ; | = , + * ? < > @) or ends with a dot — enter sAMAccountName explicitly.",
+    "membersTooMany": "The group has more than 5000 direct members — membership is not shown.",
+    "creating": "Creating group {{name}}",
+    "createdWait": "The group opens here once the operation is done."
   }
 }

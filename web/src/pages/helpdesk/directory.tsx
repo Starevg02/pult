@@ -11,6 +11,9 @@ import { Delivery, StepActions } from "../access/Delivery";
 import { accessTone, groupName, KIND_KEY, KIND_PERM, useRetry } from "./directoryUtil";
 import { dyn, type Tone } from "./helpdeskUtil";
 
+/** Операции над самой группой: в списке показывается её DN. */
+const GROUP_OBJECT: string[] = ["group.create", "group.update", "group.delete"];
+
 const opTone: Record<string, Tone> = { approval: "accent", queued: "muted", running: "accent", done: "ok", failed: "bad" };
 
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -468,7 +471,7 @@ export function Operations({ d }: { d: TicketDetail }) {
               <Badge tone={opTone[o.status] ?? "muted"}>{dyn(t, `directory.status.${o.status}`)}</Badge>
             </div>
             {o.group_dn && <div className="truncate font-mono text-xs text-muted">{o.group_dn}</div>}
-            {o.kind === "user.create" && <div className="truncate font-mono text-xs text-muted">{o.created_dn ?? o.target_dn}</div>}
+            {(o.kind === "user.create" || GROUP_OBJECT.includes(o.kind)) && <div className="truncate font-mono text-xs text-muted">{o.created_dn ?? o.target_dn}</div>}
             <ParamsLine o={o} />
             {o.approval && o.approval !== "pending" && (
               <div className="text-xs text-muted">
@@ -486,7 +489,7 @@ export function Operations({ d }: { d: TicketDetail }) {
                 {t("directory.showPassword")}
               </Button>
             )}
-            {o.kind === "user.create" && o.status === "failed" && o.approval !== "rejected" && (o.requested_by === me?.user_id || can(me, "directory.user.create")) && (
+            {(o.kind === "user.create" || o.kind === "group.create") && o.status === "failed" && o.approval !== "rejected" && (o.requested_by === me?.user_id || can(me, KIND_PERM[o.kind])) && (
               <RetryButton id={o.id} number={n} />
             )}
           </li>

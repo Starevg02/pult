@@ -48,10 +48,16 @@ pub enum Kind {
     SetFlags,
     #[serde(rename = "user.create")]
     Create,
+    #[serde(rename = "group.create")]
+    GroupCreate,
+    #[serde(rename = "group.update")]
+    GroupUpdate,
+    #[serde(rename = "group.delete")]
+    GroupDelete,
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::AddMember,
         Self::RemoveMember,
         Self::Unlock,
@@ -61,6 +67,9 @@ impl Kind {
         Self::Update,
         Self::SetFlags,
         Self::Create,
+        Self::GroupCreate,
+        Self::GroupUpdate,
+        Self::GroupDelete,
     ];
 
     pub fn code(self) -> &'static str {
@@ -74,6 +83,9 @@ impl Kind {
             Self::Update => "user.update",
             Self::SetFlags => "user.set_flags",
             Self::Create => "user.create",
+            Self::GroupCreate => "group.create",
+            Self::GroupUpdate => "group.update",
+            Self::GroupDelete => "group.delete",
         }
     }
 
@@ -92,12 +104,18 @@ impl Kind {
             Self::Update => &perm::EDIT,
             Self::SetFlags => &perm::FLAGS,
             Self::Create => &perm::CREATE,
+            Self::GroupCreate | Self::GroupUpdate | Self::GroupDelete => &perm::GROUP_MANAGE,
         }
     }
 
     /// Операция над участием в группе: нужна группа из разрешённых.
     pub fn is_group(self) -> bool {
         matches!(self, Self::AddMember | Self::RemoveMember)
+    }
+
+    /// Операция над самой группой (создать, изменить, удалить): учётки нет, цель — группа.
+    pub fn is_group_object(self) -> bool {
+        matches!(self, Self::GroupCreate | Self::GroupUpdate | Self::GroupDelete)
     }
 
     pub(crate) fn audit_action(self) -> &'static str {
@@ -111,6 +129,9 @@ impl Kind {
             Self::Update => "directory.user.update",
             Self::SetFlags => "directory.user.set_flags",
             Self::Create => "directory.user.create",
+            Self::GroupCreate => "directory.group.create",
+            Self::GroupUpdate => "directory.group.update",
+            Self::GroupDelete => "directory.group.delete",
         }
     }
 }
@@ -126,6 +147,15 @@ pub struct Params {
     pub flags: Option<FlagsInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create: Option<crate::create::CreateSpec>,
+    /// `group.create`: что создать.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<crate::group_ops::GroupSpec>,
+    /// `group.update`, `group.delete`: какая группа (`objectGUID` при запросе).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_target: Option<crate::group_ops::GroupTarget>,
+    /// `group.update`: новое описание и владелец.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_change: Option<crate::group_ops::GroupChangeSpec>,
 }
 
 /// Флаги учётки; не передан — не менять.
@@ -215,6 +245,14 @@ pub fn authorize(
                 && c.groups.iter().all(|g| s.group_allowed(g))
                 && c.attributes.keys().all(|a| s.attribute_allowed(a))
         }),
+        // Группа: создаётся в OU групп (непосредственно в ней), меняется и удаляется — только внутри OU групп.
+        Kind::GroupCreate => params.group.as_ref().is_some_and(|g| {
+            s.group_create_allowed(&g.ou)
+                && pult_ad::dn::same_dn(&g.dn, target_dn)
+                && pult_ad::dn::within(&g.dn, &g.ou)
+                && pult_ad::dn::parts(&g.dn).len() == pult_ad::dn::parts(&g.ou).len() + 1
+        }),
+        Kind::GroupUpdate | Kind::GroupDelete => s.in_group_ou(target_dn),
         _ => s.user_allowed(target_dn),
     };
     if in_zone { Ok(()) } else { Err(ApiError::Forbidden) }
@@ -256,7 +294,7 @@ pub(crate) async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiRe
                 }
                 out.insert(attr.to_string(), value);
             }
-            Ok(Params { attributes: out, flags: None, create: None })
+            Ok(Params { attributes: out, ..Default::default() })
         }
         Kind::SetFlags => {
             let f = p.flags.filter(|f| !f.is_empty()).ok_or_else(|| bad("Укажите, какие флаги изменить.".into()))?;
@@ -265,7 +303,7 @@ pub(crate) async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiRe
             {
                 return Err(bad("Срок действия учётки — дата между 2000 и 2200 годом.".into()));
             }
-            Ok(Params { attributes: BTreeMap::new(), flags: Some(f), create: None })
+            Ok(Params { flags: Some(f), ..Default::default() })
         }
         _ => Ok(Params::default()),
     }
@@ -360,7 +398,8 @@ pub struct OperationView {
 }
 
 const VIEW: &str = "SELECT o.id, o.kind, o.status, coalesce(p.id, o.for_person_id) AS person_id,
-        coalesce(a.sam_account_name, o.params->'create'->>'login', '') AS login, o.target_dn, o.group_dn, o.params,
+        coalesce(a.sam_account_name, o.params->'create'->>'login', o.params->'group'->>'sam',
+                 o.params->'group_target'->>'sam', '') AS login, o.target_dn, o.group_dn, o.params,
         t.number AS ticket_number, o.basis, o.requested_by, o.robot,
         (SELECT coalesce(nullif(trim(concat_ws(' ', rp.last_name, rp.first_name)), ''), ra.display_name, ra.sam_account_name)
            FROM users ru JOIN ad_accounts ra ON ra.id = ru.ad_account_id
@@ -417,8 +456,8 @@ pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResu
 /// Запросить операцию от имени робота исполнения: права — роли «Робот», область — та же, что у людей.
 /// Повтор с тем же ключом — та же операция.
 pub async fn request_robot(core: &Core, n: NewOperation) -> ApiResult<OperationView> {
-    if matches!(n.kind, Kind::ResetPassword | Kind::Create) {
-        // Временный пароль некому показать; создавать учётки робот пока не умеет (ADR-0008, Р2–Р3).
+    if matches!(n.kind, Kind::ResetPassword | Kind::Create) || n.kind.is_group_object() {
+        // Временный пароль некому показать; создавать учётки и группы робот пока не умеет (ADR-0008, Р2–Р3).
         return Err(ApiError::Forbidden);
     }
     submit(core, Requester::Robot, n).await
@@ -431,6 +470,12 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     }
     if n.kind == Kind::Create {
         return Err(ApiError::bad_request("invalid_operation", "Учётка создаётся формой «Создать учётку AD»."));
+    }
+    if n.kind.is_group_object() {
+        return Err(ApiError::bad_request(
+            "invalid_operation",
+            "Группы создаются, меняются и удаляются на странице «Группы AD».",
+        ));
     }
     let key = n.idempotency_key.trim();
     if !(8..=200).contains(&key.chars().count()) {
@@ -646,6 +691,31 @@ impl OperationView {
     }
 }
 
+/// Сколько операция может быть «выполняется», пока вторая доставка задачи не сочтёт её прерванной: аренда
+/// фоновой задачи (300 с). Раньше прошлое выполнение могло ещё идти — его итог терять нельзя.
+pub(crate) const RUNNING_TIMEOUT_SECS: f64 = 300.0;
+
+/// Операция «выполняется» дольше тайм-аута (или не запомнено, когда её взяли): прошлое выполнение оборвалось.
+pub(crate) async fn running_expired(db: &sqlx::PgPool, op: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT coalesce(started_at <= now() - make_interval(secs => $2), true) FROM directory_operations WHERE id = $1",
+    )
+    .bind(op)
+    .bind(RUNNING_TIMEOUT_SECS)
+    .fetch_one(db)
+    .await
+}
+
+/// Вторая доставка застала операцию «выполняется» до тайм-аута: не трогать — задача повторится позже и
+/// увидит итог настоящего выполнения. На последней попытке — оставить как есть.
+pub(crate) async fn still_running(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Finished> {
+    if last_attempt {
+        tracing::warn!(operation = %op, "операция каталога всё ещё выполняется: повторная доставка пропущена");
+        return Ok(Finished { view: view(&core.db, op).await?, fresh: false });
+    }
+    Err(ApiError::Unavailable { code: "operation_running", message: "Операция ещё выполняется.".into() })
+}
+
 /// Выполнить операцию (фоновая задача `directory.operation`). `last_attempt` — попыток задачи больше не
 /// будет: тогда нет связи с контроллерами — уже итог «не выполнена», а не возврат в очередь (иначе операция
 /// осталась бы «в очереди» навсегда, и повторить её было бы нельзя).
@@ -685,6 +755,10 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
         tx.commit().await?;
         return crate::create::execute(core, op, last_attempt).await;
     }
+    if kind.is_group_object() {
+        tx.commit().await?;
+        return crate::group_ops::execute(core, op, last_attempt).await;
+    }
     let account = account.ok_or_else(|| ApiError::internal("у операции нет учётки"))?;
     let params: Params = match params {
         Some(v) => serde_json::from_value(v).map_err(ApiError::internal)?,
@@ -692,12 +766,18 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
     };
     let c = Claimed { kind, account, dn, group, params, requested_by, robot, basis, ticket_number };
     if status == "running" && kind == Kind::ResetPassword {
-        // Прошлая попытка оборвалась на середине: пароль мог смениться, второй раз не сбрасываем.
         tx.commit().await?;
+        if !running_expired(&core.db, op).await? {
+            return still_running(core, op, last_attempt).await;
+        }
+        // Прошлая попытка оборвалась на середине: пароль мог смениться, второй раз не сбрасываем.
         let msg = "Выполнение прервалось: пароль мог измениться. Проверьте учётку и запросите сброс заново.";
         return finish(core, op, &c, Err(msg.to_string()), None).await;
     }
-    sqlx::query("UPDATE directory_operations SET status = 'running' WHERE id = $1").bind(op).execute(&mut *tx).await?;
+    sqlx::query("UPDATE directory_operations SET status = 'running', started_at = now() WHERE id = $1")
+        .bind(op)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
 
     match perform(core, &c).await {
@@ -782,7 +862,9 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
         (Kind::Disable, _) => Change::SetEnabled(false),
         (Kind::ResetPassword, Some(p)) => Change::SetPassword { password: p, must_change: true },
         (Kind::ResetPassword, None) => return Err(Perform::Failed("нет пароля".into())),
-        (Kind::Create, _) => return Err(Perform::Failed("нет учётки".into())),
+        (Kind::Create | Kind::GroupCreate | Kind::GroupUpdate | Kind::GroupDelete, _) => {
+            return Err(Perform::Failed("нет учётки".into()));
+        }
     };
     match pool.apply(&c.dn, change).await {
         Ok(a) => {
@@ -818,7 +900,7 @@ async fn finish(
                 Kind::Enable => a.after.is_enabled(),
                 Kind::Disable => !a.after.is_enabled(),
                 Kind::ResetPassword => a.after.pwd_last_set == 0,
-                Kind::Create => false,
+                Kind::Create | Kind::GroupCreate | Kind::GroupUpdate | Kind::GroupDelete => false,
             };
             let err = (!ok).then(|| "Повторное чтение из AD не подтвердило изменение.".to_string());
             (
@@ -859,6 +941,13 @@ async fn finish(
     }
     if let Ok(a) = &result {
         store_state(&mut *tx, c.account, &a.after).await?;
+        // Состав группы в зеркале — сразу, не дожидаясь открытия группы.
+        if verified == Some(true)
+            && let Some(g) = &c.group
+            && a.changed
+        {
+            crate::group_mirror::member_changed(&mut tx, g, &a.after.dn, c.kind == Kind::AddMember).await?;
+        }
     }
     let actor = Actor { user_id: c.requested_by, ..Actor::default() };
     audit::record(
@@ -1025,8 +1114,18 @@ pub async fn account_state(core: &Core, ad: &AdHandle, person: Uuid) -> ApiResul
     let in_zone = s.user_allowed(&st.dn);
     let removable_groups =
         if in_zone { st.member_of.iter().filter(|g| s.group_allowed(g)).cloned().collect() } else { Vec::new() };
-    let addable_groups =
-        if in_zone { s.groups.iter().filter(|g| !st.in_group(g)).cloned().collect() } else { Vec::new() };
+    let addable_groups = if in_zone {
+        // Явно разрешённые группы и группы из OU групп (зеркало; привилегированные — нет).
+        let mut out: Vec<String> = s.groups.iter().filter(|g| !st.in_group(g)).cloned().collect();
+        for g in crate::group_mirror::zone_groups(&core.db, &s).await? {
+            if !st.in_group(&g) && !out.iter().any(|x| pult_ad::dn::same_dn(x, &g)) {
+                out.push(g);
+            }
+        }
+        out
+    } else {
+        Vec::new()
+    };
     let set = ts(st.pwd_last_set);
     let expires = match (set, max_age) {
         (Some(set), Some(age)) if st.user_account_control & pult_ad::write::UAC_DONT_EXPIRE_PASSWORD == 0 => {

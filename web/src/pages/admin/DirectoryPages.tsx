@@ -37,6 +37,8 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
   const [suffixes, setSuffixes] = useState(data.upn_suffixes.join("\n"));
   const [template, setTemplate] = useState(data.login_template);
   const [approval, setApproval] = useState(data.create_requires_approval);
+  const [groupOus, setGroupOus] = useState(data.group_ous.join("\n"));
+  const [groupApproval, setGroupApproval] = useState(data.group_create_requires_approval);
   const toggle = (a: string, on: boolean) => setAttrs((cur) => (on ? [...cur.filter((x) => x !== a), a] : cur.filter((x) => x !== a)));
   const save = useMutation({
     meta: { toast: t("common.saved") },
@@ -54,6 +56,8 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
             upn_suffixes: lines(suffixes),
             login_template: template.trim(),
             create_requires_approval: approval,
+            group_ous: lines(groupOus),
+            group_create_requires_approval: groupApproval,
           },
         }),
       ),
@@ -134,6 +138,21 @@ function DirectoryForm({ data }: { data: DirectoryConfig }) {
           {t("admin.directory.requireApproval")}
         </label>
         {!approval && <p className="text-xs text-bad">{t("admin.directory.noApprovalWarn")}</p>}
+        <h2 className="border-t border-line pt-4 text-sm font-semibold">{t("admin.directory.groupSection")}</h2>
+        <Field label={t("admin.directory.groupOus")} hint={t("admin.directory.groupOusHint")}>
+          <textarea
+            rows={3}
+            value={groupOus}
+            onChange={(e) => setGroupOus(e.target.value)}
+            className="w-full rounded-lg border border-control bg-paper px-3 py-2 font-mono text-xs focus:border-accent"
+            placeholder="OU=Groups,OU=Pult,DC=…"
+          />
+        </Field>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={groupApproval} onChange={(e) => setGroupApproval(e.target.checked)} />
+          {t("admin.directory.groupApproval")}
+        </label>
+        <p className="text-xs text-muted">{t("admin.directory.groupDeleteHint")}</p>
         <div>
           {save.error && <ErrorBox error={save.error} />}
           <Button variant="primary" onClick={() => save.mutate()} disabled={save.isPending}>

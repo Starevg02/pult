@@ -37,7 +37,8 @@
     "assistant": "AI 助手",
     "chats": "消息",
     "catalog": "服务目录",
-    "feed": "动态"
+    "feed": "动态",
+    "adGroups": "AD 组"
   },
   "login": {
     "title": "登录 IT 门户",
@@ -317,7 +318,9 @@
       "directory": {
         "approval": "AD 账户创建需要审批",
         "approval_decided": "AD 账户创建的审批结果",
-        "user_create": "正在创建 AD 账户"
+        "user_create": "正在创建 AD 账户",
+        "group_approval": "AD 组操作需要审批",
+        "group_approval_decided": "AD 组操作的审批结果"
       }
     }
   },
@@ -691,7 +694,12 @@
       "profile": "账户配置文件",
       "profileName": "名称",
       "active": "启用",
-      "inactive": "未启用"
+      "inactive": "未启用",
+      "groupSection": "AD 组",
+      "groupOus": "组 OU",
+      "groupOusHint": "每行一个；包括嵌套 OU。Pult 在此创建、修改和删除组，这些 OU 中的任何组都允许添加和移除成员 — 此处只放由 Pult 管理的组。不要在这些 OU 上授予“Manager can update membership list”权限：组所有者会绕过 Pult 修改成员。为空表示组操作不可用。不允许使用内置容器（CN=Users、CN=Builtin）。",
+      "groupApproval": "创建组需第二人审批",
+      "groupDeleteHint": "删除组始终需要审批。Pult 从不修改特权组（adminCount = 1、嵌套在管理组中）。"
     },
     "access": {
       "intro": "每个资源有一位负责审批申请的所有者。更换所有者时，待处理的审批会一并移交。",
@@ -732,7 +740,12 @@
       "programHint": "与已安装程序列表一致——用于检查电脑上是否已安装。",
       "extension": "扩展",
       "extensionHint": "仅限带 Webhook 的扩展：接收 access.grant 和 access.revoke 事件。",
-      "manualHint": "机器人会添加“授予”或“收回”检查项；勾选即完成该步骤。"
+      "manualHint": "机器人会添加“授予”或“收回”检查项；勾选即完成该步骤。",
+      "newGroup": "创建新的 AD 组",
+      "newGroupHint": "资源将以停用状态保存，组创建后自动启用。",
+      "newGroupApproval": "组创建由第二人审批；组创建后资源自动启用。",
+      "newGroupState": "新组：{{status}}",
+      "newGroupRejected": "组创建被拒绝 — 可手动启用资源或指定其他组。"
     },
     "oidc": {
       "title": "OpenID Connect 登录（SSO）",
@@ -1733,7 +1746,10 @@
       "update": "编辑 AD 账户信息",
       "setFlags": "账户标志",
       "unknown": "操作",
-      "create": "创建 AD 账户"
+      "create": "创建 AD 账户",
+      "groupCreate": "创建 AD 组",
+      "groupUpdate": "修改 AD 组",
+      "groupDelete": "删除 AD 组"
     },
     "basisDefault": "工单 #{{n}}",
     "confirmText": "对账户 {{login}} 执行“{{action}}”。此更改将写入 AD 并记入审计。",
@@ -2762,5 +2778,68 @@
     "adjusted": "模板生成的登录名已被占用，已选择下一个可用的登录名。",
     "noApprover": "没有人可以审批：只有您有创建账户的权限。请将权限授予第二个人，或在目录设置中关闭审批。",
     "forPerson": "员工"
+  },
+  "groups": {
+    "title": "AD 组",
+    "refresh": "从 AD 刷新",
+    "create": "创建组",
+    "intro": "组 OU 中的组和允许的组。列表和成员来自目录镜像，镜像会自动从 AD 刷新；范围之外的组不显示。",
+    "notConfigured": "目录设置中未指定组 OU — 无法创建、修改或删除组。",
+    "search": "按名称、sAMAccountName 或描述搜索",
+    "empty": "没有组",
+    "members": "成员：{{n}}",
+    "privileged": "特权组",
+    "viewOnly": "仅查看",
+    "pick": "请在左侧选择一个组",
+    "deleted": "已删除",
+    "sam": "Windows 2000 以前的名称（sAMAccountName）",
+    "type": "类型和作用域",
+    "description": "描述",
+    "owner": "所有者（managedBy）",
+    "privilegedHint": "Pult 不修改特权组，也不显示其成员 — 此操作由域管理员执行。",
+    "viewOnlyHint": "该组位于内置容器中：无法通过 Pult 修改其成员，也不显示成员。",
+    "addMember": "添加成员",
+    "removeMember": "移除",
+    "edit": "修改",
+    "delete": "删除组",
+    "membersTitle": "成员",
+    "searchMembers": "搜索成员",
+    "noMembers": "没有成员",
+    "memberKind": {
+      "user": "账户",
+      "group": "组",
+      "other": "对象"
+    },
+    "prev": "上一页",
+    "next": "下一页",
+    "ownerSearch": "查找账户或组（至少 2 个字符）",
+    "ownerHint": "只能是目录中的非特权账户或组。为空表示无所有者。",
+    "name": "组名（CN）",
+    "nameHint": "最多 64 个字符，在域中唯一。",
+    "samHint": "最多 256 个字符；为空则与组名相同。",
+    "categoryLabel": "组类型",
+    "category": {
+      "security": "安全组",
+      "distribution": "通讯组"
+    },
+    "scopeLabel": "作用域",
+    "scope": {
+      "global": "全局",
+      "domain_local": "本地域",
+      "universal": "通用"
+    },
+    "createApprovalHint": "组的创建和所有者变更由拥有组管理权限的第二人审批。",
+    "noApprover": "无人可审批：只有您拥有管理组的权限。",
+    "deleteText": "从 AD 中删除组“{{name}}”？",
+    "deleteHint": "只能删除空组，且该组不是任何账户的主要组，也未被访问资源或账户配置文件使用。删除在第二人审批后执行；组的完整描述将保存在审计日志中。",
+    "deleteApprovalHint": "从 AD 中删除组无法撤销。请确认该组已不再需要。",
+    "removeText": "将 {{name}} 从组“{{group}}”中移除？",
+    "person": "员工",
+    "ticket": "工单号",
+    "ticketHint": "如果目录设置中启用了“操作必须关联工单”，则必填。",
+    "samFromNameBad": "名称包含 sAMAccountName 不允许的字符（\" / \\ [ ] : ; | = , + * ? < > @）或以句点结尾 — 请明确填写 sAMAccountName。",
+    "membersTooMany": "该组的直接成员超过 5000 个 — 不显示成员。",
+    "creating": "正在创建组 {{name}}",
+    "createdWait": "操作完成后，组将在此处打开。"
   }
 }

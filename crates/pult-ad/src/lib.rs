@@ -14,6 +14,7 @@ pub mod dn;
 pub mod errors;
 pub mod escape;
 pub mod failover;
+pub mod group;
 pub mod pool;
 pub mod sync;
 pub mod write;
@@ -21,6 +22,10 @@ pub mod write;
 pub use config::{AdConfig, ConfigError, DcEndpoint, TlsMode};
 pub use create::{CreateFailure, Created, Found, FreeNames, NewAccount, OnProgress, Progress, Resume, Stage};
 pub use errors::{AdError, BindFailure};
+pub use group::{
+    GroupApplied, GroupChange, GroupCreated, GroupDeleted, GroupFailure, GroupNames, GroupState, GroupUsage, NewGroup,
+    OwnerCheck,
+};
 pub use pool::{AuthenticatedUser, DcCheck, DcPool, connection_hint};
 pub use sync::{AdAccount, AdComputer, SyncBatch};
 pub use write::{AccountState, Applied, Change, Flags};

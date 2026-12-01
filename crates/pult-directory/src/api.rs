@@ -45,6 +45,10 @@ pub struct DirectoryConfig {
     /// Шаблон логина; пусто — `{f}.{last}`.
     pub login_template: String,
     pub create_requires_approval: bool,
+    /// OU групп: создание и удаление групп, состав групп внутри них. Пусто — операции с группами недоступны.
+    pub group_ous: Vec<String>,
+    /// Создание группы — после согласования (удаление — всегда).
+    pub group_create_requires_approval: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -70,6 +74,11 @@ pub struct DirectoryConfigInput {
     /// Не передано — создание через согласование.
     #[serde(default = "yes")]
     pub create_requires_approval: bool,
+    #[serde(default)]
+    pub group_ous: Vec<String>,
+    /// Не передано — создание группы без согласования.
+    #[serde(default)]
+    pub group_create_requires_approval: bool,
 }
 
 fn yes() -> bool {
@@ -104,6 +113,8 @@ async fn config(core: &Core) -> ApiResult<DirectoryConfig> {
         default_upn_suffix,
         login_template: s.login_template,
         create_requires_approval: s.create_requires_approval,
+        group_ous: s.group_ous,
+        group_create_requires_approval: s.group_create_requires_approval,
     })
 }
 
@@ -136,6 +147,8 @@ pub(crate) async fn put_directory_config(
         upn_suffixes: b.upn_suffixes,
         login_template: b.login_template,
         create_requires_approval: b.create_requires_approval,
+        group_ous: b.group_ous,
+        group_create_requires_approval: b.group_create_requires_approval,
     }
     .validate()
     .map_err(|m| ApiError::bad_request("invalid_settings", m))?;
@@ -146,6 +159,8 @@ pub(crate) async fn put_directory_config(
     let before = config(&core).await?;
     let mut tx = core.db.begin().await?;
     settings::save(&mut *tx, &s, Some(user.user_id)).await?;
+    // Область групп могла смениться: список групп перечитается из AD при следующем открытии.
+    sqlx::query("UPDATE ad_domains SET groups_synced_at = NULL WHERE id = $1").bind(dom.id).execute(&mut *tx).await?;
     let password_changed = match (&writer_dn, b.writer_password.filter(|p| !p.is_empty())) {
         (None, _) => {
             sqlx::query("UPDATE ad_domains SET writer_bind_dn = NULL, writer_secret = NULL WHERE id = $1")
@@ -181,12 +196,15 @@ pub(crate) async fn put_directory_config(
                        "attributes": before.attributes, "writer_bind_dn": before.writer_bind_dn,
                        "create_ous": before.create_ous, "upn_suffixes": before.upn_suffixes,
                        "login_template": before.login_template,
-                       "create_requires_approval": before.create_requires_approval},
+                       "create_requires_approval": before.create_requires_approval,
+                       "group_ous": before.group_ous,
+                       "group_create_requires_approval": before.group_create_requires_approval},
             "after": {"user_ous": s.user_ous, "groups": s.groups, "require_ticket": s.require_ticket,
                       "attributes": s.attributes, "writer_bind_dn": writer_dn,
                       "create_ous": s.create_ous, "upn_suffixes": s.upn_suffixes,
                       "login_template": s.login_template,
-                      "create_requires_approval": s.create_requires_approval},
+                      "create_requires_approval": s.create_requires_approval,
+                      "group_ous": s.group_ous, "group_create_requires_approval": s.group_create_requires_approval},
             "writer_password_changed": password_changed,
         })),
     )
@@ -200,7 +218,9 @@ pub(crate) async fn put_directory_config(
 pub struct OperationInput {
     pub kind: Kind,
     /// Сотрудник, чью учётку меняем.
-    pub person_id: Uuid,
+    pub person_id: Option<Uuid>,
+    /// Или учётка AD напрямую (участник группы на странице группы).
+    pub account_id: Option<Uuid>,
     /// Для `group.add_member` и `group.remove_member`.
     pub group_dn: Option<String>,
     /// Для `user.update`: атрибут → значение (пустая строка — очистить).
@@ -237,14 +257,19 @@ pub(crate) async fn create_operation(
         ),
         None => None,
     };
+    let target = match (b.person_id, b.account_id) {
+        (Some(p), None) => Target::Person(p),
+        (None, Some(a)) => Target::Account(a),
+        _ => return Err(ApiError::bad_request("invalid_operation", "Укажите сотрудника или учётку.")),
+    };
     let op = ops::request(
         &core,
         &user,
         NewOperation {
             kind: b.kind,
-            target: Target::Person(b.person_id),
+            target,
             group_dn: b.group_dn,
-            params: Params { attributes: b.attributes, flags: b.flags, create: None },
+            params: Params { attributes: b.attributes, flags: b.flags, ..Default::default() },
             basis: b.basis,
             ticket_id,
             checklist_item_id: None,

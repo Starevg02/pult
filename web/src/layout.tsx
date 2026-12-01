@@ -13,14 +13,14 @@ import { useHeartbeat, useMyCard } from "./pages/people/profileHooks";
 import { PresencePicker, StatusDialog } from "./pages/people/StatusMenu";
 import { useServerEvents } from "./pages/helpdesk/helpdeskUtil";
 import { CloseButton, Dialog, Input, Toaster } from "./ui";
-import { IconAlert, IconArrowLeft, IconBell, IconBook, IconBox, IconChart, IconChat, IconCheckCircle, IconChevronDown, IconColumns, IconContacts, IconHome, IconInbox, IconKey, IconLogout, IconMegaphone, IconMenu, IconMonitor, IconMoon, IconPlus, IconPlusSquare, IconRotate, IconSearch, IconSettings, IconShield, IconSparkles, IconSun, IconTicket, IconUser } from "./icons";
+import { IconAlert, IconArrowLeft, IconBell, IconBook, IconBox, IconChart, IconChat, IconCheckCircle, IconChevronDown, IconColumns, IconContacts, IconHome, IconInbox, IconKey, IconLogout, IconMegaphone, IconMenu, IconMonitor, IconMoon, IconPlus, IconPlusSquare, IconRotate, IconSearch, IconSettings, IconShield, IconSparkles, IconSun, IconTicket, IconUser, IconUserCheck } from "./icons";
 import { adminGroups, visibleItems } from "./pages/admin/adminMenu";
 import { OrgWizard } from "./pages/OrgWizard";
 import { fullName } from "./pages/phonebookUtil";
 import { useAssist } from "./pages/helpdesk/useAssist";
 import { useChatAlerts, useChatUnread } from "./pages/chat/chatUtil";
 
-type NavItem = { to: string; key: "home" | "phonebook" | "tickets" | "catalog" | "newTicket" | "desk" | "problems" | "changes" | "vault" | "assistant" | "kb" | "assets" | "computers" | "reports" | "settings" | "access" | "approvals" | "myAssets" | "chats" | "feed" };
+type NavItem = { to: string; key: "home" | "phonebook" | "tickets" | "catalog" | "newTicket" | "desk" | "problems" | "changes" | "vault" | "assistant" | "kb" | "assets" | "computers" | "adGroups" | "reports" | "settings" | "access" | "approvals" | "myAssets" | "chats" | "feed" };
 
 function useNotifications() {
   return useQuery({
@@ -300,6 +300,7 @@ const NAV_ICONS: Record<NavItem["key"], (p: { size?: number; className?: string 
   assets: IconBox,
   myAssets: IconBox,
   computers: IconMonitor,
+  adGroups: IconUserCheck,
   reports: IconChart,
   phonebook: IconContacts,
   chats: IconChat,
@@ -374,7 +375,7 @@ function Shell({ me }: { me: Me }) {
   const accountApprovals = useQuery({
     queryKey: ["directory-approvals"],
     queryFn: () => ok<OperationView[]>(api.GET("/api/directory/approvals")),
-    enabled: on("helpdesk") && on("directory") && can(me, "directory.user.create"),
+    enabled: on("helpdesk") && on("directory") && (can(me, "directory.user.create") || can(me, "directory.group.manage")),
     refetchInterval: 120_000,
   });
   const accountWaiting = accountApprovals.data?.filter((o) => o.requested_by !== me.user_id).length ?? 0;
@@ -404,6 +405,7 @@ function Shell({ me }: { me: Me }) {
   const it: NavItem[] = [
     ...when(engineer, { to: "/desk", key: "desk" }, { to: "/problems", key: "problems" }, { to: "/changes", key: "changes" }),
     ...when(on("remote") && can(me, "remote.device.view"), { to: "/computers", key: "computers" }),
+    ...when(on("directory") && can(me, "directory.account.view"), { to: "/directory/groups", key: "adGroups" }),
     ...when(engineer, { to: "/assets", key: "assets" }),
     ...when(hd && can(me, "helpdesk.vault.use"), { to: "/vault", key: "vault" }),
     ...when(hd && can(me, "helpdesk.reports"), { to: "/reports", key: "reports" }),

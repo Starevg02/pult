@@ -142,7 +142,7 @@ impl Found {
 }
 
 /// Логин или UPN уже заняты — кем угодно (учёткой, группой, компьютером).
-async fn taken(ldap: &mut Ldap, base: &str, sam: &str, upn: &str) -> Result<bool, AdError> {
+pub(crate) async fn taken(ldap: &mut Ldap, base: &str, sam: &str, upn: &str) -> Result<bool, AdError> {
     let filter = format!("(|(sAMAccountName={})(userPrincipalName={}))", filter_value(sam), filter_value(upn));
     let (rs, _) = ldap
         .search(base, Scope::Subtree, &filter, vec!["sAMAccountName"])
@@ -153,7 +153,7 @@ async fn taken(ldap: &mut Ldap, base: &str, sam: &str, upn: &str) -> Result<bool
 }
 
 /// Объект с таким DN. `None` — объекта нет.
-async fn object_at(ldap: &mut Ldap, dn: &str) -> Result<Option<Found>, AdError> {
+pub(crate) async fn object_at(ldap: &mut Ldap, dn: &str) -> Result<Option<Found>, AdError> {
     let attrs = vec!["objectGUID", "sAMAccountName", "userAccountControl", "pwdLastSet", "lastLogonTimestamp"];
     let res = ldap.search(dn, Scope::Base, "(objectClass=*)", attrs).await.map_err(to_ad)?;
     let entries = match res.success() {

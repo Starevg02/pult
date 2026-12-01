@@ -98,11 +98,25 @@ pub fn is_privileged_group(sid: Option<&[u8]>, admin_count: bool, sam: &str) -> 
     by_sid || admin_count || PRIVILEGED_NAMES.contains(&sam.trim().to_lowercase().as_str())
 }
 
-/// Группа есть и не привилегированная — иначе ошибка (ADR-0007: жёсткий запрет в коде, независимо от настроек
-/// и прав учётки записи). Не прочитан `objectSid` — тоже отказ: без него не понять, что это за группа.
-/// Группа, вложенная (на любой глубине) в привилегированную, тоже привилегированная: её участники получают
-/// права той группы. Вложенность — правилом `LDAP_MATCHING_RULE_IN_CHAIN`.
-pub(crate) async fn group_guard(ldap: &mut Ldap, dn: &str) -> Result<(), AdError> {
+/// Отказ: группа привилегированная, а операция меняет её саму или её состав (убрать участника, изменить,
+/// удалить). Текст — в каталоге переводов (`l10n/en.tsv`).
+pub const PRIVILEGED_GROUP_CHANGE: &str = "Группа привилегированная (администраторы, операторы, adminCount = 1) — Pult её не меняет и не удаляет. Это делает администратор домена.";
+
+/// Что за группа по DN — для жёсткого запрета (ADR-0007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GroupCheck {
+    Missing,
+    /// `objectSid` не прочитан: не понять, что это за группа.
+    NoSid,
+    /// По SID, `adminCount = 1`, имени или вложенности в такую группу.
+    Privileged,
+    Normal,
+}
+
+/// Привилегированная ли группа. Группа, вложенная (на любой глубине) в привилегированную, тоже
+/// привилегированная: её участники получают права той группы. Вложенность — правилом
+/// `LDAP_MATCHING_RULE_IN_CHAIN`.
+pub(crate) async fn check_group(ldap: &mut Ldap, dn: &str) -> Result<GroupCheck, AdError> {
     let attrs = vec!["objectSid", "adminCount", "sAMAccountName"];
     let res = ldap.search(dn, Scope::Base, "(objectClass=group)", attrs.clone()).await.map_err(to_ad)?;
     let entries = match res.success() {
@@ -111,11 +125,12 @@ pub(crate) async fn group_guard(ldap: &mut Ldap, dn: &str) -> Result<(), AdError
         Err(e) => return Err(to_ad(e)),
     };
     let Some(e) = entries.into_iter().next().map(SearchEntry::construct) else {
-        return Err(AdError::Ldap { rc: 32, text: format!("группа {dn} не найдена в AD") });
+        return Ok(GroupCheck::Missing);
     };
-    let group = privileged(&e).ok_or_else(|| AdError::Ldap { rc: 50, text: NO_SID.into() })?;
-    if group {
-        return Err(AdError::Ldap { rc: 50, text: PRIVILEGED_GROUP.into() });
+    match privileged(&e) {
+        None => return Ok(GroupCheck::NoSid),
+        Some(true) => return Ok(GroupCheck::Privileged),
+        Some(false) => {}
     }
     // Группы, в которые эта входит (через любые промежуточные).
     let filter = format!("(&(objectClass=group)(member:{IN_CHAIN}:={}))", crate::escape::filter_value(&e.dn));
@@ -126,12 +141,28 @@ pub(crate) async fn group_guard(ldap: &mut Ldap, dn: &str) -> Result<(), AdError
         .join(",");
     let (outer, _) =
         ldap.search(&base, Scope::Subtree, &filter, attrs).await.and_then(|r| r.success()).map_err(to_ad)?;
-    for o in outer.into_iter().map(SearchEntry::construct) {
-        if privileged(&o) != Some(false) {
-            return Err(AdError::Ldap { rc: 50, text: PRIVILEGED_GROUP.into() });
-        }
+    if outer.into_iter().map(SearchEntry::construct).any(|o| privileged(&o) != Some(false)) {
+        return Ok(GroupCheck::Privileged);
     }
-    Ok(())
+    Ok(GroupCheck::Normal)
+}
+
+/// Группа есть и не привилегированная — иначе ошибка (ADR-0007: жёсткий запрет в коде, независимо от настроек
+/// и прав учётки записи). Не прочитан `objectSid` — тоже отказ: без него не понять, что это за группа.
+pub(crate) async fn group_guard(ldap: &mut Ldap, dn: &str) -> Result<(), AdError> {
+    guard_with(ldap, dn, PRIVILEGED_GROUP).await
+}
+
+/// То же, с текстом отказа для привилегированной группы.
+pub(crate) async fn guard_with(ldap: &mut Ldap, dn: &str, privileged_text: &str) -> Result<(), AdError> {
+    match check_group(ldap, dn).await? {
+        GroupCheck::Missing => {
+            Err(AdError::Ldap { rc: 32, text: format!("группа {dn} не найдена в AD") })
+        }
+        GroupCheck::NoSid => Err(AdError::Ldap { rc: 50, text: NO_SID.into() }),
+        GroupCheck::Privileged => Err(AdError::Ldap { rc: 50, text: privileged_text.into() }),
+        GroupCheck::Normal => Ok(()),
+    }
 }
 
 /// `LDAP_MATCHING_RULE_IN_CHAIN`: членство через вложенные группы.
@@ -142,7 +173,7 @@ pub const NO_SID: &str =
     "У группы не прочитан objectSid — Pult не добавляет в неё учётки. Проверьте права учётки записи на чтение.";
 
 /// Привилегированная ли группа из записи поиска; `None` — нет `objectSid`.
-fn privileged(e: &SearchEntry) -> Option<bool> {
+pub(crate) fn privileged(e: &SearchEntry) -> Option<bool> {
     let sid = e
         .bin_attrs
         .get("objectSid")
@@ -534,7 +565,11 @@ impl DcPool {
                         )),
                         Change::RemoveFromGroup { group_dn } if !before.in_group(group_dn) => None,
                         Change::RemoveFromGroup { group_dn } => Some((
-                            (*group_dn).to_string(),
+                            {
+                                // Состав привилегированной группы Pult не меняет ни в какую сторону (ADR-0007).
+                                guard_with(&mut ldap, group_dn, PRIVILEGED_GROUP_CHANGE).await?;
+                                (*group_dn).to_string()
+                            },
                             // Значение — DN учётки в том виде, как его вернул AD: так `member` сравнивается точно.
                             vec![Mod::Delete(b"member".to_vec(), HashSet::from([before.dn.as_bytes().to_vec()]))],
                         )),

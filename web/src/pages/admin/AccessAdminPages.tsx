@@ -6,6 +6,8 @@ import {
   api,
   ok,
   type Extension,
+  type GroupOptions,
+  type NewGroupInput,
   type PrinterTable,
   type ResourceImportResult,
   type ResourceInput,
@@ -15,14 +17,44 @@ import {
   type RobotStatus,
 } from "../../api/client";
 import { formatDate } from "../../format";
-import { can, useMe } from "../../session";
+import { can, useMe, useModule } from "../../session";
 import { Badge, Button, Card, CopyButton, Dialog, Empty, ErrorBox, Field, Input, PageHeader, Select, Spinner } from "../../ui";
 import { dyn, type Tone } from "../helpdesk/helpdeskUtil";
 import { PersonPicker } from "../helpdesk/NewTicketPage";
 import { TicketLink } from "../helpdesk/parts";
 import { fullName } from "../phonebookUtil";
+import { NewGroupFields } from "../directory/GroupsPage";
+import { emptyGroup, useRetry } from "../helpdesk/directoryUtil";
 
 const KINDS = ["ad_group", "printer", "share", "application", "external", "manual"] as const;
+
+/** Создание новой группы ресурса: статус, отказ согласующего (ресурс можно включить вручную), «Повторить». */
+function NewGroupState({ r, opId }: { r: ResourceView; opId: string }) {
+  const { t } = useTranslation();
+  const me = useMe().data;
+  const qc = useQueryClient();
+  const retry = useRetry(opId);
+  const rejected = r.group_operation_approval === "rejected";
+  const canRetry = r.group_operation_status === "failed" && !rejected && (can(me, "directory.group.manage") || can(me, "directory.manage"));
+  return (
+    <div className="mt-1 text-xs">
+      {rejected ? (
+        <Badge tone="bad">{t("admin.access.newGroupRejected")}</Badge>
+      ) : (
+        <Badge tone={r.group_operation_status === "failed" ? "bad" : "accent"}>
+          {t("admin.access.newGroupState", { status: dyn(t, `directory.status.${r.group_operation_status ?? "queued"}`) })}
+        </Badge>
+      )}
+      {r.group_operation_error && !rejected && <span className="ml-2 text-bad">{r.group_operation_error}</span>}
+      {canRetry && (
+        <Button className="ml-2" variant="ghost" disabled={retry.isPending} onClick={() => retry.mutate(undefined, { onSettled: () => void qc.invalidateQueries({ queryKey: ["access-resources-admin"] }) })}>
+          {t("directory.retry")}
+        </Button>
+      )}
+      {retry.error && <ErrorBox error={retry.error} />}
+    </div>
+  );
+}
 /** Типы, у которых есть группа AD (у принтера и группы — обязательна). */
 const WITH_GROUP = ["ad_group", "printer", "share", "application"];
 const WITH_PATH = ["printer", "share"];
@@ -33,7 +65,12 @@ type Editing = { id: string | null; input: ResourceInput; ownerName: string };
 
 export function AccessResourcesPage() {
   const { t } = useTranslation();
-  const q = useQuery({ queryKey: ["access-resources-admin"], queryFn: () => ok<ResourceView[]>(api.GET("/api/admin/helpdesk/access/resources")) });
+  // Пока новая группа ресурса создаётся — опрос: ресурс включится сам.
+  const q = useQuery({
+    queryKey: ["access-resources-admin"],
+    queryFn: () => ok<ResourceView[]>(api.GET("/api/admin/helpdesk/access/resources")),
+    refetchInterval: (s) => (s.state.data?.some((r) => r.group_operation_status === "queued" || r.group_operation_status === "running") ? 3000 : false),
+  });
   const [edit, setEdit] = useState<Editing | null>(null);
   const [importing, setImporting] = useState(false);
   const blank: Editing = { id: null, ownerName: "", input: { kind: "ad_group", name: "", description: "", group_dn: "", owner_id: "", is_active: true } };
@@ -72,6 +109,7 @@ export function AccessResourcesPage() {
                       {r.extension_name && <span className="ml-2">{r.extension_name}</span>}
                     </div>
                     {r.warning && <div className="mt-1 text-xs text-bad">{r.warning}</div>}
+                    {r.group_operation_id && r.group_operation_status !== "done" && <NewGroupState r={r} opId={r.group_operation_id} />}
                   </td>
                   <td className="px-3 py-2">{r.owner_name ?? "—"}</td>
                   <td className="px-3 py-2 text-right">
@@ -142,12 +180,28 @@ function ResourceDialog({ edit, onClose }: { edit: Editing; onClose: () => void 
     retry: false,
   });
   const hooks = extensions.data?.filter((e) => e.manifest.webhook) ?? [];
+  // Новая группа AD вместе с ресурсом: только при создании ресурса «Группа AD».
+  const me = useMe().data;
+  const groupsOn = useModule("directory") && can(me, "directory.group.manage") && !edit.id;
+  const groupOptions = useQuery({
+    queryKey: ["group-options"],
+    queryFn: () => ok<GroupOptions>(api.GET("/api/directory/group-options")),
+    enabled: groupsOn && v.kind === "ad_group",
+    retry: false,
+  });
+  const canNewGroup = groupsOn && v.kind === "ad_group" && (groupOptions.data?.ous.length ?? 0) > 0;
+  const [newGroup, setNewGroup] = useState<NewGroupInput | null>(null);
+  const [ticket, setTicket] = useState("");
+  const ticketNumber = Number(ticket.trim());
+  const withNewGroup = canNewGroup && newGroup !== null;
   const save = useMutation({
     meta: { toast: t("common.saved") },
     mutationFn: () => {
-      const g = WITH_GROUP.includes(v.kind);
+      const g = WITH_GROUP.includes(v.kind) && !withNewGroup;
       const body: ResourceInput = {
         ...v,
+        new_group: withNewGroup ? { ...newGroup, name: newGroup.name.trim(), sam: newGroup.sam?.trim() ?? "" } : null,
+        ticket_number: withNewGroup && Number.isInteger(ticketNumber) && ticketNumber > 0 ? ticketNumber : null,
         group_dn: g ? v.group_dn?.trim() || null : null,
         path: WITH_PATH.includes(v.kind) ? v.path?.trim() || null : null,
         program: v.kind === "application" ? v.program?.trim() || null : null,
@@ -181,7 +235,22 @@ function ResourceDialog({ edit, onClose }: { edit: Editing; onClose: () => void 
         <Field label={t("admin.access.description")}>
           <Input value={v.description} maxLength={2000} onChange={(e) => setV({ ...v, description: e.target.value })} />
         </Field>
-        {WITH_GROUP.includes(v.kind) && (
+        {canNewGroup && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={newGroup !== null} onChange={(e) => setNewGroup(e.target.checked ? { ...emptyGroup, ou: groupOptions.data?.ous.length === 1 ? (groupOptions.data.ous[0] ?? "") : "", name: v.name.trim().slice(0, 64) } : null)} />
+            {t("admin.access.newGroup")}
+          </label>
+        )}
+        {withNewGroup && (
+          <div className="space-y-2 rounded-lg border border-line p-3">
+            <NewGroupFields v={newGroup} ous={groupOptions.data?.ous ?? []} onChange={setNewGroup} />
+            <Field label={t("groups.ticket")} hint={t("groups.ticketHint")}>
+              <Input inputMode="numeric" value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="1234" />
+            </Field>
+            <p className="text-xs text-muted">{t(groupOptions.data?.requires_approval ? "admin.access.newGroupApproval" : "admin.access.newGroupHint")}</p>
+          </div>
+        )}
+        {WITH_GROUP.includes(v.kind) && !withNewGroup && (
           <Field label={t("directory.groupDn")} hint={v.kind === "ad_group" || v.kind === "printer" ? t("admin.access.groupHint") : t("admin.access.groupOptional")}>
             <Input value={v.group_dn ?? ""} onChange={(e) => setV({ ...v, group_dn: e.target.value })} placeholder="CN=…,OU=Groups,DC=…" />
           </Field>
@@ -221,14 +290,16 @@ function ResourceDialog({ edit, onClose }: { edit: Editing; onClose: () => void 
             setOwnerName(name);
           }}
         />
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={v.is_active} onChange={(e) => setV({ ...v, is_active: e.target.checked })} />
-          {t("admin.access.active")}
-        </label>
+        {!withNewGroup && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={v.is_active} onChange={(e) => setV({ ...v, is_active: e.target.checked })} />
+            {t("admin.access.active")}
+          </label>
+        )}
         {save.error && <ErrorBox error={save.error} />}
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => save.mutate()} disabled={save.isPending || !v.name.trim() || !v.owner_id}>
+          <Button variant="primary" onClick={() => save.mutate()} disabled={save.isPending || !v.name.trim() || !v.owner_id || (withNewGroup && (!newGroup.ou || !newGroup.name.trim()))}>
             {t("common.save")}
           </Button>
         </div>

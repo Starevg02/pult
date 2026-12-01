@@ -16,6 +16,8 @@
 
 pub mod api;
 pub mod create;
+pub mod group_mirror;
+pub mod group_ops;
 pub mod groups;
 pub mod naming;
 pub mod ops;
@@ -75,6 +77,11 @@ pub mod perm {
         description: "Создавать учётки AD в разрешённых OU (по настройке — после согласования вторым человеком)",
         default_roles: &[ROLE_SUPERADMIN],
     };
+    pub const GROUP_MANAGE: Permission = Permission {
+        code: "directory.group.manage",
+        description: "Создавать, изменять (описание, владелец) и удалять группы AD в «OU для групп» (удаление — после согласования вторым человеком)",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
     pub const MANAGE: Permission = Permission {
         code: "directory.manage",
         description: "Настраивать запись в AD: учётку записи, разрешённые OU и группы",
@@ -93,6 +100,7 @@ pub fn permissions() -> Vec<Permission> {
         perm::EDIT,
         perm::FLAGS,
         perm::CREATE,
+        perm::GROUP_MANAGE,
         perm::MANAGE,
     ]
 }
@@ -127,6 +135,14 @@ where
             .routes(routes!(create::api::list_account_approvals))
             .routes(routes!(create::api::decide_account_creation))
             .routes(routes!(create::api::retry_account_creation))
+            .routes(routes!(group_mirror::api::ad_list_groups, group_ops::api::ad_create_group))
+            .routes(routes!(group_mirror::api::ad_get_group))
+            .routes(routes!(group_mirror::api::ad_refresh_groups))
+            .routes(routes!(group_mirror::api::ad_group_members))
+            .routes(routes!(group_mirror::api::list_principals))
+            .routes(routes!(group_ops::api::group_options))
+            .routes(routes!(group_ops::api::ad_update_group))
+            .routes(routes!(group_ops::api::ad_delete_group))
             .routes(routes!(profiles::list_profiles, profiles::create_profile))
             .routes(routes!(profiles::update_profile, profiles::delete_profile))
     }

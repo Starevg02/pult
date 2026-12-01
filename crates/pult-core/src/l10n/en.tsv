@@ -943,7 +943,6 @@ OU {} нет в AD.	OU {} does not exist in AD.
 Название профиля — от 1 до 200 символов.	The profile name must be 1 to 200 characters long.
 Не получилось составить логин: укажите фамилию и имя.	Could not build a login: enter the last and first name.
 Нет связи с контроллерами домена: попытки исчерпаны. Учётка {login} могла остаться созданной и отключённой — повторите операцию, она продолжится с места остановки.	No connection to the domain controllers and no attempts left. Account {login} may have been left created and disabled — retry the operation, it will continue where it stopped.
-Повторить можно только неудавшееся создание учётки.	Only a failed account creation can be retried.
 Повторное чтение из AD не подтвердило создание учётки.	Reading back from AD did not confirm that the account was created.
 Профиль с таким названием уже есть.	A profile with this name already exists.
 Пункт чек-листа «Создать учётку AD» не из этой заявки.	The “Create the AD account” checklist item is not from this ticket.
@@ -999,3 +998,75 @@ OU {} нет в AD.	OU {} does not exist in AD.
 не удалось прочитать objectGUID	could not read objectGUID
 не удалось сохранить ход создания: {e}	could not save the creation progress: {e}
 учётки, созданной этой операцией, нет по DN {}	the account created by this operation is not at DN {}
+OU для групп не заданы в настройках каталога — операции с группами недоступны.	Group OUs are not set in the directory settings — group operations are unavailable.
+В имени группы недопустимые символы.	The group name contains invalid characters.
+В описании недопустимые символы.	The description contains invalid characters.
+Владелец — DN учётки или группы из каталога AD.	The owner must be the DN of an account or group from the AD directory.
+Выполнение прервалось на середине. Проверьте группу {} в AD; создание можно повторить — оно продолжится с этой группой.	The run was interrupted midway. Check group {} in AD; the creation can be retried and will continue with this group.
+Группа {login} создана в AD ({dn}).	Group {login} was created in AD ({dn}).
+Группа {login} удалена из AD ({}). Полное описание группы сохранено в журнале аудита.	Group {login} was deleted from AD ({}). The full group description is kept in the audit log.
+Группа {login} уже была такой, AD не меняли.	Group {login} was already like that; AD was not changed.
+Группа {name} не создана: {}	Group {name} was not created: {}
+Группа {name} создана в AD, но операция не доведена ({}). Повторите операцию — она продолжится с этой группой.	Group {name} was created in AD, but the operation was not completed ({}). Retry the operation — it will continue with this group.
+Группа используется в Pult: {}. Сначала уберите её оттуда.	The group is used in Pult: {}. Remove it from there first.
+Группа не пустая: Pult удаляет только группы без участников. Сначала уберите всех участников.	The group is not empty: Pult deletes only groups without members. Remove all members first.
+Группа привилегированная (администраторы, операторы, adminCount = 1) — Pult её не меняет и не удаляет. Это делает администратор домена.	The group is privileged (administrators, operators, adminCount = 1) — Pult does not change or delete it. A domain administrator does this.
+Группа ресурса ещё не создана: ресурс включится сам, когда операция создания группы будет выполнена.	The resource's group has not been created yet: the resource will turn on by itself once the group creation operation is done.
+Группа с именем {} уже есть в домене.	A group named {} already exists in the domain.
+Группа — основная (primaryGroupID) для учёток: {list}. Pult её не удаляет.	The group is the primary group (primaryGroupID) of accounts: {list}. Pult does not delete it.
+Группа — основная (primaryGroupID) для учёток: {}. Pult её не удаляет.	The group is the primary group (primaryGroupID) of accounts: {}. Pult does not delete it.
+Группы нет в AD.	The group is not in AD.
+Группы создаются только в OU, не во встроенных контейнерах: {ou}	Groups are created only in OUs, not in built-in containers: {ou}
+Группы создаются только в «OU для групп» из настроек каталога.	Groups are created only in the “Group OUs” from the directory settings.
+Группы создаются, меняются и удаляются на странице «Группы AD».	Groups are created, changed and deleted on the “AD groups” page.
+Имя {} (sAMAccountName) уже занято в домене.	The name {} (sAMAccountName) is already taken in the domain.
+Имя группы до Windows 2000 (sAMAccountName) не может заканчиваться точкой.	The pre-Windows 2000 group name (sAMAccountName) cannot end with a dot.
+Имя группы до Windows 2000 (sAMAccountName) не может содержать " / \ [ ] : ; | = , + * ? < > @ и невидимые символы.	The pre-Windows 2000 group name (sAMAccountName) cannot contain " / \ [ ] : ; | = , + * ? < > @ or invisible characters.
+Имя группы до Windows 2000 (sAMAccountName) — от 1 до {MAX_SAM} символов.	The pre-Windows 2000 group name (sAMAccountName) must be 1 to {MAX_SAM} characters.
+Имя группы — от 1 до {MAX_CN} символов.	The group name must be 1 to {MAX_CN} characters.
+Менять и удалять через Pult можно только группы внутри «OU для групп».	Pult can change and delete only groups inside the “Group OUs”.
+Некому согласовать: право управлять группами есть только у вас. Выдайте его второму человеку (удаление группы согласуется всегда).	No one can approve: only you have the right to manage groups. Grant it to a second person (group deletion always requires approval).
+Новая группа — только для ресурса «Группа AD» и без DN существующей группы.	A new group is only for an “AD group” resource without the DN of an existing group.
+Новую группу можно создать только вместе с новым ресурсом.	A new group can be created only together with a new resource.
+Область группы — глобальная или локальная в домене.	The group scope must be global or domain local.
+Описание и владелец группы {login} изменены.	The description and owner of group {login} were changed.
+Описание — не длиннее {MAX_DESCRIPTION} символов.	The description must be at most {MAX_DESCRIPTION} characters.
+Повторить можно только неудавшееся создание учётки или группы.	Only a failed account or group creation can be retried.
+Ресурс «{}» запроса доступа	Access request resource “{}”
+Создавать, изменять (описание, владелец) и удалять группы AD в «OU для групп» (удаление — после согласования вторым человеком)	Create, change (description, owner) and delete AD groups in the “Group OUs” (deletion requires approval by a second person)
+Создание группы отклонено при согласовании.	The group creation was rejected during approval.
+Создание группы с таким именем уже запрошено и не завершено.	Creation of a group with this name has already been requested and is not finished.
+У группы не прочитан objectGUID.	The group's objectGUID could not be read.
+У запросившего больше нет права на эту операцию или группа вне разрешённой области.	The requester no longer has the right to this operation, or the group is outside the allowed area.
+Удаление группы отклонено при согласовании.	The group deletion was rejected during approval.
+Укажите OU, где создать группу.	Specify the OU where the group is to be created.
+Укажите сотрудника или учётку.	Specify an employee or an account.
+в группе {dn} слишком много участников	group {dn} has too many members
+группа после удаления всё ещё в AD	the group is still in AD after deletion
+изменение группы	group change
+имя группы {} или sAMAccountName {} уже занято	group name {} or sAMAccountName {} is already taken
+настройки каталога (разрешённые группы)	directory settings (allowed groups)
+не операция с группой	not a group operation
+неизвестная операция {}	unknown operation {}
+нет параметров изменения	no change parameters
+нет параметров удаления	no deletion parameters
+по DN {dn} уже другая группа (objectGUID не совпадает)	a different group is already at DN {dn} (objectGUID does not match)
+профиль учётки «{n}»	account profile “{n}”
+ресурс «{n}» запроса доступа	access request resource “{n}”
+создание группы	group creation
+удаление группы	group deletion
+AD вернул пустой состав группы, а в Pult у неё есть участники: возможно, у учётки нет права читать атрибут member. Откройте группу, чтобы перечитать состав, и проверьте права учётки.	AD returned an empty membership for the group, but Pult has members for it: the account may lack the right to read the member attribute. Open the group to re-read its membership and check the account rights.
+AD отклонил операцию (код LDAP {rc}).	AD rejected the operation (LDAP code {rc}).
+Владельца {owner} нет в AD.	Owner {owner} does not exist in AD.
+Владельца нет в AD.	The owner does not exist in AD.
+Владельцем группы не может быть привилегированная учётка или группа (adminCount = 1, администраторы домена и т. п.).	A privileged account or group (adminCount = 1, domain administrators and the like) cannot be the group owner.
+Выполнение прервалось на середине. Проверьте группу {} в AD и запросите операцию заново.	The run was interrupted midway. Check group {} in AD and request the operation again.
+Группа {name}: {}	Group {name}: {}
+Группа вне области каталога: её нет в «OU для групп» и среди разрешённых групп.	The group is outside the directory area: it is neither in the group OUs nor among the allowed groups.
+Изменение группы отклонено при согласовании.	The group change was rejected during approval.
+Контроллер домена недоступен или отклонил запрос. Подробности — в журнале сервера, обратитесь к администратору.	The domain controller is unavailable or rejected the request. Details are in the server log; contact the administrator.
+Нет связи с контроллерами домена.	No connection to the domain controllers.
+Операция ещё выполняется.	The operation is still running.
+Ошибка настройки подключения к AD.	AD connection settings error.
+Учётка записи не вошла в домен (код LDAP {rc}).	The write account could not sign in to the domain (LDAP code {rc}).
+незавершённые операции с составом группы: {ops}	pending group membership operations: {ops}

@@ -191,7 +191,7 @@ impl DcPool {
 }
 
 /// Постраничный поиск по всему поддереву.
-async fn read_all(
+pub(crate) async fn read_all(
     ldap: &mut Ldap,
     base: &str,
     filter: &str,

@@ -34,6 +34,7 @@ import { UserPage } from "./pages/people/UserPage";
 import { FeedPage } from "./pages/people/FeedPage";
 import { ApprovalsPage, MyAccessPage } from "./pages/access/AccessPages";
 import { DirectoryAdminPage } from "./pages/admin/DirectoryPages";
+import { GroupsPage } from "./pages/directory/GroupsPage";
 import { AccessResourcesPage, AccessRobotPage, PrintersPage } from "./pages/admin/AccessAdminPages";
 import { ComputersPage, DevicePage } from "./pages/remote/RemotePages";
 import { RemoteAdminPage } from "./pages/admin/RemoteAdminPage";
@@ -52,6 +53,7 @@ const PERMS: Record<string, string> = {
   "/reports": "helpdesk.reports",
   "/computers": "remote.device.view",
   "/computers/$id": "remote.device.view",
+  "/directory/groups": "directory.account.view",
 };
 const allowed = (perm: string, Page: () => React.ReactNode) =>
   function Allowed() {
@@ -132,6 +134,7 @@ const routeTree = rootRoute.addChildren([
   page("/reports", only("helpdesk", ReportsPage)),
   page("/computers", only("remote", ComputersPage)),
   page("/computers/$id", only("remote", DevicePage)),
+  page("/directory/groups", only("directory", GroupsPage)),
   page("/admin/sla", only("helpdesk", SlaAdminPage)),
   page("/admin/automation", only("helpdesk", AutomationAdminPage)),
   page("/admin/templates", only("helpdesk", TemplatesAdminPage)),

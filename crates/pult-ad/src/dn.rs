@@ -37,6 +37,15 @@ pub fn same_dn(a: &str, b: &str) -> bool {
     parts(a) == parts(b)
 }
 
+/// Разделитель частей в [`key`]: в DN его нет (управляющие символы AD экранирует как `\1F`).
+pub const KEY_SEP: char = '\u{1f}';
+
+/// Ключ DN для сравнения в SQL: части [`parts`] через [`KEY_SEP`]. Ключи равны ⇔ [`same_dn`]; объект внутри
+/// OU ⇔ его ключ длиннее и кончается на `KEY_SEP` + ключ OU (экранированная запятая не сойдёт за границу).
+pub fn key(dn: &str) -> String {
+    parts(dn).join(&KEY_SEP.to_string())
+}
+
 /// Встроенные контейнеры домена (ADR-0007): в них и под ними Pult объекты не создаёт, что бы ни было
 /// в настройках и в правах учётки записи. `CN=Users` и `CN=Computers` — контейнеры по умолчанию, а не OU:
 /// делегирование на них обычно шире, чем нужно, а групповые политики к ним не привязываются.
@@ -111,6 +120,17 @@ mod tests {
         assert!(!is_creation_ou("DC=corp,DC=local"), "корень домена — не OU");
         assert!(!is_creation_ou("CN=Staff,DC=corp,DC=local"), "контейнер — не OU");
         assert!(!is_creation_ou(""));
+    }
+
+    #[test]
+    fn keys() {
+        assert_eq!(key("CN=Kassa , OU=Groups,DC=X"), key("cn=kassa,ou=groups, dc=x"));
+        let ou = key("OU=Users,DC=x");
+        let inside = key("CN=a b,OU=Users,DC=x");
+        assert!(inside.len() > ou.len() && inside.ends_with(&format!("{KEY_SEP}{ou}")));
+        // `OU=Admins\,OU=Users` — одна OU в корне домена, не вложенная в `OU=Users`.
+        let tricky = key(r"CN=a,OU=Admins\,OU=Users,DC=x");
+        assert!(!tricky.ends_with(&format!("{KEY_SEP}{ou}")));
     }
 
     #[test]

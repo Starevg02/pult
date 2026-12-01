@@ -32,7 +32,10 @@ use pult_core::{
     rbac::ROLE_SUPERADMIN,
     settings,
 };
-use pult_directory::ops::{self, Kind, NewOperation, OperationView, Target};
+use pult_directory::{
+    group_ops,
+    ops::{self, Kind, NewOperation, OperationView, Target},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -106,6 +109,12 @@ pub struct ResourceView {
     pub owner_id: Uuid,
     pub owner_name: Option<String>,
     pub is_active: bool,
+    /// Ресурс заведён вместе с новой группой: операция `group.create`, её состояние, согласование и ошибка.
+    /// Ресурс включится сам, когда группа будет создана.
+    pub group_operation_id: Option<Uuid>,
+    pub group_operation_status: Option<String>,
+    pub group_operation_approval: Option<String>,
+    pub group_operation_error: Option<String>,
     /// Предупреждение администратору: группа не в «Группы, куда можно добавлять» — робот её не выдаст.
     #[sqlx(skip)]
     pub warning: Option<String>,
@@ -122,14 +131,18 @@ async fn with_warnings(core: &Core, mut v: Vec<ResourceView>) -> ApiResult<Vec<R
             let msg = "Группа не входит в «Группы, куда можно добавлять» (Настройки → Active Directory): робот и инженер не смогут выдать доступ, пока её не добавят.";
             r.warning = Some(l10n::tr(msg).into_owned());
         }
+        r.group_operation_error = r.group_operation_error.take().map(|e| l10n::tr(&e).into_owned());
     }
     Ok(v)
 }
 
 const RES_VIEW: &str = "SELECT r.id, r.kind, r.name, r.description, r.group_dn, r.path, r.program, r.extension_id,
         x.name AS extension_name, r.owner_id,
-        nullif(trim(concat_ws(' ', p.last_name, p.first_name)), '') AS owner_name, r.is_active
-   FROM access_resources r JOIN persons p ON p.id = r.owner_id LEFT JOIN extensions x ON x.id = r.extension_id";
+        nullif(trim(concat_ws(' ', p.last_name, p.first_name)), '') AS owner_name, r.is_active,
+        r.group_operation_id, go.status AS group_operation_status, go.approval AS group_operation_approval,
+        go.error AS group_operation_error
+   FROM access_resources r JOIN persons p ON p.id = r.owner_id LEFT JOIN extensions x ON x.id = r.extension_id
+   LEFT JOIN directory_operations go ON go.id = r.group_operation_id";
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ResourceInput {
@@ -147,6 +160,13 @@ pub struct ResourceInput {
     pub owner_id: Uuid,
     #[serde(default = "yes")]
     pub is_active: bool,
+    /// Только при создании ресурса `ad_group`: создать новую группу AD (операция `group.create`). Ресурс
+    /// заводится выключенным и включается, когда группа создана; `group_dn` не нужен.
+    #[serde(default)]
+    pub new_group: Option<pult_directory::group_ops::NewGroupInput>,
+    /// Заявка — основание создания группы (если в настройках каталога заявка обязательна).
+    #[serde(default)]
+    pub ticket_number: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -234,6 +254,17 @@ pub(crate) fn validated(b: ResourceInput) -> ApiResult<ResourceInput> {
         return Err(ApiError::bad_request("invalid_resource", "Название — от 1 до 200 символов."));
     }
     let group_dn = b.group_dn.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+    if b.new_group.is_some() && (b.kind != "ad_group" || group_dn.is_some()) {
+        return Err(ApiError::bad_request(
+            "invalid_resource",
+            "Новая группа — только для ресурса «Группа AD» и без DN существующей группы.",
+        ));
+    }
+    let group_dn = match &b.new_group {
+        // DN новой группы подставит создание; до него ресурс выключен.
+        Some(_) => Some("CN=pending".to_string()),
+        None => group_dn,
+    };
     if let Some(g) = &group_dn
         && !pult_directory::zones::is_dn(g)
     {
@@ -255,6 +286,7 @@ pub(crate) fn validated(b: ResourceInput) -> ApiResult<ResourceInput> {
     let program = if b.kind == "application" { text(b.program, 300) } else { None };
     let extension_id = if b.kind == "external" { b.extension_id } else { None };
     let description = b.description.trim().chars().take(2000).collect();
+    let group_dn = if b.new_group.is_some() { None } else { group_dn };
     Ok(ResourceInput { name, group_dn, description, path, program, extension_id, ..b })
 }
 
@@ -340,9 +372,29 @@ async fn create_resource(
     Json(b): Json<ResourceInput>,
 ) -> ApiResult<(StatusCode, Json<ResourceView>)> {
     user.require(&RESOURCES)?;
-    let b = validated(b)?;
+    let mut b = validated(b)?;
+    let Some(new_group) = b.new_group.take() else {
+        let mut tx = core.db.begin().await?;
+        let id = insert_resource(&mut tx, &user, &b, "form").await?;
+        tx.commit().await?;
+        return Ok((StatusCode::CREATED, Json(resource_view(&core, id).await?)));
+    };
+    // Ресурс с новой группой — одним шагом: операция `group.create` и ресурс, который ждёт её (выключен).
+    let g = group_ops::prepare_for_resource(&core, &user, &new_group, b.ticket_number).await?;
+    b.group_dn = Some(g.spec.dn.clone());
+    b.is_active = false;
     let mut tx = core.db.begin().await?;
+    let basis = format!("Ресурс «{}» запроса доступа", b.name);
+    let key = format!("resource:{}", Uuid::now_v7());
+    let op = group_ops::insert_create(&mut tx, &user, &g.settings, &g.spec, &key, &basis, g.ticket_id)
+        .await?
+        .ok_or_else(|| ApiError::internal("ключ операции занят"))?;
     let id = insert_resource(&mut tx, &user, &b, "form").await?;
+    sqlx::query("UPDATE access_resources SET group_operation_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(op)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(resource_view(&core, id).await?)))
 }
@@ -357,6 +409,12 @@ async fn update_resource(
     Json(b): Json<ResourceInput>,
 ) -> ApiResult<Json<ResourceView>> {
     user.require(&RESOURCES)?;
+    if b.new_group.is_some() {
+        return Err(ApiError::bad_request(
+            "invalid_resource",
+            "Новую группу можно создать только вместе с новым ресурсом.",
+        ));
+    }
     let b = validated(b)?;
     let c = notify::ctx(&core).await?;
     let lang = l10n::default_lang(&core.db).await;
@@ -369,9 +427,27 @@ async fn update_resource(
         .ok_or(ApiError::NotFound)?;
     check_owner(&mut tx, b.owner_id).await?;
     check_extension(&mut tx, b.extension_id).await?;
+    // Ресурс ждёт создания своей группы: включится сам после него. Сменили группу — связь с операцией снимается.
+    // Отклонённое или неудавшееся создание включать не мешает. DN сравниваются как в AD.
+    let same_group = match (&before.group_dn, &b.group_dn) {
+        (Some(x), Some(y)) => pult_directory::zones::same_dn(x, y),
+        (x, y) => x == y,
+    };
+    if before.group_operation_id.is_some()
+        && matches!(before.group_operation_status.as_deref(), Some("approval" | "queued" | "running"))
+        && same_group
+        && b.is_active
+        && !before.is_active
+    {
+        return Err(ApiError::bad_request(
+            "group_pending",
+            "Группа ресурса ещё не создана: ресурс включится сам, когда операция создания группы будет выполнена.",
+        ));
+    }
     sqlx::query(
         "UPDATE access_resources SET kind = $2, name = $3, description = $4, group_dn = $5, owner_id = $6, is_active = $7,
-                path = $8, program = $9, extension_id = $10
+                path = $8, program = $9, extension_id = $10,
+                group_operation_id = CASE WHEN $11 THEN group_operation_id END
           WHERE id = $1",
     )
     .bind(id)
@@ -384,6 +460,7 @@ async fn update_resource(
     .bind(&b.path)
     .bind(&b.program)
     .bind(b.extension_id)
+    .bind(same_group)
     .execute(&mut *tx)
     .await
     .map_err(unique_name)?;
@@ -1372,6 +1449,9 @@ fn outcome(v: &OperationView) -> String {
             "user.enable" => "включение учётки",
             "user.disable" => "отключение учётки",
             "user.create" => "создание учётки",
+            "group.create" => "создание группы",
+            "group.update" => "изменение группы",
+            "group.delete" => "удаление группы",
             _ => "сброс пароля",
         };
         let error = v.error.as_deref().unwrap_or("");
@@ -1413,6 +1493,16 @@ fn outcome(v: &OperationView) -> String {
             }
             text
         }
+        ("group.create", _) => {
+            let dn = v.created_dn.as_deref().unwrap_or(&v.target_dn);
+            format!("Группа {login} создана в AD ({dn}).")
+        }
+        ("group.update", true) => format!("Описание и владелец группы {login} изменены."),
+        ("group.update", false) => format!("Группа {login} уже была такой, AD не меняли."),
+        ("group.delete", _) => format!(
+            "Группа {login} удалена из AD ({}). Полное описание группы сохранено в журнале аудита.",
+            v.target_dn
+        ),
         _ => format!("Пароль учётки {login} сброшен, при входе нужно сменить. Временный пароль — у запросившего."),
     };
     format!("{text} Проверено повторным чтением из AD.")
@@ -1577,6 +1667,12 @@ mod tests {
         let text = outcome(&created);
         assert!(text.contains("Согласован логин i.ivanov") && text.contains("ближайшая синхронизация"), "{text}");
         assert!(outcome(&op("user.create", "failed", false)).contains("«создание учётки» для ivanov не выполнена"));
+        let mut g = op("group.create", "done", true);
+        g.target_dn = "CN=Kassa,OU=Groups,DC=x".into();
+        assert!(outcome(&g).contains("Группа ivanov создана в AD (CN=Kassa,OU=Groups,DC=x)"));
+        assert!(outcome(&op("group.update", "done", false)).contains("уже была такой"));
+        assert!(outcome(&op("group.delete", "failed", false)).contains("«удаление группы» для ivanov не выполнена"));
+        assert!(outcome(&op("group.delete", "done", true)).contains("журнале аудита"));
     }
 
     #[test]
@@ -1591,8 +1687,19 @@ mod tests {
             extension_id: Some(Uuid::nil()),
             owner_id: Uuid::nil(),
             is_active: true,
+            new_group: None,
+            ticket_number: None,
         };
         let ok = validated(base()).unwrap();
+        // Новая группа: без DN, только для «Группа AD».
+        let new_group = || Some(group_ops::NewGroupInput { name: "Касса".into(), ..Default::default() });
+        let g = validated(ResourceInput { group_dn: None, new_group: new_group(), ..base() }).unwrap();
+        assert!(g.group_dn.is_none() && g.new_group.is_some());
+        assert!(validated(ResourceInput { new_group: new_group(), ..base() }).is_err(), "и DN, и новая группа");
+        assert!(
+            validated(ResourceInput { kind: "share".into(), group_dn: None, new_group: new_group(), ..base() })
+                .is_err()
+        );
         assert_eq!(ok.name, "Бухгалтерия");
         assert!(ok.path.is_none() && ok.program.is_none() && ok.extension_id.is_none(), "лишние поля — не для группы");
         assert!(validated(ResourceInput { group_dn: None, ..base() }).is_err(), "группе нужен DN");

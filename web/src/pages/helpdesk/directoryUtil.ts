@@ -1,6 +1,6 @@
 // Каталог AD: коды операций, ключи переводов, нужные разрешения, тона состояний.
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, ok, type OperationKind, type OperationView } from "../../api/client";
+import { api, ok, type NewGroupInput, type OperationKind, type OperationView } from "../../api/client";
 import type { Tone } from "./helpdeskUtil";
 
 /** Код операции → ключ перевода (точка в ключе i18next — разделитель). */
@@ -14,6 +14,9 @@ export const KIND_KEY: Record<string, string> = {
   "user.update": "update",
   "user.set_flags": "setFlags",
   "user.create": "create",
+  "group.create": "groupCreate",
+  "group.update": "groupUpdate",
+  "group.delete": "groupDelete",
 };
 
 export const KIND_PERM: Record<OperationKind, string> = {
@@ -26,6 +29,9 @@ export const KIND_PERM: Record<OperationKind, string> = {
   "user.update": "directory.user.edit",
   "user.set_flags": "directory.user.flags",
   "user.create": "directory.user.create",
+  "group.create": "directory.group.manage",
+  "group.update": "directory.group.manage",
+  "group.delete": "directory.group.manage",
 };
 
 /** Группа по DN — для показа: первое CN (`CN=Бухгалтерия,OU=…` → «Бухгалтерия»). */
@@ -67,4 +73,16 @@ export function useRetry(id: string, number?: number) {
       if (number) void qc.invalidateQueries({ queryKey: ["directory-ops", number] });
     },
   });
+}
+
+/** Пустая форма новой группы AD. */
+export const emptyGroup: NewGroupInput = { ou: "", name: "", sam: "", category: "security", scope: "global", description: "", managed_by: "" };
+
+/** Символы, недопустимые в sAMAccountName группы. */
+const SAM_FORBIDDEN = /["/\\[\]:;|=,+*?<>@]/;
+
+/** sAMAccountName не указан, а имя для него не годится (запрещённые символы, точка в конце): нужно указать явно. */
+export function samNeeded(v: NewGroupInput): boolean {
+  const name = v.name.trim();
+  return !(v.sam ?? "").trim() && name !== "" && (SAM_FORBIDDEN.test(name) || name.endsWith("."));
 }

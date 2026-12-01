@@ -25,6 +25,11 @@ pub struct DirectorySettings {
     pub login_template: String,
     /// Создание учётки — только после согласования вторым человеком (по умолчанию да).
     pub create_requires_approval: bool,
+    /// OU групп (DN): в них (и во вложенных) создаются и удаляются группы (`group.*`), а группы внутри них
+    /// разрешены для изменения состава. Пусто — операции с группами недоступны.
+    pub group_ous: Vec<String>,
+    /// Создание группы — только после согласования (по умолчанию нет). Удаление — всегда через согласование.
+    pub group_create_requires_approval: bool,
 }
 
 impl Default for DirectorySettings {
@@ -38,6 +43,8 @@ impl Default for DirectorySettings {
             upn_suffixes: Vec::new(),
             login_template: String::new(),
             create_requires_approval: true,
+            group_ous: Vec::new(),
+            group_create_requires_approval: false,
         }
     }
 }
@@ -63,9 +70,32 @@ impl DirectorySettings {
         !pult_ad::dn::in_builtin_container(dn) && self.user_ous.iter().any(|ou| within(dn, ou))
     }
 
-    /// Группа из разрешённых; группы встроенных контейнеров — никогда.
+    /// Группа из разрешённых (в списке или внутри OU групп); группы встроенных контейнеров — никогда.
+    /// Привилегированные группы отсекает проверка по SID при записи.
     pub fn group_allowed(&self, dn: &str) -> bool {
-        !pult_ad::dn::in_builtin_container(dn) && self.groups.iter().any(|g| same_dn(g, dn))
+        !pult_ad::dn::in_builtin_container(dn) && (self.groups.iter().any(|g| same_dn(g, dn)) || self.in_group_ou(dn))
+    }
+
+    /// Группа из области каталога: внутри OU групп или явно разрешённая. Только такие группы Pult читает,
+    /// показывает и хранит в зеркале; состав — лишь у [`Self::group_allowed`] (и не привилегированных).
+    pub fn group_visible(&self, dn: &str) -> bool {
+        self.in_group_ou(dn) || self.groups.iter().any(|g| same_dn(g, dn))
+    }
+
+    /// Ключи области для SQL ([`pult_ad::dn::key`]): явно разрешённые группы и OU групп.
+    pub fn group_scope_keys(&self) -> (Vec<String>, Vec<String>) {
+        let keys = |v: &[String]| v.iter().map(|d| pult_ad::dn::key(d)).collect::<Vec<_>>();
+        (keys(&self.groups), keys(&self.group_ous))
+    }
+
+    /// Объект внутри OU групп (на любой глубине); встроенные контейнеры — никогда.
+    pub fn in_group_ou(&self, dn: &str) -> bool {
+        !pult_ad::dn::in_builtin_container(dn) && self.group_ous.iter().any(|ou| within(dn, ou))
+    }
+
+    /// Можно ли создать группу в этой OU: она из OU групп (или вложена в одну из них) и это OU.
+    pub fn group_create_allowed(&self, ou: &str) -> bool {
+        pult_ad::dn::is_creation_ou(ou) && self.group_ous.iter().any(|o| same_dn(o, ou) || within(ou, o))
     }
 
     /// Можно ли создать учётку в этой OU: она из разрешённых (или вложена в разрешённую) и это OU, а не
@@ -111,7 +141,7 @@ impl DirectorySettings {
             }
         }
         self.attributes = attrs;
-        for list in [&mut self.user_ous, &mut self.groups, &mut self.create_ous] {
+        for list in [&mut self.user_ous, &mut self.groups, &mut self.create_ous, &mut self.group_ous] {
             list.retain(|s| !s.trim().is_empty());
             for s in list.iter_mut() {
                 *s = s.trim().to_string();
@@ -124,6 +154,11 @@ impl DirectorySettings {
         for ou in &self.create_ous {
             if !pult_ad::dn::is_creation_ou(ou) {
                 return Err(format!("Учётки создаются только в OU, не во встроенных контейнерах: {ou}"));
+            }
+        }
+        for ou in &self.group_ous {
+            if !pult_ad::dn::is_creation_ou(ou) {
+                return Err(format!("Группы создаются только в OU, не во встроенных контейнерах: {ou}"));
             }
         }
         for dn in self.user_ous.iter().chain(&self.groups) {
@@ -241,9 +276,39 @@ mod tests {
         assert_eq!(DirectorySettings::default().template(), "{f}.{last}");
         for bad in [
             DirectorySettings { upn_suffixes: vec!["corp local".into()], ..Default::default() },
+            DirectorySettings { group_ous: vec!["CN=Users,DC=x".into()], ..Default::default() },
+            DirectorySettings { group_ous: vec!["CN=Groups,DC=x".into()], ..Default::default() },
             DirectorySettings { login_template: "{x}".into(), ..Default::default() },
         ] {
             assert!(bad.validate().is_err());
         }
+    }
+
+    #[test]
+    fn group_area() {
+        let d = DirectorySettings::default();
+        assert!(!d.group_create_requires_approval, "создание группы по умолчанию — без согласования");
+        assert!(!d.group_create_allowed("OU=Groups,DC=x"), "пусто — нельзя");
+        let s = DirectorySettings {
+            group_ous: vec!["OU=Groups,OU=Pult,DC=x".into()],
+            groups: vec!["CN=Buh,OU=Other,DC=x".into()],
+            ..Default::default()
+        }
+        .validate()
+        .unwrap();
+        assert!(s.group_create_allowed("OU=Groups,OU=Pult,DC=x"));
+        assert!(s.group_create_allowed("ou=Sales, ou=groups, ou=pult, dc=x"), "вложенная OU");
+        assert!(!s.group_create_allowed("OU=Pult,DC=x"), "родительская — нет");
+        assert!(s.in_group_ou("CN=Kassa,OU=Sales,OU=Groups,OU=Pult,DC=x"));
+        assert!(!s.in_group_ou("OU=Groups,OU=Pult,DC=x"), "сама OU — не группа внутри");
+        assert!(s.group_allowed("CN=Kassa,OU=Groups,OU=Pult,DC=x"), "группа в OU групп — для состава разрешена");
+        assert!(s.group_allowed("CN=Buh,OU=Other,DC=x"), "явный список работает как раньше");
+        assert!(!s.group_allowed("CN=Kassa,OU=Other,DC=x"));
+        // Встроенный контейнер не проходит, даже если его вписали в обход проверки.
+        let raw = DirectorySettings { group_ous: vec!["DC=x".into()], ..Default::default() };
+        assert!(!raw.group_allowed("CN=Domain Admins,CN=Users,DC=x"));
+        assert!(!raw.group_create_allowed("CN=Users,DC=x"));
+        let s: DirectorySettings = serde_json::from_value(serde_json::json!({"user_ous": []})).unwrap();
+        assert!(s.group_ous.is_empty() && !s.group_create_requires_approval, "старые настройки без полей");
     }
 }

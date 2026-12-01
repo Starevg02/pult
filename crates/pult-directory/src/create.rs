@@ -463,8 +463,12 @@ async fn prepare(core: &Core, grants: &Grants, inp: &NewUserInput) -> ApiResult<
     Ok((spec, adjusted, s))
 }
 
-/// Кто может согласовать: активные пользователи с правом создавать учётки (и суперадминистраторы), кроме `except`.
-async fn approvers(db: impl sqlx::PgExecutor<'_>, except: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+/// Кто может согласовать: активные пользователи с правом `p` (и суперадминистраторы), кроме `except`.
+pub(crate) async fn approvers(
+    db: impl sqlx::PgExecutor<'_>,
+    except: Uuid,
+    p: &pult_core::Permission,
+) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT DISTINCT u.id FROM users u
            JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id
@@ -473,7 +477,7 @@ async fn approvers(db: impl sqlx::PgExecutor<'_>, except: Uuid) -> Result<Vec<Uu
     )
     .bind(except)
     .bind(pult_core::rbac::ROLE_SUPERADMIN)
-    .bind(perm::CREATE.code)
+    .bind(p.code)
     .fetch_all(db)
     .await
 }
@@ -490,7 +494,8 @@ pub async fn preview(core: &Core, who: &CurrentUser, inp: &NewUserInput) -> ApiR
         });
     }
     let (spec, login_adjusted, s) = prepare(core, &who.grants, inp).await?;
-    let approver_missing = s.create_requires_approval && approvers(&core.db, who.user_id).await?.is_empty();
+    let approver_missing =
+        s.create_requires_approval && approvers(&core.db, who.user_id, &perm::CREATE).await?.is_empty();
     Ok(CreatePreview {
         display_name: spec.display(),
         dn: spec.dn,
@@ -624,7 +629,7 @@ pub async fn request(core: &Core, who: &CurrentUser, r: CreateUserRequest) -> Ap
         }
     }
     let mut tx = core.db.begin().await?;
-    let approvers = if needs_approval { approvers(&mut *tx, who.user_id).await? } else { Vec::new() };
+    let approvers = if needs_approval { approvers(&mut *tx, who.user_id, &perm::CREATE).await? } else { Vec::new() };
     if needs_approval && approvers.is_empty() {
         // Операция не должна молча висеть «на согласовании», которое некому дать.
         return Err(ApiError::bad_request("no_approver", NO_APPROVER));
@@ -691,9 +696,10 @@ async fn enqueue(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid, attem
     Ok(())
 }
 
-/// Решение по созданию учётки: согласовать (операция уходит в очередь) или отклонить. Решает второй человек с
-/// правом создавать учётки, не запросивший. Согласованные имена запоминаются (`params.create.approved`): если
-/// перед записью их придётся сменить, это попадёт в аудит и в заявку.
+/// Решение по операции на согласовании (создание учётки, создание и удаление группы): согласовать (операция
+/// уходит в очередь) или отклонить. Решает второй человек с правом на эту операцию, не запросивший.
+/// Согласованные имена учётки запоминаются (`params.create.approved`): если перед записью их придётся сменить,
+/// это попадёт в аудит и в заявку.
 pub async fn decide(
     core: &Core,
     who: &CurrentUser,
@@ -701,7 +707,9 @@ pub async fn decide(
     approve: bool,
     comment: Option<String>,
 ) -> ApiResult<OperationView> {
-    who.require(&perm::CREATE)?;
+    if !who.grants.has(&perm::CREATE) && !who.grants.has(&perm::GROUP_MANAGE) {
+        return Err(ApiError::Forbidden);
+    }
     let comment = comment.map(|c| c.trim().chars().take(2000).collect::<String>()).filter(|c| !c.is_empty());
     let mut tx = core.db.begin().await?;
     let row: Option<(String, String, Option<Uuid>, Option<Value>)> =
@@ -710,9 +718,11 @@ pub async fn decide(
             .fetch_optional(&mut *tx)
             .await?;
     let Some((kind, status, by, params)) = row else { return Err(ApiError::NotFound) };
-    if kind != Kind::Create.code() || status != "approval" {
+    let kind = Kind::parse(&kind).filter(|k| APPROVABLE.contains(k));
+    let Some(kind) = kind.filter(|_| status == "approval") else {
         return Err(ApiError::Conflict { current: json!(ops::view(&core.db, op).await?.localized()) });
-    }
+    };
+    who.require(kind.permission())?;
     if by == Some(who.user_id) {
         return Err(ApiError::bad_request("own_operation", "Свою операцию согласует другой человек."));
     }
@@ -720,9 +730,10 @@ pub async fn decide(
         sqlx::query(
             "UPDATE directory_operations SET status = 'queued', approval = 'approved', decided_by = $2,
                     decided_at = now(), decision_comment = $3,
-                    params = jsonb_set(params, '{create,approved}', jsonb_build_object(
-                        'login', params #>> '{create,login}', 'upn', params #>> '{create,upn}',
-                        'dn', params #>> '{create,dn}'))
+                    params = CASE WHEN kind = 'user.create' THEN jsonb_set(params, '{create,approved}',
+                        jsonb_build_object('login', params #>> '{create,login}', 'upn', params #>> '{create,upn}',
+                                           'dn', params #>> '{create,dn}'))
+                        ELSE params END
               WHERE id = $1",
         )
         .bind(op)
@@ -738,32 +749,44 @@ pub async fn decide(
         .bind(op)
         .bind(who.user_id)
         .bind(&comment)
-        .bind("Создание учётки отклонено при согласовании.")
+        .bind(match kind {
+            Kind::GroupCreate => "Создание группы отклонено при согласовании.",
+            Kind::GroupUpdate => "Изменение группы отклонено при согласовании.",
+            Kind::GroupDelete => "Удаление группы отклонено при согласовании.",
+            _ => "Создание учётки отклонено при согласовании.",
+        })
         .execute(&mut *tx)
         .await?;
     }
     // Отказ тоже проходит через задачу: итог попадёт в заявку тем же путём, что и результат выполнения.
     enqueue(&mut tx, op, 0).await?;
-    let login = params
-        .as_ref()
-        .and_then(|p| p.pointer("/create/login"))
-        .and_then(Value::as_str)
+    let login = ["/create/login", "/group/sam", "/group_target/sam"]
+        .iter()
+        .find_map(|p| params.as_ref().and_then(|v| v.pointer(p)).and_then(Value::as_str))
         .unwrap_or_default()
         .to_string();
     if let Some(by) = by {
-        pult_core::notify::notify(
-            &mut *tx,
-            by,
-            "directory.approval_decided",
-            json!({"title": login, "operation": op, "approved": approve}),
-        )
-        .await?;
+        let note = json!({"title": login, "operation": op, "approved": approve});
+        if kind == Kind::Create {
+            pult_core::notify::notify(&mut *tx, by, "directory.approval_decided", note).await?;
+        } else {
+            pult_core::notify::notify(&mut *tx, by, "directory.group_approval_decided", note).await?;
+        }
     }
     audit::record(
         &mut *tx,
         &who.actor,
         Entry::new(
-            if approve { "directory.user.create_approved" } else { "directory.user.create_rejected" },
+            match (kind, approve) {
+                (Kind::GroupCreate, true) => "directory.group.create_approved",
+                (Kind::GroupCreate, false) => "directory.group.create_rejected",
+                (Kind::GroupUpdate, true) => "directory.group.update_approved",
+                (Kind::GroupUpdate, false) => "directory.group.update_rejected",
+                (Kind::GroupDelete, true) => "directory.group.delete_approved",
+                (Kind::GroupDelete, false) => "directory.group.delete_rejected",
+                (_, true) => "directory.user.create_approved",
+                (_, false) => "directory.user.create_rejected",
+            },
             Source::Portal,
         )
         .object("directory_operation", op)
@@ -774,12 +797,16 @@ pub async fn decide(
     Ok(ops::view(&core.db, op).await?.localized())
 }
 
+/// Операции, которые ждут согласования.
+const APPROVABLE: [Kind; 4] = [Kind::Create, Kind::GroupCreate, Kind::GroupUpdate, Kind::GroupDelete];
+
 /// Вид, статус, согласование, автор и номер попытки операции.
 type RetryRow = (String, String, Option<String>, Option<Uuid>, i32);
 
-/// Повторить неудавшееся создание: операция снова в очереди и продолжит с места остановки — с учёткой, чей
-/// `objectGUID` запомнен. Если учётка ещё не создавалась, имена подбираются заново.
-/// Может запросивший или администратор каталога (`directory.manage`); выполняется с правами запросившего.
+/// Повторить неудавшееся создание учётки или группы: операция снова в очереди и продолжит с места остановки — с
+/// объектом, чей `objectGUID` запомнен. Если учётка ещё не создавалась, имена подбираются заново.
+/// Может запросивший или администратор каталога (`directory.manage`); создание группы — только с правом управлять
+/// группами (или каталогом). Выполняется с правами запросившего.
 pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<OperationView> {
     let mut tx = core.db.begin().await?;
     let row: Option<RetryRow> = sqlx::query_as(
@@ -792,8 +819,15 @@ pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Operat
     if by != Some(who.user_id) && !who.grants.has(&perm::MANAGE) {
         return Err(ApiError::Forbidden);
     }
-    if kind != Kind::Create.code() || status != "failed" || approval.as_deref() == Some("rejected") {
-        return Err(ApiError::bad_request("not_retryable", "Повторить можно только неудавшееся создание учётки."));
+    let kind = Kind::parse(&kind).filter(|k| matches!(k, Kind::Create | Kind::GroupCreate));
+    let Some(kind) = kind.filter(|_| status == "failed" && approval.as_deref() != Some("rejected")) else {
+        return Err(ApiError::bad_request(
+            "not_retryable",
+            "Повторить можно только неудавшееся создание учётки или группы.",
+        ));
+    };
+    if kind == Kind::GroupCreate && !who.grants.has(&perm::GROUP_MANAGE) && !who.grants.has(&perm::MANAGE) {
+        return Err(ApiError::Forbidden);
     }
     let attempt = attempt + 1;
     let requeue = "UPDATE directory_operations SET status = 'queued', error = NULL, verified = NULL, changed = NULL,
@@ -805,6 +839,12 @@ pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Operat
         Ok(_) => sp.commit().await?,
         Err(e) => match unique_violation(&e) {
             Some(c) if c == PERSON_ACTIVE => return Err(already_requested()),
+            Some(c) if crate::group_ops::is_group_unique(&c) => {
+                return Err(ApiError::bad_request(
+                    "already_requested",
+                    "Создание группы с таким именем уже запрошено и не завершено.",
+                ));
+            }
             // Запомненный DN уже занят другой выполняемой операцией (своей учётки по нему нет): имена — заново.
             Some(_) => {
                 sp.rollback().await?;
@@ -826,22 +866,34 @@ pub async fn retry(core: &Core, who: &CurrentUser, op: Uuid) -> ApiResult<Operat
     audit::record(
         &mut *tx,
         &who.actor,
-        Entry::new("directory.user.create_retry", Source::Portal)
-            .object("directory_operation", op)
-            .details(json!({"attempt": attempt})),
+        Entry::new(
+            if kind == Kind::GroupCreate { "directory.group.create_retry" } else { "directory.user.create_retry" },
+            Source::Portal,
+        )
+        .object("directory_operation", op)
+        .details(json!({"attempt": attempt})),
     )
     .await?;
     tx.commit().await?;
     ops::view(&core.db, op).await
 }
 
-/// Создания учёток, которые ждут согласования.
+/// Операции, которые ждут согласования: создания учёток (с правом создавать учётки), создания и удаления групп
+/// (с правом управлять группами).
 pub async fn pending(core: &Core, who: &CurrentUser) -> ApiResult<Vec<OperationView>> {
-    who.require(&perm::CREATE)?;
+    let (users, groups) = (who.grants.has(&perm::CREATE), who.grants.has(&perm::GROUP_MANAGE));
+    if !users && !groups {
+        return Err(ApiError::Forbidden);
+    }
     Ok(sqlx::query_as(&format!(
-        "{} WHERE o.status = 'approval' ORDER BY o.created_at LIMIT 200", // SAFE: константа VIEW_SQL
+        "{} WHERE o.status = 'approval'
+            AND ((o.kind = 'user.create' AND $1)
+                 OR (o.kind IN ('group.create', 'group.update', 'group.delete') AND $2))
+          ORDER BY o.created_at LIMIT 200", // SAFE: константа VIEW_SQL
         ops::VIEW_SQL
     ))
+    .bind(users)
+    .bind(groups)
     .fetch_all(&core.db)
     .await?)
 }
@@ -948,7 +1000,8 @@ fn failure_message(login: &str, f: &CreateFailure) -> String {
 /// захват — `UPDATE … WHERE status = 'queued'`, вторая доставка той же задачи ничего не сделает.
 pub(crate) async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Finished> {
     let claimed: Option<ClaimRow> = sqlx::query_as(&format!(
-        "UPDATE directory_operations o SET status = 'running' WHERE o.id = $1 AND o.status = 'queued' RETURNING {CLAIM}" // SAFE: константа CLAIM
+        "UPDATE directory_operations o SET status = 'running', started_at = now()
+          WHERE o.id = $1 AND o.status = 'queued' RETURNING {CLAIM}" // SAFE: константа CLAIM
     ))
     .bind(op)
     .fetch_optional(&core.db)
@@ -964,6 +1017,10 @@ pub(crate) async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiRes
             let Some(row) = row else { return Err(ApiError::NotFound) };
             if row.status != "running" {
                 return Ok(Finished { view: ops::view(&core.db, op).await?, fresh: false });
+            }
+            // Вторая доставка: прошлое выполнение могло ещё идти — его итог не трогаем до тайм-аута.
+            if !ops::running_expired(&core.db, op).await? {
+                return ops::still_running(core, op, last_attempt).await;
             }
             // Прошлое выполнение оборвалось на середине (остановился сервер): итог — «не выполнена»,
             // продолжить можно «Повторить».
@@ -1286,7 +1343,8 @@ pub async fn options(core: &Core, who: &CurrentUser) -> ApiResult<CreateOptions>
         Some(d) => ops::writer(&core.db, d.id).await?.is_some(),
         None => false,
     };
-    let approver_missing = s.create_requires_approval && approvers(&core.db, who.user_id).await?.is_empty();
+    let approver_missing =
+        s.create_requires_approval && approvers(&core.db, who.user_id, &perm::CREATE).await?.is_empty();
     Ok(CreateOptions {
         upn_suffixes: dom.as_ref().map(|d| s.upn_choices(&d.base_dn)).unwrap_or_default(),
         ldaps: dom.as_ref().is_some_and(|d| d.tls_mode == "ldaps"),
@@ -1343,7 +1401,7 @@ pub mod api {
         Ok((StatusCode::ACCEPTED, Json(op.localized())))
     }
 
-    /// Создания учёток, которые ждут согласования.
+    /// Операции, которые ждут согласования: создание учётки, создание и удаление группы.
     #[utoipa::path(get, path = "/api/directory/approvals", tag = "directory",
         responses((status = 200, body = Vec<OperationView>)))]
     pub(crate) async fn list_account_approvals(
@@ -1359,7 +1417,7 @@ pub mod api {
         pub comment: Option<String>,
     }
 
-    /// Согласовать или отклонить создание учётки.
+    /// Согласовать или отклонить операцию: создание учётки, создание или удаление группы.
     #[utoipa::path(post, path = "/api/directory/operations/{id}/decision", tag = "directory", params(("id" = Uuid, Path)),
         request_body = CreateDecision, responses((status = 200, body = OperationView), (status = 409, body = pult_core::error::ErrorBody)))]
     pub(crate) async fn decide_account_creation(
@@ -1371,7 +1429,7 @@ pub mod api {
         Ok(Json(super::decide(&core, &user, id, b.approve, b.comment).await?))
     }
 
-    /// Повторить неудавшееся создание учётки: продолжит с места остановки.
+    /// Повторить неудавшееся создание учётки или группы: продолжит с места остановки.
     #[utoipa::path(post, path = "/api/directory/operations/{id}/retry", tag = "directory", params(("id" = Uuid, Path)),
         responses((status = 202, body = OperationView)))]
     pub(crate) async fn retry_account_creation(

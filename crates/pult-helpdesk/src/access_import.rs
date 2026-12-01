@@ -190,6 +190,8 @@ async fn import_resources(
                 extension_id: None,
                 owner_id: b.owner_id,
                 is_active: true,
+                new_group: None,
+                ticket_number: None,
             })?;
             access::insert_resource(&mut tx, &user, &input, "csv").await?;
             created += 1;

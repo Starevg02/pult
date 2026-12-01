@@ -5,7 +5,8 @@
 //! bind, поиск по фильтру (в том числе постранично), поиск одной записи по DN, корневой DSE
 //! с `highestCommittedUSN`, запись (modify) учёткой записи: участник группы (добавить и убрать), `lockoutTime`,
 //! `userAccountControl`, `unicodePwd`, `pwdLastSet`, `accountExpires`, атрибуты карточки; создание учётки (add) в
-//! существующей OU с проверкой DN и `sAMAccountName`. У групп есть `objectSid` (и `adminCount` у привилегированных),
+//! существующей OU с проверкой DN и `sAMAccountName`; группы: создание (add), описание и владелец (modify), удаление
+//! (delete). У групп есть `objectGUID`, `objectSid`, `groupType` (и `adminCount` у привилегированных),
 //! группы можно вкладывать друг в друга (поиск `member:1.2.840.113556.1.4.1941:=` — только прямое членство).
 //! Служебная учётка чтения писать не может — как с делегированием в настоящем AD. Каталог можно менять во время
 //! теста (отключить учётку, отказать в установке пароля и т. п.).
@@ -81,6 +82,8 @@ pub struct FakeUser {
     pub dn_override: Option<String>,
     /// `lastLogonTimestamp` (FILETIME), 0 — входа не было (у созданной через add).
     pub last_logon: u64,
+    /// `primaryGroupID`: RID основной группы (513 — Domain Users).
+    pub primary_group: u32,
 }
 
 impl FakeUser {
@@ -104,6 +107,7 @@ impl FakeUser {
             extra: std::collections::BTreeMap::new(),
             dn_override: None,
             last_logon: NOW_FILETIME,
+            primary_group: 513,
         }
     }
 
@@ -157,6 +161,7 @@ impl FakeUser {
             ("lockoutTime".into(), s(&self.lockout.to_string())),
             ("pwdLastSet".into(), s(&self.pwd_last_set.to_string())),
             ("accountExpires".into(), s(&self.account_expires.to_string())),
+            ("primaryGroupID".into(), s(&self.primary_group.to_string())),
         ];
         if self.last_logon != 0 {
             a.push(("lastLogonTimestamp".into(), s(&self.last_logon.to_string())));
@@ -227,8 +232,57 @@ impl FakeComputer {
 }
 
 /// Каталог, общий для всех подделанных DC теста.
-/// Группа: имя и DN участников.
-type Group = (String, Vec<String>);
+/// Группа подделки.
+#[derive(Debug, Clone)]
+pub struct FakeGroup {
+    pub cn: String,
+    pub dn: String,
+    pub sam: String,
+    /// DN прямых участников.
+    pub members: Vec<String>,
+    /// RID в `objectSid`.
+    pub rid: u32,
+    /// SID из BUILTIN (S-1-5-32-…).
+    pub builtin: bool,
+    /// `adminCount = 1`.
+    pub privileged: bool,
+    /// `objectSid` не читается.
+    pub no_sid: bool,
+    pub group_type: i64,
+    pub description: Option<String>,
+    pub managed_by: Option<String>,
+}
+
+impl FakeGroup {
+    /// GUID в виде строки, как его покажет Pult.
+    pub fn guid_string(&self) -> String {
+        let g = self.guid();
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+        )
+    }
+
+    fn guid(&self) -> Vec<u8> {
+        let mut g = vec![0x6b; 16];
+        g[12..16].copy_from_slice(&self.rid.to_be_bytes());
+        g
+    }
+}
+
+/// `objectGUID` строкой, как его покажет Pult.
+fn guid_text(g: &[u8]) -> String {
+    if g.len() != 16 {
+        return String::new();
+    }
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+    )
+}
+
+/// Глобальная группа безопасности.
+const GLOBAL_SECURITY: i64 = -2_147_483_646;
 /// Запись каталога: DN и атрибуты.
 type Entry = (String, Vec<(String, Vec<Vec<u8>>)>);
 
@@ -237,18 +291,16 @@ type Entry = (String, Vec<(String, Vec<Vec<u8>>)>);
 struct Extra {
     /// OU (DN), кроме `OU=Users`.
     ous: Vec<String>,
-    /// RID группы по имени; нет — обычный (1100 + номер).
-    rids: Vec<(String, u32)>,
     /// Установка пароля отклоняется (как политикой домена).
     fail_password: bool,
-    /// Группы, у которых `objectSid` не читается (нет прав).
-    no_sid: Vec<String>,
+    /// Сколько групп создано (RID обычной группы — 1100 + номер).
+    groups_made: u32,
 }
 
 #[derive(Clone, Default)]
 pub struct Directory(
     Arc<Mutex<Vec<FakeUser>>>,
-    Arc<Mutex<Vec<Group>>>,
+    Arc<Mutex<Vec<FakeGroup>>>,
     Arc<Mutex<Vec<FakeComputer>>>,
     Arc<Mutex<Extra>>,
 );
@@ -277,6 +329,25 @@ fn parent_dn(dn: &str) -> Option<&str> {
     None
 }
 
+/// Значение первого RDN без экранирования: `CN=Отдел\, касса,OU=…` → `Отдел, касса`.
+fn unescape_rdn(dn: &str) -> String {
+    let first = parent_dn(dn).map_or(dn, |p| &dn[..dn.len() - p.len()]).trim_end().trim_end_matches(',');
+    let value = first.split_once('=').map_or(first, |(_, v)| v);
+    let mut out = String::new();
+    let mut esc = false;
+    for c in value.chars() {
+        if esc {
+            out.push(c);
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 const ENTRY_EXISTS: &str = "00000524: UpdErr: DSID-031A11E2, problem 6005 (ENTRY_EXISTS), data 0\0";
 const NO_OBJECT: &str = "0000208D: NameErr: DSID-0310028D, problem 2001 (NO_OBJECT)\0";
 
@@ -293,21 +364,88 @@ impl Directory {
     /// Привилегированная группа: `objectSid` с этим RID (512 — Domain Admins; 544 и др. — BUILTIN) и
     /// `adminCount = 1`.
     pub fn add_privileged_group(&self, cn: &str, rid: u32) {
-        self.1.lock().unwrap().push((cn.to_string(), Vec::new()));
-        self.3.lock().unwrap().rids.push((cn.to_string(), rid));
+        let mut g = self.new_group(cn, &Self::group_dn(cn), Vec::new());
+        g.rid = rid;
+        g.builtin = (544..=582).contains(&rid);
+        g.privileged = true;
+        self.1.lock().unwrap().push(g);
     }
 
     /// Группа, у которой не читается `objectSid` (как при урезанных правах на чтение).
     pub fn add_group_without_sid(&self, cn: &str) {
-        self.1.lock().unwrap().push((cn.to_string(), Vec::new()));
-        self.3.lock().unwrap().no_sid.push(cn.to_string());
+        let mut g = self.new_group(cn, &Self::group_dn(cn), Vec::new());
+        g.no_sid = true;
+        self.1.lock().unwrap().push(g);
     }
 
     /// Вложить группу `child` в группу `parent` (участник — DN группы).
     pub fn nest_group(&self, parent: &str, child: &str) {
         let mut groups = self.1.lock().unwrap();
-        let (_, members) = groups.iter_mut().find(|(n, _)| n == parent).expect("нет такой группы");
-        members.push(Self::group_dn(child));
+        let child = groups.iter().find(|g| g.cn == child).map_or_else(|| Self::group_dn(child), |g| g.dn.clone());
+        let g = groups.iter_mut().find(|g| g.cn == parent).expect("нет такой группы");
+        g.members.push(child);
+    }
+
+    /// Новая группа (ещё не в каталоге): обычный RID, глобальная группа безопасности.
+    fn new_group(&self, cn: &str, dn: &str, members: Vec<String>) -> FakeGroup {
+        let mut x = self.3.lock().unwrap();
+        let rid = 1100 + x.groups_made;
+        x.groups_made += 1;
+        FakeGroup {
+            cn: cn.to_string(),
+            dn: dn.to_string(),
+            sam: cn.to_string(),
+            members,
+            rid,
+            builtin: false,
+            privileged: false,
+            no_sid: false,
+            group_type: GLOBAL_SECURITY,
+            description: None,
+            managed_by: None,
+        }
+    }
+
+    /// Группа с участниками (по `sAMAccountName`) в OU `ou` (OU должна быть добавлена через [`Self::add_ou`]).
+    pub fn add_group_in(&self, cn: &str, ou: &str, members: &[&str]) -> String {
+        let dns = self.member_dns(members);
+        let dn = format!("CN={cn},{ou}");
+        let g = self.new_group(cn, &dn, dns);
+        self.1.lock().unwrap().push(g);
+        dn
+    }
+
+    /// Сделать группу основной (`primaryGroupID`) для учётки.
+    pub fn set_primary_group(&self, sam: &str, cn: &str) {
+        let rid = self.1.lock().unwrap().iter().find(|g| g.cn == cn).expect("нет такой группы").rid;
+        let mut users = self.0.lock().unwrap();
+        users.iter_mut().find(|u| u.sam == sam).expect("нет такой учётки").primary_group = rid;
+    }
+
+    /// Группа по имени (cn).
+    pub fn group(&self, cn: &str) -> Option<FakeGroup> {
+        self.1.lock().unwrap().iter().find(|g| g.cn.eq_ignore_ascii_case(cn)).cloned()
+    }
+
+    /// Все группы каталога.
+    pub fn groups(&self) -> Vec<FakeGroup> {
+        self.1.lock().unwrap().clone()
+    }
+
+    /// Удалить группу (как удалили бы её в AD).
+    pub fn remove_group(&self, cn: &str) {
+        self.1.lock().unwrap().retain(|g| !g.cn.eq_ignore_ascii_case(cn));
+    }
+
+    /// Сделать учётку привилегированной (`adminCount = 1`).
+    pub fn protect(&self, sam: &str) {
+        let mut users = self.0.lock().unwrap();
+        users.iter_mut().find(|u| u.sam.eq_ignore_ascii_case(sam)).expect("нет такой учётки").protected = true;
+    }
+
+    fn member_dns(&self, members: &[&str]) -> Vec<String> {
+        let users = self.0.lock().unwrap();
+        members.iter().filter_map(|m| users.iter().find(|u| u.sam == *m).map(FakeUser::dn)).collect()
     }
 
     /// Вход учёткой (как после первого входа сотрудника): появляется `lastLogonTimestamp`.
@@ -352,7 +490,8 @@ impl Directory {
             .find(|(n, _)| n.eq_ignore_ascii_case("objectClass"))
             .map(|(_, v)| v.iter().map(|x| String::from_utf8_lossy(x).to_lowercase()).collect())
             .unwrap_or_default();
-        if !classes.iter().any(|c| c == "user") {
+        let is_group = classes.iter().any(|c| c == "group");
+        if !is_group && !classes.iter().any(|c| c == "user") {
             return (LdapResultCode::UnwillingToPerform, "не поддерживается подделкой\0");
         }
         let Some(sam) = first("sAMAccountName") else {
@@ -362,15 +501,28 @@ impl Directory {
             return (LdapResultCode::NoSuchObject, NO_OBJECT);
         }
         let usn = self.next_usn();
-        let groups = self.1.lock().unwrap().iter().map(|(cn, _)| cn.clone()).collect::<Vec<_>>();
-        let mut users = self.0.lock().unwrap();
-        if users.iter().any(|u| u.dn().eq_ignore_ascii_case(dn))
-            || groups.iter().any(|cn| Self::group_dn(cn).eq_ignore_ascii_case(dn))
-            || users.iter().any(|u| u.sam.eq_ignore_ascii_case(&sam))
-            || groups.iter().any(|cn| cn.eq_ignore_ascii_case(&sam))
-        {
+        let groups = self.groups();
+        let taken = {
+            let users = self.0.lock().unwrap();
+            users.iter().any(|u| u.dn().eq_ignore_ascii_case(dn))
+                || groups.iter().any(|g| g.dn.eq_ignore_ascii_case(dn))
+                || users.iter().any(|u| u.sam.eq_ignore_ascii_case(&sam))
+                || groups.iter().any(|g| g.sam.eq_ignore_ascii_case(&sam))
+        };
+        if taken {
             return (LdapResultCode::EntryAlreadyExists, ENTRY_EXISTS);
         }
+        if is_group {
+            let cn = unescape_rdn(dn);
+            let mut g = self.new_group(&cn, dn, Vec::new());
+            g.sam = sam;
+            g.group_type = first("groupType").and_then(|v| v.parse().ok()).unwrap_or(GLOBAL_SECURITY);
+            g.description = first("description");
+            g.managed_by = first("managedBy");
+            self.1.lock().unwrap().push(g);
+            return (LdapResultCode::Success, "");
+        }
+        let mut users = self.0.lock().unwrap();
         let seed = users.iter().map(|u| u.guid_seed).max().unwrap_or(0).wrapping_add(1);
         let mut u = FakeUser::person(&sam, "", "", seed);
         u.given = first("givenName");
@@ -397,9 +549,9 @@ impl Directory {
 
     /// Группа безопасности с участниками (по `sAMAccountName`).
     pub fn add_group(&self, cn: &str, members: &[&str]) {
-        let users = self.0.lock().unwrap();
-        let dns = members.iter().filter_map(|m| users.iter().find(|u| u.sam == *m).map(FakeUser::dn)).collect();
-        self.1.lock().unwrap().push((cn.to_string(), dns));
+        let dns = self.member_dns(members);
+        let g = self.new_group(cn, &Self::group_dn(cn), dns);
+        self.1.lock().unwrap().push(g);
     }
 
     pub fn add_computer(&self, c: FakeComputer) {
@@ -422,7 +574,7 @@ impl Directory {
 
     /// Участники группы (DN).
     pub fn members(&self, cn: &str) -> Vec<String> {
-        self.1.lock().unwrap().iter().find(|(n, _)| n == cn).map(|(_, m)| m.clone()).unwrap_or_default()
+        self.1.lock().unwrap().iter().find(|g| g.cn == cn).map(|g| g.members.clone()).unwrap_or_default()
     }
 
     /// DN группы подделки.
@@ -439,8 +591,8 @@ impl Directory {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, m)| m.iter().any(|x| x.eq_ignore_ascii_case(&dn)))
-            .map(|(cn, _)| Self::group_dn(cn).into_bytes())
+            .filter(|g| g.members.iter().any(|x| x.eq_ignore_ascii_case(&dn)))
+            .map(|g| g.dn.clone().into_bytes())
             .collect();
         if !member_of.is_empty() {
             a.push(("memberOf".into(), member_of));
@@ -451,16 +603,23 @@ impl Directory {
     /// Изменение записи учёткой записи. Ответ — код LDAP и текст.
     fn modify(&self, m: &LdapModifyRequest) -> (LdapResultCode, &'static str) {
         let value = |c: &ldap3_proto::proto::LdapModify| c.modification.vals.first().cloned().unwrap_or_default();
-        if let Some(cn) = self
-            .group_entries()
-            .iter()
-            .find(|(dn, _)| dn.eq_ignore_ascii_case(&m.dn))
-            .map(|(_, a)| String::from_utf8_lossy(&a.iter().find(|(n, _)| n == "cn").unwrap().1[0]).to_string())
-        {
-            let mut groups = self.1.lock().unwrap();
-            let (_, members) = groups.iter_mut().find(|(n, _)| *n == cn).unwrap();
+        let mut groups = self.1.lock().unwrap();
+        if let Some(g) = groups.iter_mut().find(|g| g.dn.eq_ignore_ascii_case(&m.dn)) {
             for c in &m.changes {
-                if !c.modification.atype.eq_ignore_ascii_case("member") {
+                let atype = c.modification.atype.as_str();
+                if atype.eq_ignore_ascii_case("description") || atype.eq_ignore_ascii_case("managedBy") {
+                    let v = (c.operation == LdapModifyType::Replace)
+                        .then(|| String::from_utf8_lossy(&value(c)).to_string())
+                        .filter(|v| !v.is_empty());
+                    if atype.eq_ignore_ascii_case("description") {
+                        g.description = v;
+                    } else {
+                        g.managed_by = v;
+                    }
+                    continue;
+                }
+                let members = &mut g.members;
+                if !atype.eq_ignore_ascii_case("member") {
                     return (LdapResultCode::UnwillingToPerform, "не поддерживается подделкой\0");
                 }
                 if c.operation == LdapModifyType::Delete {
@@ -493,6 +652,7 @@ impl Directory {
             }
             return (LdapResultCode::Success, "");
         }
+        drop(groups);
         if self.3.lock().unwrap().fail_password
             && m.changes.iter().any(|c| c.modification.atype.eq_ignore_ascii_case("unicodePwd"))
         {
@@ -558,38 +718,56 @@ impl Directory {
 
     fn group_entries(&self) -> Vec<Entry> {
         let s = |v: &str| vec![v.as_bytes().to_vec()];
-        let (rids, no_sid) = {
-            let x = self.3.lock().unwrap();
-            (x.rids.clone(), x.no_sid.clone())
-        };
         self.1
             .lock()
             .unwrap()
             .iter()
-            .enumerate()
-            .map(|(i, (cn, members))| {
-                let dn = Self::group_dn(cn);
-                let rid = rids.iter().find(|(n, _)| n == cn).map(|(_, r)| *r);
-                let object_sid = match rid {
-                    Some(r) => sid((544..=582).contains(&r), r),
-                    None => sid(false, 1100 + u32::try_from(i).unwrap()),
-                };
+            .map(|g| {
                 let mut attrs = vec![
                     ("objectClass".into(), vec![b"top".to_vec(), b"group".to_vec()]),
                     ("objectCategory".into(), s("group")),
-                    ("cn".into(), s(cn)),
-                    ("sAMAccountName".into(), s(cn)),
-                    ("member".into(), members.iter().map(|m| m.as_bytes().to_vec()).collect()),
+                    ("objectGUID".into(), vec![g.guid()]),
+                    ("distinguishedName".into(), s(&g.dn)),
+                    ("cn".into(), s(&g.cn)),
+                    ("sAMAccountName".into(), s(&g.sam)),
+                    ("groupType".into(), s(&g.group_type.to_string())),
+                    ("member".into(), g.members.iter().map(|m| m.as_bytes().to_vec()).collect()),
                 ];
-                if !no_sid.contains(cn) {
-                    attrs.push(("objectSid".into(), vec![object_sid]));
+                if !g.no_sid {
+                    attrs.push(("objectSid".into(), vec![sid(g.builtin, g.rid)]));
                 }
-                if rid.is_some() {
+                if g.privileged {
                     attrs.push(("adminCount".into(), s("1")));
                 }
-                (dn, attrs)
+                if let Some(d) = &g.description {
+                    attrs.push(("description".into(), s(d)));
+                }
+                if let Some(m) = &g.managed_by {
+                    attrs.push(("managedBy".into(), s(m)));
+                }
+                (g.dn.clone(), attrs)
             })
             .collect()
+    }
+
+    /// Удаление объекта учёткой записи (delete). Как AD: удаляется и непустая группа; ссылки на неё в
+    /// `member` других групп исчезают.
+    fn delete_entry(&self, dn: &str) -> (LdapResultCode, &'static str) {
+        let mut groups = self.1.lock().unwrap();
+        if let Some(i) = groups.iter().position(|g| g.dn.eq_ignore_ascii_case(dn)) {
+            groups.remove(i);
+            for g in groups.iter_mut() {
+                g.members.retain(|m| !m.eq_ignore_ascii_case(dn));
+            }
+            return (LdapResultCode::Success, "");
+        }
+        drop(groups);
+        let mut users = self.0.lock().unwrap();
+        if let Some(i) = users.iter().position(|u| u.dn().eq_ignore_ascii_case(dn)) {
+            users.remove(i);
+            return (LdapResultCode::Success, "");
+        }
+        (LdapResultCode::NoSuchObject, NO_OBJECT)
     }
 
     fn highest_usn(&self) -> u64 {
@@ -706,8 +884,10 @@ pub struct Stats {
     pub user_binds: AtomicUsize,
     /// Выполненные (успешные) modify — для проверки, что повтор задачи не пишет второй раз.
     pub modifies: AtomicUsize,
-    /// Выполненные (успешные) add — созданные учётки.
+    /// Выполненные (успешные) add — созданные учётки и группы.
     pub adds: AtomicUsize,
+    /// Выполненные (успешные) delete.
+    pub deletes: AtomicUsize,
 }
 
 /// Поддельный DC на 127.0.0.1 со случайным портом.
@@ -803,6 +983,20 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
                 }
                 vec![LdapMsg { msgid: id, op: LdapOp::AddResponse(result(code, text)), ctrl: vec![] }]
             }
+            LdapOp::DelRequest(dn) => {
+                let (code, text) = if writer_bound {
+                    dir.delete_entry(&dn)
+                } else {
+                    (
+                        LdapResultCode::InsufficentAccessRights,
+                        "00002098: SecErr: DSID-03150F94, problem 4003 (INSUFF_ACCESS_RIGHTS), data 0\0",
+                    )
+                };
+                if code == LdapResultCode::Success {
+                    st.deletes.fetch_add(1, Ordering::Relaxed);
+                }
+                vec![LdapMsg { msgid: id, op: LdapOp::DelResponse(result(code, text)), ctrl: vec![] }]
+            }
             LdapOp::SearchRequest(s) if s.base.is_empty() && s.scope == LdapSearchScope::Base => vec![
                 entry(
                     id,
@@ -825,13 +1019,20 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
                         ("maxPwdAge".into(), vec![format!("-{}", MAX_PWD_AGE_DAYS * 86_400 * 10_000_000).into_bytes()]),
                     ],
                 );
-                let found = users
-                    .iter()
-                    .find(|u| u.dn().eq_ignore_ascii_case(&s.base))
-                    .map(|u| dir.user_entry(u))
-                    .or_else(|| dir.group_entries().into_iter().find(|(dn, _)| dn.eq_ignore_ascii_case(&s.base)))
-                    .or_else(|| dir.ou_entry(&s.base))
-                    .or_else(|| s.base.eq_ignore_ascii_case(BASE_DN).then_some(domain));
+                // `<GUID=…>` — поиск объекта по objectGUID, как в AD.
+                let by_guid = s.base.strip_prefix("<GUID=").and_then(|g| g.strip_suffix('>')).map(str::to_lowercase);
+                let found = match by_guid {
+                    Some(g) => users.iter().map(|u| dir.user_entry(u)).chain(dir.group_entries()).find(|(_, a)| {
+                        a.iter().any(|(k, v)| k == "objectGUID" && v.first().is_some_and(|b| guid_text(b) == g))
+                    }),
+                    None => users
+                        .iter()
+                        .find(|u| u.dn().eq_ignore_ascii_case(&s.base))
+                        .map(|u| dir.user_entry(u))
+                        .or_else(|| dir.group_entries().into_iter().find(|(dn, _)| dn.eq_ignore_ascii_case(&s.base)))
+                        .or_else(|| dir.ou_entry(&s.base))
+                        .or_else(|| s.base.eq_ignore_ascii_case(BASE_DN).then_some(domain)),
+                };
                 match found {
                     Some((dn, a)) if matches(&s.filter, &a) => {
                         vec![entry(id, dn, a), done(id, LdapResultCode::Success, "", vec![])]
@@ -852,7 +1053,15 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
                     .filter(|(_, a)| matches(&s.filter, a))
                     .map(|(dn, a)| entry(id, dn, a))
                     .collect();
-                out.push(done(id, LdapResultCode::Success, "", vec![]));
+                // Постраничный запрос — одной страницей.
+                let ctrl = msg
+                    .ctrl
+                    .iter()
+                    .any(|c| matches!(c, LdapControl::SimplePagedResults { .. }))
+                    .then(|| LdapControl::SimplePagedResults { size: 0, cookie: Vec::new() })
+                    .into_iter()
+                    .collect();
+                out.push(done(id, LdapResultCode::Success, "", ctrl));
                 out
             }
             LdapOp::SearchRequest(s) => {

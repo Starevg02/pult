@@ -99,6 +99,36 @@ automatically.
   форматирования (смена направления текста и т. п.).
 - Почтовый ящик не создаётся — только UPN.
 
+**Группы AD** (ADR-0007, этап 3)
+
+- Операции `group.create`, `group.update` (описание и владелец) и `group.delete`, разрешение
+  `directory.group.manage` (по умолчанию — суперадминистратор). Новая страница «Группы AD»: группы из зеркала
+  каталога, карточка группы с участниками (поиск, страницы), «Добавить участника» и «Убрать». Только группы области
+  (OU для групп и разрешённые): остальные не показываются и не читаются (403); состав привилегированных не
+  показывается и не хранится. Список сам перечитывается из AD, если зеркало пустое или старше 10 минут, «Обновить
+  из AD» — с правом управлять группами и не чаще раза в 30 секунд; группа с участниками — не чаще раза в минуту.
+- «Настройки → Active Directory: изменения → Группы AD»: OU для групп (пусто — операции с группами недоступны;
+  встроенные контейнеры не допускаются; любая группа из этих OU разрешена для добавления и удаления участников —
+  держите там только группы Pult) и «Создание группы — после согласования» (по умолчанию выключено; она же — для
+  смены владельца).
+- Создание: группа безопасности или рассылки, глобальная или локальная в домене; имя до 64 символов,
+  `sAMAccountName` до 256, оба уникальны по домену, без невидимых символов; владелец — учётка или группа из каталога,
+  не привилегированная (проверка при запросе и перед записью). Повтор после сбоя продолжает с той же группой
+  (`objectGUID`, а если он не запомнен — по DN, `sAMAccountName` и типу) и вторую не создаёт; после записи —
+  точечное обновление зеркала. Вторая доставка задачи не трогает выполняющуюся операцию 5 минут; прерванное
+  удаление закрывается по `objectGUID`.
+- Удаление — только пустой группы, не основной (`primaryGroupID`) ни для одной учётки и без ссылок из ресурсов
+  доступа, профилей учётки, настроек и незавершённых операций состава (отказ со списком ссылок; пустота
+  сверяется с зеркалом); всегда после согласования вторым человеком;
+  в аудите — полное описание группы. Изменение — с аудитом «было/стало». Некому согласовать — понятный отказ.
+- «Ресурсы доступа»: ресурс «Группа AD» можно завести вместе с новой группой — ресурс выключен и включается сам,
+  когда группа создана; состояние видно в списке, «Повторить» — у неудавшегося; при отказе ресурс включается
+  вручную.
+- Привилегированные группы (по SID, `adminCount = 1`, вложенные) не меняются и не удаляются, их состав не меняется —
+  теперь и для «Убрать из группы».
+- Новая таблица-зеркало групп и их участников; миграция `20261207000000_directory_groups`. Учётке записи нужны
+  права на OU для групп — см. `docs/directory.md`.
+
 ### English
 
 **Access robot: granting and revoking access** (ADR-0008, stage R1)
@@ -188,6 +218,36 @@ automatically.
   direction overrides and the like) are not allowed in names.
 - No mailbox is created — only the UPN.
 
+**AD groups** (ADR-0007, stage 3)
+
+- Operations `group.create`, `group.update` (description and owner) and `group.delete`, permission
+  `directory.group.manage` (superadmin by default). New "AD groups" page: groups from the directory mirror, a group
+  card with members (search, pages), "Add member" and "Remove". Only groups of the area (group OUs and allowed
+  groups): others are neither shown nor read (403); membership of privileged groups is neither shown nor stored.
+  The list re-reads AD by itself when the mirror is empty or older than 10 minutes, "Refresh from AD" needs the right
+  to manage groups and runs at most every 30 seconds; a group with members is read at most once a minute.
+- "Settings → Active Directory: changes → AD groups": group OUs (empty — group operations are unavailable; built-in
+  containers are not allowed; any group in these OUs is allowed for adding and removing members — keep only Pult
+  groups there) and "Group creation requires approval" (off by default; it also covers owner changes).
+- Creation: security or distribution group, global or domain local; name up to 64 characters, `sAMAccountName` up to
+  256, both unique in the domain, no invisible characters; the owner is a non-privileged account or group from the
+  directory (checked on request and before writing). A retry after a failure continues with the same group
+  (`objectGUID`, or by DN, `sAMAccountName` and type if it was not saved) and creates no second one; after writing,
+  the mirror is updated at once. A second delivery of the job leaves a running operation alone for 5 minutes; an
+  interrupted deletion is closed by `objectGUID`.
+- Deletion: only an empty group that is not the primary group (`primaryGroupID`) of any account and is not
+  referenced by access resources, account profiles, settings or pending membership operations (refused with the
+  list of references; emptiness is checked against the mirror); always after
+  approval by a second person; the full group description goes to the audit log. Changes are audited with
+  before/after. If there is no one to approve, the request is refused with a clear message.
+- "Access resources": an "AD group" resource can be created together with a new group — the resource is inactive
+  and turns on by itself once the group is created; the state is shown in the list, a failed one has "Retry"; if
+  rejected, the resource can be turned on manually.
+- Privileged groups (by SID, `adminCount = 1`, nested) are never changed or deleted, and their membership is never
+  changed — now also for "Remove from group".
+- New mirror table of groups and their members; migration `20261207000000_directory_groups`. The write account needs
+  rights on the group OUs — see `docs/directory.md`.
+
 ### 中文
 
 **执行机器人：授予和收回访问**（ADR-0008，阶段 R1）
@@ -257,6 +317,26 @@ automatically.
   识别的特权组、嵌套在特权组中的组以及无法读取 `objectSid` 的组——包括“添加到组”操作。姓名中不允许不可见的格式
   字符（文本方向控制等）。
 - 不创建邮箱——仅设置 UPN。
+
+**AD 组**（ADR-0007，第 3 阶段）
+
+- 操作 `group.create`、`group.update`（描述和所有者）和 `group.delete`，权限 `directory.group.manage`（默认授予
+  超级管理员）。新增“AD 组”页面：来自目录镜像的组、带成员列表（搜索、分页）的组卡片、“添加成员”和“移除”；
+  仅显示范围内的组（组 OU 和允许的组）：其他组不显示也不读取（403）；特权组的成员不显示也不存储。镜像为空或超过
+  10 分钟时列表自动从 AD 重新读取，“从 AD 刷新”需要组管理权限且每 30 秒最多一次；带成员的组每分钟最多读取一次。
+- “设置 → Active Directory：更改 → AD 组”：组 OU（留空则组操作不可用；不允许内置容器；这些 OU 中的组允许添加和
+  移除成员——此处只放 Pult 管理的组）以及“创建组前须经审批”（默认关闭；也适用于所有者变更）。
+- 创建：安全组或通讯组，全局或本地域；名称最多 64 个字符，`sAMAccountName` 最多 256 个字符，两者在域内唯一，
+  不允许不可见字符；所有者为目录中的非特权账户或组（请求时和写入前检查）。失败后重试会继续使用同一个组
+  （`objectGUID`；未保存时按 DN、`sAMAccountName` 和类型识别），不会创建第二个组；写入后立即更新镜像。任务重复
+  投递时 5 分钟内不改动正在执行的操作；中断的删除按 `objectGUID` 结束。
+- 删除：仅限空组，且该组不是任何账户的主要组（`primaryGroupID`），也未被访问资源、账户配置文件、设置或未完成的
+  成员操作引用（拒绝时列出引用；空组状态与镜像核对）；始终需要第二人审批；审计日志中记录组的完整描述。修改会记录前后对比。无人可审批时给出明确拒绝。
+- “访问资源”：可以在创建“AD 组”资源的同时创建新组——资源处于停用状态，组创建后自动启用；状态显示在列表中，失败时
+  可“重试”；被拒绝时可手动启用资源。
+- 特权组（按 SID、`adminCount = 1`、嵌套）从不被修改或删除，其成员也不会被修改——现在“从组中移除”也适用。
+- 新增组及其成员的镜像表；迁移 `20261207000000_directory_groups`。写入账户需要组 OU 上的权限——参见
+  `docs/directory.md`。
 
 ## 0.3.2 — объекты AD из заявки и исправления аудита · AD objects from a ticket and audit fixes · 工单中的 AD 对象操作与审计修复
 

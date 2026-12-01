@@ -2454,7 +2454,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Создания учёток, которые ждут согласования. */
+        /** Операции, которые ждут согласования: создание учётки, создание и удаление группы. */
         get: operations["list_account_approvals"];
         put?: never;
         post?: never;
@@ -2474,6 +2474,123 @@ export interface paths {
         get: operations["create_options"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/group-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["group_options"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ad_list_groups"];
+        put?: never;
+        /** Создать группу AD (`group.create`) в OU групп. */
+        post: operations["ad_create_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/groups/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Удалить пустую группу (`group.delete`) — после согласования вторым человеком. */
+        post: operations["ad_delete_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/groups/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ad_group_members"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/groups/one": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Группа области: из зеркала или из AD (не чаще раза в минуту), с сохранением в зеркало. */
+        get: operations["ad_get_group"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/groups/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Перечитать список групп из AD (право управлять группами или каталогом; не чаще раза в 30 секунд). */
+        post: operations["ad_refresh_groups"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/groups/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Изменить описание и владельца группы (`group.update`). */
+        post: operations["ad_update_group"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2521,7 +2638,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Согласовать или отклонить создание учётки. */
+        /** Согласовать или отклонить операцию: создание учётки, создание или удаление группы. */
         post: operations["decide_account_creation"];
         delete?: never;
         options?: never;
@@ -2555,7 +2672,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Повторить неудавшееся создание учётки: продолжит с места остановки. */
+        /** Повторить неудавшееся создание учётки или группы: продолжит с места остановки. */
         post: operations["retry_account_creation"];
         delete?: never;
         options?: never;
@@ -2572,6 +2689,22 @@ export interface paths {
         };
         /** Состояние учётки AD сотрудника: читается из AD сейчас (и сохраняется). */
         get: operations["person_account"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/principals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_principals"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7463,6 +7596,10 @@ export interface components {
             default_upn_suffix: string;
             /** @description Из чего выбирать: все атрибуты, которые Pult вообще умеет править. */
             editable_attributes: string[];
+            /** @description Создание группы — после согласования (удаление — всегда). */
+            group_create_requires_approval: boolean;
+            /** @description OU групп: создание и удаление групп, состав групп внутри них. Пусто — операции с группами недоступны. */
+            group_ous: string[];
             groups: string[];
             has_writer_password: boolean;
             /** @description Домен подключён по LDAPS: без этого сброс пароля невозможен. */
@@ -7481,6 +7618,9 @@ export interface components {
             create_ous?: string[];
             /** @description Не передано — создание через согласование. */
             create_requires_approval?: boolean;
+            /** @description Не передано — создание группы без согласования. */
+            group_create_requires_approval?: boolean;
+            group_ous?: string[];
             groups?: string[];
             login_template?: string;
             require_ticket?: boolean;
@@ -7765,11 +7905,103 @@ export interface components {
             /** Format: int64 */
             open_tickets: number;
         };
+        /**
+         * @description Тип группы.
+         * @enum {string}
+         */
+        GroupCategory: "security" | "distribution";
+        GroupCreateRequest: {
+            basis: string;
+            confirm?: boolean;
+            group: components["schemas"]["NewGroupInput"];
+            idempotency_key: string;
+            /** Format: int64 */
+            ticket_number?: number | null;
+        };
+        GroupDeleteRequest: {
+            basis: string;
+            confirm?: boolean;
+            dn: string;
+            idempotency_key: string;
+            /** Format: int64 */
+            ticket_number?: number | null;
+        };
         GroupInput: {
             auto_assign?: boolean;
             description?: string | null;
             members?: string[];
             name: string;
+        };
+        /** @description Группа в списке. */
+        GroupItem: {
+            /** @description Состав можно смотреть и менять (группа из разрешённых, не во встроенном контейнере, не привилегированная). */
+            allowed: boolean;
+            category: components["schemas"]["GroupCategory"];
+            cn: string;
+            description: string;
+            dn: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Внутри OU групп: можно изменить и удалить (с правом). */
+            in_group_ou: boolean;
+            managed_by: string;
+            /**
+             * Format: int32
+             * @description Прямых участников; `None` — состав не читался или не хранится.
+             */
+            member_count?: number | null;
+            /** @description Привилегированная: Pult её не меняет и состав не показывает. */
+            privileged: boolean;
+            sam: string;
+            scope: components["schemas"]["GroupScope"];
+        };
+        /** @description Подсказки формы групп. */
+        GroupOptions: {
+            /**
+             * @description Согласовать некому (право управлять группами — только у этого пользователя): создание через
+             *     согласование и удаление недоступны.
+             */
+            approver_missing: boolean;
+            /** @description OU для групп; пусто — операции с группами недоступны. */
+            ous: string[];
+            requires_approval: boolean;
+            /** @description Запись в AD настроена (есть учётка записи). */
+            writer: boolean;
+        };
+        /**
+         * @description Область группы. Создаются только глобальные и локальные в домене.
+         * @enum {string}
+         */
+        GroupScope: "global" | "domain_local" | "universal";
+        GroupUpdateRequest: {
+            basis: string;
+            confirm?: boolean;
+            /** @description Не передано — не менять; пусто — очистить. */
+            description?: string | null;
+            dn: string;
+            idempotency_key: string;
+            managed_by?: string | null;
+            /** Format: int64 */
+            ticket_number?: number | null;
+        };
+        /** @description Группа: сведения, права текущего пользователя и операции над ней. */
+        GroupView: components["schemas"]["GroupItem"] & {
+            can_add_member: boolean;
+            /** @description Можно изменить и удалить: право `directory.group.manage`, группа внутри OU групп, не привилегированная. */
+            can_manage: boolean;
+            can_remove_member: boolean;
+            /** @description Имя владельца (учётка или группа из зеркала). */
+            managed_by_name?: string | null;
+            /** @description Состав не показывается: в группе больше 5000 прямых участников. */
+            members_too_many: boolean;
+            /** @description Последние операции над группой (создание, изменение, удаление, состав). */
+            operations: components["schemas"]["OperationView"][];
+            sid?: string | null;
+        };
+        /** @description Ответ «Обновить из AD». */
+        GroupsRefreshed: {
+            /** @description `false` — список обновляли только что, AD не читался. */
+            refreshed: boolean;
         };
         HandoverInput: {
             /** @description `issue` — выдать сотруднику, `return` — вернуть, `transfer` — передать другому сотруднику. */
@@ -8358,6 +8590,26 @@ export interface components {
             /** Format: uuid */
             user_id: string;
         };
+        /** @description Участник группы. */
+        MemberItem: {
+            /** Format: uuid */
+            account_id?: string | null;
+            dn: string;
+            enabled?: boolean | null;
+            /** @description Учётка из разрешённых OU: её можно убрать из группы через Pult. */
+            in_zone: boolean;
+            /** @description `user`, `group` или `other` (объект не из зеркала: компьютер, учётка вне фильтра синхронизации…). */
+            kind: string;
+            login?: string | null;
+            name: string;
+            /** Format: uuid */
+            person_id?: string | null;
+        };
+        MembersPage: {
+            items: components["schemas"]["MemberItem"][];
+            /** Format: int64 */
+            total: number;
+        };
         MergeInput: {
             /**
              * Format: int64
@@ -8546,6 +8798,20 @@ export interface components {
             days?: number | null;
             name: string;
         };
+        /** @description Новая группа — форма. */
+        NewGroupInput: {
+            category?: components["schemas"]["GroupCategory"];
+            description?: string;
+            /** @description DN учётки или группы из каталога. */
+            managed_by?: string;
+            /** @description Имя (`cn`). */
+            name: string;
+            /** @description OU из «OU для групп» (или вложенная). */
+            ou: string;
+            /** @description `sAMAccountName`; пусто — как имя. */
+            sam?: string;
+            scope?: components["schemas"]["GroupScope"];
+        };
         /** @description Пункт для добавления: вручную или из шаблона. */
         NewItem: {
             /** @description Действие каталога AD (из шаблона). */
@@ -8724,6 +8990,11 @@ export interface components {
         };
         /** @description Запрос операции. `confirm` — пользователь подтвердил в интерфейсе. */
         OperationInput: {
+            /**
+             * Format: uuid
+             * @description Или учётка AD напрямую (участник группы на странице группы).
+             */
+            account_id?: string | null;
             /** @description Для `user.update`: атрибут → значение (пустая строка — очистить). */
             attributes?: {
                 [key: string]: string;
@@ -8741,7 +9012,7 @@ export interface components {
              * Format: uuid
              * @description Сотрудник, чью учётку меняем.
              */
-            person_id: string;
+            person_id?: string | null;
             /** Format: int64 */
             ticket_number?: number | null;
         };
@@ -8749,7 +9020,7 @@ export interface components {
          * @description Операция записи. Других нет: произвольного LDAP modify модуль не умеет.
          * @enum {string}
          */
-        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags" | "user.create";
+        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags" | "user.create" | "group.create" | "group.update" | "group.delete";
         OperationView: {
             after?: Record<string, never> | null;
             /** @description Согласование: пусто — не требовалось, `pending`, `approved`, `rejected`. */
@@ -8975,6 +9246,13 @@ export interface components {
         };
         /** @enum {string} */
         PresenceMode: "auto" | "away" | "dnd" | "invisible";
+        /** @description Учётка или группа — для выбора владельца группы. */
+        Principal: {
+            dn: string;
+            /** @description `user` или `group`. */
+            kind: string;
+            name: string;
+        };
         PrinterRow: {
             /**
              * @description Сверка с AD: `ok` — группа есть; `missing` — группы из карточки нет; `found` — группа с предлагаемым
@@ -9455,10 +9733,16 @@ export interface components {
             is_active?: boolean;
             kind: string;
             name: string;
+            new_group?: components["schemas"]["NewGroupInput"] | null;
             /** Format: uuid */
             owner_id: string;
             path?: string | null;
             program?: string | null;
+            /**
+             * Format: int64
+             * @description Заявка — основание создания группы (если в настройках каталога заявка обязательна).
+             */
+            ticket_number?: number | null;
         };
         ResourceView: {
             description: string;
@@ -9470,6 +9754,15 @@ export interface components {
             extension_name?: string | null;
             /** @description Группа AD, через которую выдаётся доступ. */
             group_dn?: string | null;
+            group_operation_approval?: string | null;
+            group_operation_error?: string | null;
+            /**
+             * Format: uuid
+             * @description Ресурс заведён вместе с новой группой: операция `group.create`, её состояние, согласование и ошибка.
+             *     Ресурс включится сам, когда группа будет создана.
+             */
+            group_operation_id?: string | null;
+            group_operation_status?: string | null;
             /** Format: uuid */
             id: string;
             is_active: boolean;
@@ -15083,6 +15376,180 @@ export interface operations {
             };
         };
     };
+    group_options: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupOptions"];
+                };
+            };
+        };
+    };
+    ad_list_groups: {
+        parameters: {
+            query?: {
+                /** @description Поиск по имени, sAMAccountName, описанию. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupItem"][];
+                };
+            };
+        };
+    };
+    ad_create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupCreateRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationView"];
+                };
+            };
+        };
+    };
+    ad_delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupDeleteRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationView"];
+                };
+            };
+        };
+    };
+    ad_group_members: {
+        parameters: {
+            query: {
+                dn: string;
+                q?: string | null;
+                offset?: number;
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MembersPage"];
+                };
+            };
+        };
+    };
+    ad_get_group: {
+        parameters: {
+            query: {
+                dn: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupView"];
+                };
+            };
+        };
+    };
+    ad_refresh_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupsRefreshed"];
+                };
+            };
+        };
+    };
+    ad_update_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupUpdateRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationView"];
+                };
+            };
+        };
+    };
     list_operations: {
         parameters: {
             query: {
@@ -15249,6 +15716,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountView"];
+                };
+            };
+        };
+    };
+    list_principals: {
+        parameters: {
+            query: {
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Principal"][];
                 };
             };
         };

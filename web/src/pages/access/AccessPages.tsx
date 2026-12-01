@@ -7,7 +7,7 @@ import { api, ok, type AccessEventView, type AccessRequestView, type ChangeAppro
 import { can, useMe, useModule } from "../../session";
 import { formatDate } from "../../format";
 import { Badge, Button, Card, Dialog, Empty, ErrorBox, Field, Input, PageHeader, Spinner } from "../../ui";
-import { accessTone, groupName, localDay, todayLocal, untilIso } from "../helpdesk/directoryUtil";
+import { accessTone, groupName, KIND_KEY, localDay, todayLocal, untilIso } from "../helpdesk/directoryUtil";
 import { Delivery, StepActions } from "./Delivery";
 import { dyn } from "../helpdesk/helpdeskUtil";
 import { TicketLink } from "../helpdesk/parts";
@@ -174,7 +174,7 @@ export function ApprovalsPage() {
   const accounts = useQuery({
     queryKey: ["directory-approvals"],
     queryFn: () => ok<OperationView[]>(api.GET("/api/directory/approvals")),
-    enabled: directory && can(me, "directory.user.create"),
+    enabled: directory && (can(me, "directory.user.create") || can(me, "directory.group.manage")),
   });
   return (
     <div className="mx-auto max-w-5xl space-y-4">
@@ -225,7 +225,7 @@ export function ApprovalsPage() {
   );
 }
 
-/** Создание учётки AD ждёт решения второго человека (запросивший сам не согласует). */
+/** Создание учётки AD, создание или удаление группы ждёт решения второго человека (запросивший сам не согласует). */
 function AccountApprovalCard({ o, own }: { o: OperationView; own: boolean }) {
   const { t, i18n } = useTranslation();
   const qc = useQueryClient();
@@ -237,11 +237,13 @@ function AccountApprovalCard({ o, own }: { o: OperationView; own: boolean }) {
       void qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
-  const spec = (o.params as { create?: { groups?: string[]; attributes?: Record<string, string> } } | null | undefined)?.create;
+  const params = o.params as { create?: { groups?: string[]; attributes?: Record<string, string> }; group?: { category?: string; scope?: string; description?: string } } | null | undefined;
+  const spec = params?.create;
+  const group = params?.group;
   return (
     <Card className="p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">{t("directory.kind.create")}</span>
+        <span className="font-medium">{dyn(t, `directory.kind.${KIND_KEY[o.kind] ?? "unknown"}`)}</span>
         <span className="font-mono text-sm">{o.login}</span>
         {o.ticket_number != null && (
           <span className="ml-auto">
@@ -258,6 +260,12 @@ function AccountApprovalCard({ o, own }: { o: OperationView; own: boolean }) {
         </div>
       )}
       <div className="mt-1 font-mono text-xs break-all text-muted">{o.target_dn}</div>
+      {group && (
+        <div className="text-xs text-muted">
+          {[group.category && dyn(t, `groups.category.${group.category}`), group.scope && dyn(t, `groups.scope.${group.scope}`), group.description].filter(Boolean).join(" · ")}
+        </div>
+      )}
+      {o.kind === "group.delete" && <p className="mt-1 text-xs text-bad">{t("groups.deleteApprovalHint")}</p>}
       {spec?.groups && spec.groups.length > 0 && (
         <div className="text-xs text-muted">
           {t("createAccount.groups")}: {spec.groups.map(groupName).join(", ")}
