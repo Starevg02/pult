@@ -2942,7 +2942,10 @@
       "inventory_check": "Check the PC against the inventory",
       "resolve": "Resolve the ticket",
       "ad_move": "Move the account to another OU",
-      "ad_offboard": "Offboard in AD (after approval)"
+      "ad_offboard": "Offboard in AD (after approval)",
+      "ad_update": "Update the card: department, position, room, manager",
+      "ad_change_profile": "Change profile (groups)",
+      "access_room_printers": "Room printers"
     },
     "param": {
       "person": "Employee",
@@ -2967,7 +2970,13 @@
       "what": "What to check",
       "never": "Remove expiry",
       "closure_code": "Closure code",
-      "ou": "OU (DN)"
+      "ou": "OU (DN)",
+      "department": "Department",
+      "position": "Position",
+      "office": "Room (in AD)",
+      "old_profile": "Previous profile",
+      "until": "Access until",
+      "room": "Room"
     },
     "choice": {
       "manager": "manager",
@@ -2989,7 +2998,8 @@
       "room": "room",
       "title": "subject",
       "number": "number",
-      "created": "creation date"
+      "created": "creation date",
+      "new_account": "New account (created by an earlier step)"
     },
     "panel": "Robot scenarios",
     "launch": "Run a scenario",
@@ -3054,6 +3064,14 @@
     "passwordExpired": "The password has expired — reset it manually.",
     "targetHint": "AD and access steps whose person or values come from the form or the ticket need an earlier “Approval” step (second engineer or a manager set as a value): otherwise the requester would choose whose account to change. Without approval you can only grant access to the requester — the resource owner still approves it, and the robot grants right after that even if automatic granting is off. Recipients, approvers and notification text are values only.",
     "robotRoleHint": "By default the “Robot” role can only manage groups. Steps such as “Create account”, “Enable” or “Reset password” work once an administrator grants the “Robot” role the needed directory.* permissions in “Roles and permissions”.",
-    "ouHint": "Set the target OU as a constant. Take it from a form field only if the scenario has an approval step earlier."
+    "ouHint": "Set the target OU as a constant. Take it from a form field only if the scenario has an approval step earlier.",
+    "typical": "Shipped",
+    "typicalHint": "A shipped Pult scenario. Check the steps and parameters, save it — automatic runs will act on your behalf — and enable the scenario and its service catalog category.",
+    "copy": "Make a copy",
+    "copySuffix": "(copy)",
+    "when": "Condition",
+    "whenAlways": "Always",
+    "whenField": "If filled in: {{label}}",
+    "conditionHint": "A step with a condition runs only if the form field is filled in (a checkbox is ticked); otherwise it is skipped."
   }
 }

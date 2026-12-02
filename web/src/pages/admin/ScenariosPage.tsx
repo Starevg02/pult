@@ -1,4 +1,4 @@
-// Сценарии робота (ADR-0008, Р2): редактор шагов и параметров, предпросмотр по заявке, версии.
+// Сценарии робота (ADR-0008, Р2–Р3): редактор шагов, параметров и условий, предпросмотр по заявке, версии, типовые сценарии.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,7 +11,7 @@ import { kindLabel } from "../helpdesk/scenarioUtil";
 
 /** Источник значения параметра — как в `pult_helpdesk::scenario::Source`. */
 type Src = { from: "const"; value: unknown } | { from: "field"; key: string } | { from: "ticket"; key: string };
-type Step = { uid: number; kind: string; title: string; params: Record<string, Src> };
+type Step = { uid: number; kind: string; title: string; params: Record<string, Src>; when?: string };
 type FormField = { key: string; label: string; type: string };
 type ParamInfo = ScenarioCatalog["kinds"][number]["params"][number];
 
@@ -21,8 +21,8 @@ const area = "w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm";
 let seq = 0;
 const uid = () => ++seq;
 
-const toSteps = (s: StepDef[]): Step[] => s.map((x) => ({ uid: uid(), kind: x.kind, title: x.title ?? "", params: (x.params ?? {}) as unknown as Record<string, Src> }));
-const fromSteps = (s: Step[]): StepDef[] => s.map((x) => ({ kind: x.kind, title: x.title.trim(), params: x.params as unknown as StepDef["params"] }));
+const toSteps = (s: StepDef[]): Step[] => s.map((x) => ({ uid: uid(), kind: x.kind, title: x.title ?? "", params: (x.params ?? {}) as unknown as Record<string, Src>, when: x.when ?? undefined }));
+const fromSteps = (s: Step[]): StepDef[] => s.map((x) => ({ kind: x.kind, title: x.title.trim(), params: x.params as unknown as StepDef["params"], ...(x.when ? { when: x.when } : {}) }));
 
 /** Значение-константа по типу параметра. */
 function ConstInput({ p, value, onChange, profiles, resources }: { p: ParamInfo; value: unknown; onChange: (v: unknown) => void; profiles: ScenarioCatalog["profiles"]; resources: ResourceView[] }) {
@@ -147,8 +147,8 @@ function ConstInput({ p, value, onChange, profiles, resources }: { p: ParamInfo;
 
 function ParamRow({ p, src, onChange, form, cat, resources }: { p: ParamInfo; src: Src | undefined; onChange: (s: Src | undefined) => void; form: FormField[]; cat: ScenarioCatalog; resources: ResourceView[] }) {
   const { t } = useTranslation();
-  // Поле формы и поле заявки — для простых типов; списки, профили, ресурсы, получатели и согласующие — константы.
-  const fromFields = ["text", "template", "person", "date", "bool"].includes(p.ty) && !p.const_only;
+  // Поле формы и поле заявки — для простых типов и профиля (по названию); списки, ресурсы, получатели — константы.
+  const fromFields = ["text", "template", "person", "date", "bool", "profile"].includes(p.ty) && !p.const_only;
   const from = src?.from ?? "const";
   return (
     <div className="grid gap-2 md:grid-cols-[10rem_9rem_1fr] md:items-start">
@@ -204,11 +204,13 @@ function ParamRow({ p, src, onChange, form, cat, resources }: { p: ParamInfo; sr
 function StepCard({ s, i, total, set, move, remove, form, cat, resources }: { s: Step; i: number; total: number; set: (s: Step) => void; move: (d: number) => void; remove: () => void; form: FormField[]; cat: ScenarioCatalog; resources: ResourceView[] }) {
   const { t } = useTranslation();
   const info = cat.kinds.find((k) => k.kind === s.kind);
+  // Условие — поле формы (не «Сотрудник»); у согласования условия нет.
+  const conds = form.filter((f) => f.type !== "person");
   return (
     <Card className="space-y-2 p-3">
       <div className="grid gap-2 md:grid-cols-[2rem_1fr_1fr_auto] md:items-center">
         <span className="font-mono text-sm text-muted">{i + 1}.</span>
-        <Select aria-label={t("scenario.stepKind")} value={s.kind} onChange={(e) => set({ uid: s.uid, kind: e.target.value, title: s.title, params: {} })}>
+        <Select aria-label={t("scenario.stepKind")} value={s.kind} onChange={(e) => set({ uid: s.uid, kind: e.target.value, title: s.title, params: {}, when: e.target.value === "approval" ? undefined : s.when })}>
           {cat.kinds.map((k) => (
             <option key={k.kind} value={k.kind}>
               {kindLabel(t, k.kind)}
@@ -243,6 +245,20 @@ function StepCard({ s, i, total, set, move, remove, form, cat, resources }: { s:
           }}
         />
       ))}
+      {s.kind !== "approval" && (conds.length > 0 || s.when) && (
+        <div className="grid gap-2 md:grid-cols-[10rem_1fr] md:items-center">
+          <span className="text-sm">{t("scenario.when")}</span>
+          <Select aria-label={t("scenario.when")} value={s.when ?? ""} onChange={(e) => set({ ...s, when: e.target.value || undefined })}>
+            <option value="">{t("scenario.whenAlways")}</option>
+            {s.when && !conds.some((f) => f.key === s.when) && <option value={s.when}>{s.when}</option>}
+            {conds.map((f) => (
+              <option key={f.key} value={f.key}>
+                {t("scenario.whenField", { label: f.label })}
+              </option>
+            ))}
+          </Select>
+        </div>
+      )}
     </Card>
   );
 }
@@ -269,6 +285,12 @@ function ScenarioDialog({ value, cat, onClose }: { value: Scenario | "new"; cat:
   });
   const del = useMutation({
     mutationFn: () => ok(api.DELETE("/api/admin/helpdesk/scenarios/{id}", { params: { path: { id: x?.id ?? "" } } })),
+    onSuccess: done,
+  });
+  // Копия — свой сценарий (не типовой), выключенный: его можно менять, не трогая исходный.
+  const copy = useMutation({
+    meta: { toast: t("common.saved") },
+    mutationFn: () => ok(api.POST("/api/admin/helpdesk/scenarios", { body: { ...body, name: `${body.name} ${t("scenario.copySuffix")}`.slice(0, 200), is_active: false } })),
     onSuccess: done,
   });
   const preview = useMutation({
@@ -303,6 +325,7 @@ function ScenarioDialog({ value, cat, onClose }: { value: Scenario | "new"; cat:
         <Field label={t("scenario.description")}>
           <textarea rows={2} maxLength={2000} className={area} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
         </Field>
+        {x?.code && <p className="rounded-lg border border-line p-2 text-sm">{t("scenario.typicalHint")}</p>}
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> {t("scenario.active")}
         </label>
@@ -310,6 +333,7 @@ function ScenarioDialog({ value, cat, onClose }: { value: Scenario | "new"; cat:
           <div className="text-sm font-medium">{t("scenario.steps")}</div>
           {x && <p className="text-xs text-muted">{t("scenario.versionHint")}</p>}
           <p className="text-xs text-muted">{t("scenario.targetHint")}</p>
+          <p className="text-xs text-muted">{t("scenario.conditionHint")}</p>
           {steps.map((s, i) => (
             <StepCard key={s.uid} s={s} i={i} total={steps.length} set={(v) => setStep(i, v)} move={(d) => move(i, d)} remove={() => setSteps(steps.filter((_, n) => n !== i))} form={form} cat={cat} resources={resources.data ?? []} />
           ))}
@@ -329,11 +353,16 @@ function ScenarioDialog({ value, cat, onClose }: { value: Scenario | "new"; cat:
           {preview.data && <PreviewList rows={preview.data} />}
           {preview.error && <ErrorBox error={preview.error} />}
         </Card>
-        {(save.error || del.error) && <ErrorBox error={save.error ?? del.error} />}
+        {(save.error || del.error || copy.error) && <ErrorBox error={save.error ?? del.error ?? copy.error} />}
         <div className="flex flex-wrap justify-end gap-2">
           {x && x.runs === 0 && (
             <Button variant="danger" className="mr-auto" disabled={del.isPending} onClick={() => window.confirm(t("scenario.deleteConfirm")) && del.mutate()}>
               {t("common.delete")}
+            </Button>
+          )}
+          {x && (
+            <Button variant="ghost" disabled={copy.isPending || !f.name.trim() || steps.length === 0} onClick={() => copy.mutate()}>
+              {t("scenario.copy")}
             </Button>
           )}
           <Button variant="ghost" onClick={onClose}>
@@ -370,6 +399,7 @@ export function ScenariosAdminPage() {
             <Card className="p-3 hover:bg-hover">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">{s.name}</span>
+                {s.code && <Badge tone="accent">{t("scenario.typical")}</Badge>}
                 <Badge tone={s.is_active ? "ok" : "muted"}>{s.is_active ? t("scenario.active") : t("scenario.inactive")}</Badge>
                 <span className="ml-auto text-xs text-muted">
                   {t("scenario.version", { n: s.version })} · {t("scenario.runs", { n: s.runs })}

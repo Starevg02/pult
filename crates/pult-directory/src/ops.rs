@@ -488,6 +488,45 @@ pub async fn for_ticket(db: &sqlx::PgPool, ticket: Uuid) -> ApiResult<Vec<Operat
         .await?)
 }
 
+const SERVICE_ACCOUNT: &str = "Это служебная учётка Pult — Pult её не меняет.";
+
+/// Операция меняет учётку: служебную учётку Pult ни одна из них не трогает. Разблокировка — нет (она
+/// возвращает Pult доступ, а не меняет права).
+fn changes_account(kind: Kind) -> bool {
+    !matches!(kind, Kind::Unlock | Kind::Create) && !kind.is_group_object()
+}
+
+/// Учётная запись из настроек домена `bind` (DN, UPN, `sAMAccountName` или `ДОМЕН\sam`) — эта учётка.
+fn names_account(bind: &str, dn: &str, upn: Option<&str>, sam: &str) -> bool {
+    let b = bind.trim();
+    if b.is_empty() {
+        return false;
+    }
+    let eq = |x: &str, y: &str| {
+        let y = y.trim();
+        !y.is_empty() && x.trim().to_lowercase() == y.to_lowercase()
+    };
+    pult_ad::dn::same_dn(b, dn)
+        || upn.is_some_and(|u| eq(b, u))
+        || (!b.contains('=') && b.rsplit_once('\\').is_some_and(|(_, s)| eq(s, sam)))
+        || b.split_once('@').is_some_and(|(local, _)| eq(local, sam))
+        || eq(b, sam)
+}
+
+/// Учётка — служебная учётка Pult (чтения или записи) какого-либо домена: по DN, UPN или `sAMAccountName`.
+async fn is_service(db: &sqlx::PgPool, account: Uuid, dn: &str) -> Result<bool, sqlx::Error> {
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT bind_dn, writer_bind_dn FROM ad_domains").fetch_all(db).await?;
+    let names: Option<(Option<String>, String)> =
+        sqlx::query_as("SELECT upn, sam_account_name FROM ad_accounts WHERE id = $1")
+            .bind(account)
+            .fetch_optional(db)
+            .await?;
+    let (upn, sam) = names.unwrap_or_default();
+    let is = |b: &str| names_account(b, dn, upn.as_deref(), &sam);
+    Ok(rows.iter().any(|(read, write)| is(read) || write.as_deref().is_some_and(is)))
+}
+
 /// Учётка записи текущего домена: DN и зашифрованный пароль.
 pub(crate) async fn writer(db: &sqlx::PgPool, domain: Uuid) -> Result<Option<(String, Vec<u8>)>, sqlx::Error> {
     let row: Option<(Option<String>, Option<Vec<u8>>)> =
@@ -636,6 +675,9 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
         params = crate::offboard::prepare(core, &s, n.kind, account, &dn, params, n.ticket_id).await?;
     }
     authorize(&grants, &s, n.kind, &dn, group.as_deref(), &params)?;
+    if changes_account(n.kind) && is_service(&core.db, account, &dn).await? {
+        return Err(ApiError::bad_request("service_account", SERVICE_ACCOUNT));
+    }
     let (requested_by, robot, on_behalf_of) = match who {
         Requester::User(u) => (Some(u.user_id), false, None),
         Requester::Robot => (None, true, None),
@@ -977,6 +1019,10 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
     let Some((writer_dn, sealed)) = writer(&core.db, dom.id).await? else {
         return Err(Perform::Failed("Учётка записи в AD не настроена.".into()));
     };
+    // Служебную учётку могли назначить после запроса.
+    if changes_account(c.kind) && is_service(&core.db, c.account, &c.dn).await? {
+        return Err(Perform::Failed(SERVICE_ACCOUNT.into()));
+    }
     let mut cfg = dom.to_config(core)?;
     cfg.bind_dn = writer_dn;
     cfg.bind_password = core.secrets.decrypt(&sealed).map_err(ApiError::internal)?;
@@ -1374,6 +1420,32 @@ mod tests {
 
     fn grants(perms: &[&str]) -> Grants {
         Grants { roles: Default::default(), permissions: perms.iter().map(|p| (*p).to_string()).collect() }
+    }
+
+    #[test]
+    fn service_account_by_any_name() {
+        let dn = "CN=Pult Writer,OU=Service,DC=corp,DC=local";
+        let upn = Some("pult-writer@corp.local");
+        for bind in [
+            "cn=pult writer, ou=Service, dc=corp, dc=local",
+            "PULT-WRITER@corp.local",
+            "CORP\\pult-writer",
+            "pult-writer",
+            "pult-writer@CORP",
+        ] {
+            assert!(names_account(bind, dn, upn, "pult-writer"), "{bind}");
+        }
+        // UPN учётки не задан — по имени до «@».
+        assert!(names_account("pult-writer@corp.local", dn, None, "pult-writer"));
+        for bind in ["", "CN=Other,OU=Service,DC=corp,DC=local", "CORP\\other", "other@corp.local", "pult"] {
+            assert!(!names_account(bind, dn, upn, "pult-writer"), "{bind}");
+        }
+        assert!(changes_account(Kind::Update) && changes_account(Kind::AddMember) && changes_account(Kind::Disable));
+        assert!(changes_account(Kind::ResetPassword) && changes_account(Kind::Offboard) && changes_account(Kind::Move));
+        assert!(
+            changes_account(Kind::SetFlags) && changes_account(Kind::Enable) && changes_account(Kind::RemoveMember)
+        );
+        assert!(!changes_account(Kind::Unlock) && !changes_account(Kind::Create));
     }
 
     #[test]

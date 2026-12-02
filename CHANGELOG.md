@@ -14,6 +14,30 @@ automatically.
 
 ### Русский
 
+**Типовые сценарии робота** (ADR-0008, этап Р3)
+
+- **Поставляются выключенными** вместе с категориями каталога услуг (тоже выключены), тексты — на языке установки:
+  «Приём сотрудника», «Увольнение сотрудника», «Перевод сотрудника», «Временный сотрудник или подрядчик». Чтобы
+  включить — проверьте шаги, сохраните сценарий (автозапуски пойдут от вашего имени), включите его и категорию. В
+  списке — значок «Типовой»; «Сделать копию» — свой сценарий с теми же шагами.
+- **Новые шаги:** «Изменить карточку» (подразделение — явно или из профиля, должность, кабинет, руководитель —
+  операцией `user.update`, пустые значения не пишутся), «Сменить профиль» (группы прежнего профиля → группы нового), «Принтеры кабинета»
+  (ресурсы-группы — запросом доступа, остальные — пунктом чек-листа). У «Выдать доступ» — срок, у «Срока действия
+  учётки» — сдвиг в днях.
+- **«Новая учётка»** — источник «сотрудника» шага: учётка, созданная раньше в этом запуске.
+- **Условие шага** — поле формы: не заполнено — шаг пропускается.
+- Руководителя согласования можно взять из поля формы «Сотрудник»; такое согласование не открывает шаги AD с
+  целью из формы — для них по-прежнему нужно согласование второго инженера.
+- «Перевод» меняет и подразделение (`department`) — по новому профилю. Если в справочнике уже новое
+  подразделение, смена профиля останавливается с понятной ошибкой (или укажите прежнее подразделение в форме).
+  «Продолжить» смены профиля доделывает список операций первого выполнения, без повторов.
+- Согласующий видит, что согласует: в тексте — ФИО, профиль, должность и кабинет; в предпросмотре — профиль и группы.
+- Служебные учётки Pult (чтения и записи) не меняет ни одна операция, кроме разблокировки; узнаются по DN, UPN или
+  логину из настроек домена.
+- Роли «Робот» для типовых сценариев нужны разрешения `directory.user.edit`, `.flags`, `.create`, `.enable`,
+  `.offboard` — сами они не выдаются.
+- Миграция `20261210000000_typical_scenarios.sql`. Подробно — `docs/scenarios.md`.
+
 **Сценарии робота исполнения** (ADR-0008, этап Р2)
 
 - **«Сценарии робота»** (право `helpdesk.scenario.manage`, по умолчанию — суперадминистратор): шаги без кода —
@@ -182,6 +206,32 @@ automatically.
   создание в целевой — см. `docs/directory.md`.
 
 ### English
+
+**Shipped robot scenarios** (ADR-0008, stage R3)
+
+- **Shipped disabled** together with their service catalog categories (also disabled), with texts in the
+  installation language: “Employee onboarding”, “Employee leaving”, “Employee transfer”, “Temporary employee or
+  contractor”. To enable one, check the steps, save the scenario (automatic runs will act on your behalf), then
+  enable it and its category. The list shows a “Shipped” badge; “Make a copy” creates your own scenario with the
+  same steps.
+- **New steps:** “Update the card” (department — explicit or from the profile, position, room, manager — via
+  `user.update`, empty values are not written), “Change profile” (groups of the previous profile → groups of the new one), “Room printers” (group
+  resources via access requests, the rest via a checklist item). “Grant access” gets an end date, “Account
+  expiration” gets a day offset.
+- **“New account”** — a source for a step's employee: the account created earlier in the same run.
+- **Step condition** — a form field: when it is empty, the step is skipped.
+- An approval manager can come from an “Employee” form field; such an approval does not unlock AD steps whose
+  target comes from the form — those still need a second engineer's approval.
+- “Employee transfer” also updates the department (`department`) from the new profile. If the directory already
+  shows the new department, the profile change stops with a clear error (or specify the previous department in the
+  form). “Continue” on a profile change completes the operation list of the first run, without repeats.
+- Approvers see what they approve: the text shows the full name, profile, position and room; the preview shows the
+  profile and its groups.
+- No operation except unlock changes Pult's own service accounts (read and write); they are recognized by DN, UPN or
+  logon name from the domain settings.
+- For the shipped scenarios the “Robot” role needs `directory.user.edit`, `.flags`, `.create`, `.enable`,
+  `.offboard` — they are not granted automatically.
+- Migration `20261210000000_typical_scenarios.sql`. Details: `docs/scenarios.md`.
 
 **Execution robot scenarios** (ADR-0008, stage R2)
 
@@ -356,6 +406,24 @@ automatically.
   source OU and create them in the target OU — see `docs/directory.md`.
 
 ### 中文
+
+**预置机器人场景**（ADR-0008，阶段 R3）
+
+- **以停用状态提供**，连同其服务目录类别（同样停用），文本使用安装语言：“员工入职”“员工离职”“员工调岗”“临时员工或
+  承包商”。启用方法：检查步骤，保存场景（自动运行将以您的名义执行），然后启用场景及其类别。列表中显示“预置”标记；
+  “复制”会创建步骤相同的自有场景。
+- **新步骤：**“更新账户信息”（部门——明确指定或取自配置文件、职位、办公室、主管——通过 `user.update`，空值不写入）、“更换配置文件”（原配置
+  文件的组 → 新配置文件的组）、“办公室打印机”（组资源通过访问请求，其余通过检查项）。“授予访问权限”增加期限，
+  “账户有效期”增加天数偏移。
+- **“新账户”**——步骤员工的来源：同一次运行中先前创建的账户。
+- **步骤条件**——表单字段：未填写时跳过该步骤。
+- 审批主管可以来自“员工”表单字段；此类审批不会放行目标来自表单的 AD 步骤——这些步骤仍需第二位工程师审批。
+- “员工调岗”还会按新配置文件更新部门（`department`）。如果通讯录中已是新部门，更换配置文件会以明确的错误停止
+  （或在表单中填写原部门）。更换配置文件的“继续”会补完首次执行的操作列表，不会重复。
+- 审批人能看到审批的内容：文本中包含姓名、配置文件、职位和办公室；预览中显示配置文件及其组。
+- 除解锁外，任何操作都不会修改 Pult 自身的服务账户（读取和写入）；按域设置中的 DN、UPN 或登录名识别。
+- 预置场景需要为“机器人”角色授予 `directory.user.edit`、`.flags`、`.create`、`.enable`、`.offboard`——不会自动授予。
+- 迁移 `20261210000000_typical_scenarios.sql`。详见 `docs/scenarios.md`。
 
 **执行机器人场景**（ADR-0008，阶段 R2）
 

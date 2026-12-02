@@ -1581,7 +1581,7 @@ fn list(items: &[String]) -> String {
 }
 
 /// Группа по DN — первое CN для отчёта.
-fn group_label(dn: &str) -> String {
+pub(crate) fn group_label(dn: &str) -> String {
     let value = dn.split_once('=').map_or(dn, |(_, v)| v);
     let mut out = String::new();
     let mut esc = false;

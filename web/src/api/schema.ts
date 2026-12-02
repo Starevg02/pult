@@ -10227,6 +10227,8 @@ export interface components {
         Scenario: {
             /** Format: uuid */
             category_id?: string | null;
+            /** @description Типовой сценарий, поставляемый с Pult (`onboarding`, `offboarding`, `transfer`, `temporary`); пусто — свой. */
+            code?: string | null;
             description: string;
             /** Format: uuid */
             id: string;
@@ -10579,13 +10581,19 @@ export interface components {
         /** @description Шаг в версии сценария. */
         StepDef: {
             /**
-             * @description Вид шага: `ad.create_user`, `ad.enable`, `ad.disable`, `ad.account_expires`, `ad.set_attributes`,
-             *     `ad.add_groups`, `ad.remove_groups`, `access.grant`, `access.revoke`, `approval`, `checklist`, `notify`,
-             *     `wait_date`, `inventory_check`, `resolve`.
+             * @description Вид шага: `ad.create_user`, `ad.move`, `ad.offboard`, `ad.enable`, `ad.disable`, `ad.account_expires`,
+             *     `ad.set_attributes`, `ad.update`, `ad.change_profile`, `ad.add_groups`, `ad.remove_groups`, `access.grant`,
+             *     `access.revoke`, `access.room_printers`, `approval`, `checklist`, `notify`, `wait_date`, `inventory_check`,
+             *     `resolve`.
              */
             kind: string;
             params?: Record<string, never>;
             title?: string;
+            /**
+             * @description Условие: ключ поля формы — шаг выполняется, только если поле заполнено (у флажка — «да»); иначе он
+             *     пропускается. У согласования условия нет.
+             */
+            when?: string | null;
         };
         StepKindInfo: {
             kind: string;

@@ -49,8 +49,16 @@ pub const USER_PASS: &str = "User-Pass-456";
 pub const BASE_DN: &str = "DC=pult,DC=test";
 pub const USER_FILTER: &str = "(&(objectCategory=person)(objectClass=user))";
 /// Атрибуты карточки, которые подделка даёт менять (как делегирование «записать атрибут» в AD).
-const FAKE_EDITABLE: &[&str] =
-    &["title", "department", "company", "telephoneNumber", "mobile", "description", "manager"];
+const FAKE_EDITABLE: &[&str] = &[
+    "title",
+    "department",
+    "company",
+    "telephoneNumber",
+    "mobile",
+    "description",
+    "manager",
+    "physicalDeliveryOfficeName",
+];
 
 #[derive(Debug, Clone)]
 pub struct FakeUser {

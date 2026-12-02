@@ -457,7 +457,7 @@ async fn acceptance() {
     assert_eq!(code, StatusCode::BAD_REQUEST, "руководитель из заявки: {e}");
     let (code, cat) = admin.get("/api/admin/helpdesk/scenarios/catalog").await;
     assert_eq!(code, StatusCode::OK, "{cat}");
-    assert_eq!(cat["kinds"].as_array().unwrap().len(), 17, "{cat}");
+    assert_eq!(cat["kinds"].as_array().unwrap().len(), 20, "{cat}");
     assert_eq!(cat["mass_threshold"], 2);
     assert!(cat["profiles"].to_string().contains("Бухгалтерия"), "{cat}");
 
@@ -822,7 +822,8 @@ async fn acceptance() {
     cat_body["scenario_id"] = json!(by_form);
     let (code, b) = admin.put(&format!("/api/admin/helpdesk/categories/{form_cat}"), cat_body).await;
     assert!(code.is_success(), "{b}");
-    let tomorrow = (time::OffsetDateTime::now_utc() + time::Duration::days(1)).date().to_string();
+    // Через день по UTC: вечером «завтра» по UTC в часовом поясе Helpdesk (Europe/Moscow) уже наступило.
+    let tomorrow = (time::OffsetDateTime::now_utc() + time::Duration::days(2)).date().to_string();
     // Сотрудник формы — из справочника и не в архиве.
     let archived: Uuid = sqlx::query_scalar(
         "INSERT INTO persons (last_name, first_name, source, is_archived, archived_at, archived_reason)

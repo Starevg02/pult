@@ -1112,7 +1112,6 @@ AD отклонил операцию (код LDAP {rc}).	AD rejected the operati
 Согласует второй инженер (не запустивший сценарий)	Approved by a second engineer (not the one who started the scenario)
 Согласует руководитель: {}	Approved by the manager: {}
 Создание пойдёт на согласование каталога.	The creation will go to directory approval.
-Создать учётку: {} {} {}, OU {}	Create account: {} {} {}, OU {}
 Сотрудник из шага не найден.	The employee from the step was not found.
 Сценарий «{}» выполнен.	Scenario “{}” completed.
 Сценарий «{}» завершён с ошибкой на шаге {} «{}»: {error} {summary}	Scenario “{}” failed at step {} “{}”: {error} {summary}
@@ -1270,3 +1269,95 @@ AD отклонил операцию (код LDAP {rc}).	AD rejected the operati
 Привилегированная группа: Pult её не меняет — уберите учётку из группы вручную.	Privileged group: Pult does not change it — remove the account from the group manually.
 не забран: привилегированная группа, уберите вручную	not revoked: privileged group, remove manually
 Привилегированные группы (Pult их не меняет — уберите вручную): {}	Privileged groups (Pult does not change them — remove manually): {}
+Фамилия	Last name
+Имя	First name
+Отчество	Middle name
+Подразделение (профиль учётки)	Department (account profile)
+Должность	Position
+Руководитель	Manager
+Дата выхода	Start date
+Последний рабочий день (если работает временно)	Last working day (if temporary)
+Последний рабочий день	Last working day
+Кому передать почту и файлы	Who takes over mail and files
+Новое подразделение (профиль учётки)	New department (account profile)
+Новая должность	New position
+Новый руководитель	New manager
+Новый кабинет	New room
+Дата перевода	Transfer date
+Согласование руководителя	Manager approval
+Согласование второго инженера	Second engineer approval
+Дождаться дня перед выходом	Wait for the day before the start
+Заполнить карточку в AD	Fill in the AD account card
+Срок действия учётки	Account expiry
+Принтеры кабинета	Room printers
+Выдать ПК и временный пароль	Hand over the PC and temporary password
+Сообщить заявителю	Notify the requester
+Решить заявку	Resolve the ticket
+Дождаться дня после последнего рабочего	Wait for the day after the last working day
+Передать почту и файлы	Hand over mail and files
+Дождаться даты перевода	Wait for the transfer date
+Сменить профиль: группы	Change the profile: groups
+Изменить карточку в AD	Update the AD account card
+Принтеры нового кабинета	Printers of the new room
+Дождаться окончания работы	Wait for the end of work
+Отключить учётку	Disable the account
+Передать почту и файлы: {{field.handover}}	Hand over mail and files: {{field.handover}}
+Заявка #{{ticket.number}}: учётка для {{field.last_name}} {{field.first_name}} создана, рабочее место готово.	Ticket #{{ticket.number}}: the account for {{field.last_name}} {{field.first_name}} is created and the workplace is ready.
+Заявка #{{ticket.number}}: учётка отключена и перенесена в архив, доступ забран, оборудование принято.	Ticket #{{ticket.number}}: the account is disabled and moved to the archive, access is revoked, equipment is collected.
+Заявка #{{ticket.number}}: перевод выполнен — группы, карточка в AD и принтеры обновлены.	Ticket #{{ticket.number}}: the transfer is done — groups, the AD account card and printers are updated.
+Заявка #{{ticket.number}}: учётка для {{field.last_name}} {{field.first_name}} создана и действует по {{field.end}} включительно.	Ticket #{{ticket.number}}: the account for {{field.last_name}} {{field.first_name}} is created and is valid through {{field.end}}.
+Срок работы закончился: учётка отключена.	The term of work has ended: the account is disabled.
+Приём сотрудника	Employee onboarding
+Перевод сотрудника	Employee transfer
+Временный сотрудник или подрядчик	Temporary employee or contractor
+Новый сотрудник: учётка AD, доступ, рабочее место.	New employee: AD account, access, workplace.
+Последний рабочий день: учётка отключается, доступ забирается.	Last working day: the account is disabled and access is revoked.
+Новое подразделение, должность, руководитель или кабинет.	New department, position, manager or room.
+Учётка на срок работы: после последнего дня она перестаёт действовать.	An account for the term of work: it stops working after the last day.
+Типовой сценарий: согласование руководителем и инженером, учётка AD накануне выхода, карточка, срок (для временного), принтеры кабинета, рабочее место.	Shipped scenario: approval by the manager and an engineer, the AD account the day before the start, the account card, expiry (if temporary), room printers, workplace.
+Типовой сценарий: согласование инженером, на следующий день после последнего рабочего — увольнение в AD (отключение, группы, архив, доступ), оборудование.	Shipped scenario: approval by an engineer; the day after the last working day — offboarding in AD (disable, groups, archive, access), equipment.
+Типовой сценарий: согласование новым руководителем и инженером, в дату перевода — смена профиля (группы), карточка в AD, принтеры нового кабинета.	Shipped scenario: approval by the new manager and an engineer; on the transfer date — profile change (groups), the AD account card, printers of the new room.
+Типовой сценарий: учётка создаётся накануне начала работы, перестаёт действовать после последнего дня и отключается.	Shipped scenario: the account is created the day before work starts, stops working after the last day and is disabled.
+{who}: выдать «{}» до {} после согласования владельцем ресурса	{who}: grant “{}” until {} after the resource owner approves
+{who}: выдать принтер «{}» после согласования владельцем	{who}: grant printer “{}” after the owner approves
+Выданного через Pult доступа нет — забирать нечего	No access was granted through Pult, nothing to revoke
+Группы профилей совпадают — менять нечего.	The profiles have the same groups, nothing to change.
+Кабинет {room}: в «Оборудовании» принтеров нет	Room {room}: no printers in “Equipment”
+Менять нечего: значения не заполнены.	Nothing to change: the values are empty.
+Новая учётка ещё не появилась в справочнике: дождитесь синхронизации AD и нажмите «Продолжить».	The new account is not in the directory yet: wait for the AD sync and click “Continue”.
+Новая учётка не связана с сотрудником справочника: доступ выдаётся сотруднику. Укажите сотрудника в шаге «Создать учётку AD» или выдайте доступ вручную.	The new account is not linked to a directory employee, and access is granted to employees. Set the employee in the “Create AD account” step or grant access manually.
+Новой учётки нет: шаг «Создать учётку AD» этого запуска её не создал.	There is no new account: the “Create AD account” step of this run did not create it.
+Подключить принтеры (кабинет {room}): {}	Connect printers (room {room}): {}
+Профиль учётки «{v}» не найден: укажите название профиля или подразделения.	Account profile “{v}” not found: enter a profile or department name.
+Профиль: «{name}» → «{}».	Profile: “{name}” → “{}”.
+Профиль: → «{}». Прежний профиль не найден: группы прежнего профиля не убираются — проверьте вручную.	Profile: → “{}”. The previous profile was not found, so its groups are not removed — check manually.
+Пункт чек-листа: Подключить принтеры (кабинет {room}): {}	Checklist item: Connect printers (room {room}): {}
+У подразделения «{v}» несколько профилей учётки: укажите название профиля.	Department “{v}” has several account profiles: enter the profile name.
+У руководителя нет учётки AD: укажите руководителя с учёткой.	The manager has no AD account: choose a manager with an account.
+Условие: поле формы «{key}» заполнено — шаг выполнится.	Condition: form field “{key}” is filled in — the step will run.
+Условие: поле формы «{key}» не заполнено — шаг будет пропущен.	Condition: form field “{key}” is empty — the step will be skipped.
+Шаг {n}: «новая учётка» не подходит параметру «{}».	Step {n}: “new account” does not fit parameter “{}”.
+Шаг {n}: «новая учётка» — учётка, созданная шагом «Создать учётку AD»: поставьте его раньше.	Step {n}: “new account” is the account created by the “Create AD account” step — put that step earlier.
+Шаг {n}: параметр «manager» задаётся только значением или полем формы «Сотрудник», не полем заявки.	Step {n}: parameter “manager” is set only by a value or an “Employee” form field, not by a ticket field.
+Шаг {n}: у согласования условия нет — оно выполняется всегда.	Step {n}: an approval has no condition — it always runs.
+Шаг {n}: укажите, что изменить: подразделение, должность, кабинет или руководителя.	Step {n}: specify what to change: department, position, room or manager.
+Шаг {n}: условие — поле формы категории сценария (не «Сотрудник»), «{key}» нет.	Step {n}: the condition is a form field of the scenario's category (not “Employee”); there is no “{key}”.
+в кабинете {room} принтеров в «Оборудовании» нет.	there are no printers for room {room} in “Equipment”.
+группы профилей совпадают — менять нечего.	the profiles have the same groups, nothing to change.
+менять нечего: значения не заполнены.	nothing to change: the values are empty.
+новая учётка	new account
+новая учётка {}	new account {}
+пропущен: поле формы «{key}» не заполнено.	skipped: form field “{key}” is empty.
+убрана из групп: {}; добавлена в группы: {}.	removed from groups: {}; added to groups: {}.
+Прежнее подразделение (профиль учётки), если в справочнике уже новое	Previous department (account profile), if the directory already shows the new one
+Приём: {{field.last_name}} {{field.first_name}}, {{field.position}}, профиль «{{field.profile}}», кабинет {{field.room}}, выход {{field.start}}.	Onboarding: {{field.last_name}} {{field.first_name}}, {{field.position}}, profile “{{field.profile}}”, room {{field.room}}, starts {{field.start}}.
+Увольнение: {{field.who}}, последний рабочий день {{field.last_day}}.	Offboarding: {{field.who}}, last working day {{field.last_day}}.
+Перевод: {{field.who}} — профиль «{{field.profile}}», должность {{field.position}}, кабинет {{field.room}}, с {{field.date}}.	Transfer: {{field.who}} — profile “{{field.profile}}”, position {{field.position}}, room {{field.room}}, from {{field.date}}.
+Временная учётка: {{field.last_name}} {{field.first_name}}, профиль «{{field.profile}}», с {{field.start}} по {{field.end}}.	Temporary account: {{field.last_name}} {{field.first_name}}, profile “{{field.profile}}”, from {{field.start}} to {{field.end}}.
+Прежний профиль не определить: по справочнику у сотрудника уже новый профиль «{}». Верните в справочнике прежнее подразделение сотрудника и нажмите «Продолжить» или отмените сценарий и укажите прежнее подразделение в новой заявке.	Cannot determine the previous profile: according to the directory the employee already has the new profile “{}”. Restore the employee's previous department in the directory and click “Continue”, or cancel the scenario and specify the previous department in a new ticket.
+Группы профиля «{}»: {}.	Groups of profile “{}”: {}.
+Создать учётку: {}, OU {}	Create account: {}, OU {}
+Профиль «{p}», группы: {groups}	Profile “{p}”, groups: {groups}
+Группы: {groups}	Groups: {groups}
+Условие шага — поле формы «{key}», а в форме категории заявки его нет.	The step condition is the form field “{key}”, but the ticket category form has no such field.
+Это служебная учётка Pult — Pult её не меняет.	This is a Pult service account — Pult does not change it.

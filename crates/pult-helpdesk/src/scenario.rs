@@ -15,6 +15,11 @@
 //! - Ошибка останавливает сценарий: инженер видит «что сделано / что нет» и нажимает «Продолжить» (с места
 //!   остановки, сделанное не повторяется) или «Отменить сценарий». «Остановить робота» замораживает и очередь
 //!   сценариев; лимит шагов в час — общий с выдачей доступа. Шаг больше порога объектов ждёт своего согласования.
+//! - Типовые сценарии (Р3: приём, увольнение, перевод, временная учётка) поставляются миграцией с кодом
+//!   (`scenarios.code`) и правятся как любые другие. Для них: шаг с условием (`when` — поле формы заполнено),
+//!   цель «новая учётка» (`ticket.new_account` — созданная шагом этого запуска), профиль из поля формы (по
+//!   названию профиля или подразделения), шаги «Изменить карточку» (`ad.update`), «Сменить профиль»
+//!   (`ad.change_profile`) и «Принтеры кабинета» (`access.room_printers`).
 
 use crate::{
     access,
@@ -69,7 +74,8 @@ pub const RUN: Permission = Permission {
 const MAX_STEPS: usize = 50;
 /// Групп, ресурсов, атрибутов в одном шаге — не больше.
 const MAX_LIST: usize = 50;
-/// Ключи операций каталога шагов: `robot:scn:<шаг>:<номер>:<попытка>`.
+/// Ключи операций каталога шагов: `robot:scn:<шаг>:<место>:<попытка>`; место — номер операции, у смены профиля —
+/// вид и группа ([`group_slot`]).
 const KEY_PREFIX: &str = "robot:scn:";
 const BATCH: usize = 50;
 
@@ -87,10 +93,16 @@ pub enum StepKind {
     Disable,
     AccountExpires,
     SetAttributes,
+    /// Карточка учётки при переводе: подразделение, должность, кабинет, руководитель (Р3).
+    Update,
+    /// Сменить профиль: убрать из групп прежнего профиля, добавить в группы нового (Р3).
+    ChangeProfile,
     AddGroups,
     RemoveGroups,
     Grant,
     Revoke,
+    /// Принтеры кабинета: ресурсы-группы — выдачей доступа, остальные — пунктом чек-листа инженеру (Р3).
+    RoomPrinters,
     Approval,
     Checklist,
     Notify,
@@ -147,7 +159,7 @@ const fn choice(name: &'static str, required: bool, choices: &'static [&'static 
 const PERSON: ParamSpec = p("person", Ty::Person, true);
 
 impl StepKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
         Self::CreateUser,
         Self::Move,
         Self::Offboard,
@@ -155,10 +167,13 @@ impl StepKind {
         Self::Disable,
         Self::AccountExpires,
         Self::SetAttributes,
+        Self::Update,
+        Self::ChangeProfile,
         Self::AddGroups,
         Self::RemoveGroups,
         Self::Grant,
         Self::Revoke,
+        Self::RoomPrinters,
         Self::Approval,
         Self::Checklist,
         Self::Notify,
@@ -176,10 +191,13 @@ impl StepKind {
             Self::Disable => "ad.disable",
             Self::AccountExpires => "ad.account_expires",
             Self::SetAttributes => "ad.set_attributes",
+            Self::Update => "ad.update",
+            Self::ChangeProfile => "ad.change_profile",
             Self::AddGroups => "ad.add_groups",
             Self::RemoveGroups => "ad.remove_groups",
             Self::Grant => "access.grant",
             Self::Revoke => "access.revoke",
+            Self::RoomPrinters => "access.room_printers",
             Self::Approval => "approval",
             Self::Checklist => "checklist",
             Self::Notify => "notify",
@@ -202,7 +220,9 @@ impl StepKind {
             Self::Enable => Some(Kind::Enable),
             Self::Disable => Some(Kind::Disable),
             Self::AccountExpires => Some(Kind::SetFlags),
-            Self::SetAttributes => Some(Kind::Update),
+            Self::SetAttributes | Self::Update => Some(Kind::Update),
+            // Смена профиля — добавление и удаление из групп: права обоих проверяет предпросмотр.
+            Self::ChangeProfile => Some(Kind::AddMember),
             Self::AddGroups => Some(Kind::AddMember),
             Self::RemoveGroups => Some(Kind::RemoveMember),
             _ => None,
@@ -222,13 +242,29 @@ impl StepKind {
         // Перенос: OU (DN) — из разрешённых для переноса; увольнение: дата для описания (пусто — сегодня).
         const MOVE: &[ParamSpec] = &[PERSON, p("ou", Ty::Text, true)];
         const OFFBOARD: &[ParamSpec] = &[PERSON, p("date", Ty::Date, false)];
-        // Срок: дата или явное «Убрать срок» (`never`); пустая дата — ошибка шага, а не бессрочная учётка.
-        const EXPIRES: &[ParamSpec] = &[PERSON, p("date", Ty::Date, false), p("never", Ty::Bool, false)];
+        // Срок: дата (со смещением в днях: «последний рабочий день» + 1) или явное «Убрать срок» (`never`);
+        // пустая дата — ошибка шага, а не бессрочная учётка.
+        const EXPIRES: &[ParamSpec] =
+            &[PERSON, p("date", Ty::Date, false), p("offset_days", Ty::Int, false), p("never", Ty::Bool, false)];
         const ATTRS: &[ParamSpec] = &[PERSON, p("attributes", Ty::Attributes, true)];
+        // Карточка: пустые значения не пишутся (не очищают атрибут); руководитель — сотрудник с учёткой AD;
+        // подразделение не задано — из подразделения профиля `profile` (если оно у профиля указано).
+        const UPDATE: &[ParamSpec] = &[
+            PERSON,
+            p("department", Ty::Text, false),
+            p("profile", Ty::Profile, false),
+            p("position", Ty::Text, false),
+            p("office", Ty::Text, false),
+            p("manager", Ty::Person, false),
+        ];
+        // Прежний профиль не задан — по подразделению и должности сотрудника в справочнике.
+        const PROFILE: &[ParamSpec] = &[PERSON, p("profile", Ty::Profile, true), p("old_profile", Ty::Profile, false)];
         const GROUPS: &[ParamSpec] = &[PERSON, p("groups", Ty::Groups, true)];
-        // Выдача — всегда после согласования владельцем ресурса.
-        const GRANT: &[ParamSpec] = &[PERSON, p("resources", Ty::Resources, true)];
+        // Выдача — всегда после согласования владельцем ресурса; срок — до этой даты (робот заберёт сам).
+        const GRANT: &[ParamSpec] = &[PERSON, p("resources", Ty::Resources, true), p("until", Ty::Date, false)];
         const REVOKE: &[ParamSpec] = &[PERSON, p("resources", Ty::Resources, false)];
+        // Сотрудник не задан или без учётки в справочнике — все принтеры кабинета пунктом чек-листа.
+        const PRINTERS: &[ParamSpec] = &[p("person", Ty::Person, false), p("room", Ty::Text, true)];
         const APPROVAL: &[ParamSpec] = &[
             choice("approver", true, &["manager", "resource_owner", "engineer"]),
             p("manager", Ty::Person, false),
@@ -253,9 +289,12 @@ impl StepKind {
             Self::Enable | Self::Disable => ONLY_PERSON,
             Self::AccountExpires => EXPIRES,
             Self::SetAttributes => ATTRS,
+            Self::Update => UPDATE,
+            Self::ChangeProfile => PROFILE,
             Self::AddGroups | Self::RemoveGroups => GROUPS,
             Self::Grant => GRANT,
             Self::Revoke => REVOKE,
+            Self::RoomPrinters => PRINTERS,
             Self::Approval => APPROVAL,
             Self::Checklist => CHECKLIST,
             Self::Notify => NOTIFY,
@@ -284,20 +323,42 @@ pub enum Source {
 /// Шаг в версии сценария.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct StepDef {
-    /// Вид шага: `ad.create_user`, `ad.enable`, `ad.disable`, `ad.account_expires`, `ad.set_attributes`,
-    /// `ad.add_groups`, `ad.remove_groups`, `access.grant`, `access.revoke`, `approval`, `checklist`, `notify`,
-    /// `wait_date`, `inventory_check`, `resolve`.
+    /// Вид шага: `ad.create_user`, `ad.move`, `ad.offboard`, `ad.enable`, `ad.disable`, `ad.account_expires`,
+    /// `ad.set_attributes`, `ad.update`, `ad.change_profile`, `ad.add_groups`, `ad.remove_groups`, `access.grant`,
+    /// `access.revoke`, `access.room_printers`, `approval`, `checklist`, `notify`, `wait_date`, `inventory_check`,
+    /// `resolve`.
     pub kind: String,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
     #[schema(value_type = Object)]
     pub params: BTreeMap<String, Source>,
+    /// Условие: ключ поля формы — шаг выполняется, только если поле заполнено (у флажка — «да»); иначе он
+    /// пропускается. У согласования условия нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
 }
 
+/// Новая учётка: созданная шагом «Создать учётку AD» этого запуска (раньше текущего шага).
+const NEW_ACCOUNT: &str = "new_account";
+
 /// Поля заявки и их типы (как у полей формы).
-const TICKET_KEYS: &[(&str, &str)] =
-    &[("requester", "person"), ("room", "text"), ("title", "text"), ("number", "text"), ("created", "date")];
+const TICKET_KEYS: &[(&str, &str)] = &[
+    ("requester", "person"),
+    ("room", "text"),
+    ("title", "text"),
+    ("number", "text"),
+    ("created", "date"),
+    (NEW_ACCOUNT, "person"),
+];
+
+/// Параметры шага «Изменить карточку» и атрибуты AD (`user.update`, белый список `EDITABLE_ATTRS`).
+const UPDATE_ATTRS: &[(&str, &str)] = &[
+    ("department", "department"),
+    ("position", "title"),
+    ("office", "physicalDeliveryOfficeName"),
+    ("manager", "manager"),
+];
 
 /// Подходит ли поле формы (или заявки) типа `field` параметру типа `ty`.
 fn fits(field: &str, ty: Ty) -> bool {
@@ -306,8 +367,32 @@ fn fits(field: &str, ty: Ty) -> bool {
         Ty::Person => field == "person",
         Ty::Date => field == "date",
         Ty::Bool => field == "bool",
+        // Профиль из поля формы — по названию профиля или подразделения.
+        Ty::Profile => matches!(field, "text" | "select"),
         _ => false,
     }
+}
+
+/// Шаги, у которых сотрудник может быть «новой учёткой» этого запуска.
+fn takes_new_account(kind: StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Enable
+            | StepKind::Disable
+            | StepKind::AccountExpires
+            | StepKind::SetAttributes
+            | StepKind::Update
+            | StepKind::ChangeProfile
+            | StepKind::AddGroups
+            | StepKind::RemoveGroups
+            | StepKind::Grant
+            | StepKind::Revoke
+            | StepKind::RoomPrinters
+    )
+}
+
+fn is_new_account(src: Option<&Source>) -> bool {
+    matches!(src, Some(Source::Ticket { key }) if key == NEW_ACCOUNT)
 }
 
 /// Дата `ГГГГ-ММ-ДД`.
@@ -424,24 +509,38 @@ fn const_str<'a>(d: &'a StepDef, name: &str) -> Option<&'a str> {
 }
 
 /// Параметры, которые задаются только значением: кому уведомление и его текст, руководитель и роль. Иначе
-/// заявитель через форму выбирал бы, кто согласует и кому уйдёт письмо.
+/// заявитель через форму выбирал бы, кто согласует и кому уйдёт письмо. Исключение — руководитель
+/// согласования: его можно взять из поля формы «Сотрудник» (не из заявки), но такое согласование не заменяет
+/// согласования второго инженера или руководителя-значения перед шагами AD с целью из формы.
 fn const_only(kind: StepKind, name: &str) -> bool {
     matches!(
         (kind, name),
         (StepKind::Notify, "to" | "manager" | "role" | "text")
-            | (StepKind::Approval, "approver" | "manager" | "resource")
+            | (StepKind::Approval, "approver" | "resource")
             | (StepKind::AccountExpires, "never")
     )
 }
 
 /// Шаг меняет AD или доступ.
 fn writes(kind: StepKind) -> bool {
-    kind.ad_kind().is_some() || matches!(kind, StepKind::Grant | StepKind::Revoke)
+    kind.ad_kind().is_some() || matches!(kind, StepKind::Grant | StepKind::Revoke | StepKind::RoomPrinters)
 }
 
-/// Значения шага берутся из формы или заявки — их выбирает заявитель.
+/// Значения шага берутся из формы или заявки — их выбирает заявитель. «Новая учётка» — не выбор заявителя:
+/// это учётка, которую создал сам запуск.
 fn from_input(d: &StepDef) -> bool {
-    d.params.values().any(|s| !matches!(s, Source::Const { .. }))
+    d.params.values().any(|s| !matches!(s, Source::Const { .. }) && !is_new_account(Some(s)))
+}
+
+/// Согласование, после которого можно менять AD по значениям из формы: второй инженер или руководитель,
+/// заданный значением (руководитель из формы — выбор заявителя).
+fn gate(kind: StepKind, d: &StepDef) -> bool {
+    kind == StepKind::Approval
+        && match const_str(d, "approver") {
+            Some("engineer") => true,
+            Some("manager") => matches!(d.params.get("manager"), Some(Source::Const { .. })),
+            _ => false,
+        }
 }
 
 /// Выдача доступа самому заявителю (остальное — значения): решение всё равно за владельцем ресурса.
@@ -488,7 +587,31 @@ pub fn validate(steps: &[StepDef], form: &[FormField]) -> Result<(), String> {
                         spec.name
                     ));
                 }
+                // Руководитель согласования — значением или полем формы, не из заявки (заявитель — не согласующий).
+                Some(Source::Ticket { .. }) if kind == StepKind::Approval && spec.name == "manager" => {
+                    return Err(format!(
+                        "Шаг {n}: параметр «manager» задаётся только значением или полем формы «Сотрудник», не полем заявки."
+                    ));
+                }
+                Some(src) if is_new_account(Some(src)) => {
+                    if spec.name != "person" || !takes_new_account(kind) {
+                        return Err(format!("Шаг {n}: «новая учётка» не подходит параметру «{}».", spec.name));
+                    }
+                    if !created {
+                        return Err(format!(
+                            "Шаг {n}: «новая учётка» — учётка, созданная шагом «Создать учётку AD»: поставьте его раньше."
+                        ));
+                    }
+                }
                 Some(src) => check_source(spec, src, form).map_err(|e| format!("Шаг {n}: {e}"))?,
+            }
+        }
+        if let Some(key) = &d.when {
+            if kind == StepKind::Approval {
+                return Err(format!("Шаг {n}: у согласования условия нет — оно выполняется всегда."));
+            }
+            if !form.iter().any(|f| f.key == *key && f.kind != "person") {
+                return Err(format!("Шаг {n}: условие — поле формы категории сценария (не «Сотрудник»), «{key}» нет."));
             }
         }
         if writes(kind) && from_input(d) && !requester_grant(kind, d) && !approved {
@@ -496,7 +619,7 @@ pub fn validate(steps: &[StepDef], form: &[FormField]) -> Result<(), String> {
                 "Шаг {n}: сотрудник или значения шага берутся из формы или заявки — поставьте раньше шаг «Согласование» (второй инженер или руководитель, заданный значением). Без него заявитель сам выбирал бы, чью учётку или доступ менять."
             ));
         }
-        approved |= kind == StepKind::Approval && matches!(const_str(d, "approver"), Some("engineer" | "manager"));
+        approved |= gate(kind, d);
         let has = |name: &str| d.params.contains_key(name);
         let missing = match kind {
             StepKind::Approval => match const_str(d, "approver") {
@@ -516,6 +639,9 @@ pub fn validate(steps: &[StepDef], form: &[FormField]) -> Result<(), String> {
         }
         if kind == StepKind::WaitDate && !has("date") && !has("offset_days") {
             return Err(format!("Шаг {n}: укажите дату или смещение в днях."));
+        }
+        if kind == StepKind::Update && !UPDATE_ATTRS.iter().any(|(k, _)| has(k)) && !has("profile") {
+            return Err(format!("Шаг {n}: укажите, что изменить: подразделение, должность, кабинет или руководителя."));
         }
         if kind == StepKind::AccountExpires {
             let never = matches!(d.params.get("never"), Some(Source::Const { value: Value::Bool(true) }));
@@ -605,6 +731,38 @@ async fn form_of(db: &PgPool, category: Option<Uuid>) -> ApiResult<Vec<FormField
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
+/// Ключи полей формы категории заявки (категории нет или она удалена — пусто).
+async fn form_keys(db: &PgPool, category: Option<Uuid>) -> ApiResult<Vec<String>> {
+    let Some(c) = category else { return Ok(Vec::new()) };
+    let v: Option<Value> = sqlx::query_scalar("SELECT form_schema FROM ticket_categories WHERE id = $1")
+        .bind(c)
+        .fetch_optional(db)
+        .await?;
+    let form: Vec<FormField> = v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    Ok(form.into_iter().map(|f| f.key).collect())
+}
+
+/// Условие шага `when`: поля нет в форме категории заявки — ошибка шага (заявка другой категории или форму
+/// изменили), а не тихий пропуск.
+fn condition_error(key: &str) -> String {
+    format!("Условие шага — поле формы «{key}», а в форме категории заявки его нет.")
+}
+
+/// Операция смены профиля, сохранённая при первом выполнении шага: при повторе список берётся отсюда.
+#[derive(Serialize, Deserialize)]
+struct SavedOp {
+    kind: Kind,
+    group: String,
+}
+
+/// Сохранённый список операций смены профиля и пояснения к нему (если шаг уже выполнялся).
+fn saved_profile(st: &StepRow) -> Option<(Vec<SavedOp>, Vec<String>)> {
+    let r = st.result.as_ref()?;
+    let ops: Vec<SavedOp> = serde_json::from_value(r.get("ops")?.clone()).ok()?;
+    let notes: Vec<String> = r.get("notes").and_then(|n| serde_json::from_value(n.clone()).ok()).unwrap_or_default();
+    Some((ops, notes))
+}
+
 // ------------------------------------------------------------------ Значения параметров по заявке
 
 #[derive(sqlx::FromRow)]
@@ -617,12 +775,13 @@ struct TicketCtx {
     contact_room: Option<String>,
     form_answers: Value,
     created_at: OffsetDateTime,
+    category_id: Option<Uuid>,
 }
 
 async fn ticket_ctx(ex: impl sqlx::PgExecutor<'_>, id: Uuid) -> Result<TicketCtx, sqlx::Error> {
     sqlx::query_as(
         "SELECT id, number, title, requester_id, requester_user_id, contact_room,
-                coalesce(form_answers, '{}'::jsonb) AS form_answers, created_at
+                coalesce(form_answers, '{}'::jsonb) AS form_answers, created_at, category_id
            FROM tickets WHERE id = $1",
     )
     .bind(id)
@@ -636,6 +795,8 @@ struct Resolver<'a> {
     vars: BTreeMap<String, String>,
     /// Часовой пояс Helpdesk: даты `ГГГГ-ММ-ДД` — полночь по нему.
     tz: String,
+    /// Запуск и позиция шага (при выполнении): по ним находится «новая учётка». В предпросмотре — пусто.
+    run: Option<(Uuid, i32)>,
 }
 
 impl<'a> Resolver<'a> {
@@ -665,7 +826,34 @@ impl<'a> Resolver<'a> {
                 vars.insert(format!("field.{k}"), s);
             }
         }
-        Ok(Self { t, vars, tz: cfg.timezone })
+        // Поле «Сотрудник» в тексте — ФИО, а не идентификатор: согласующий видит, кого касается шаг.
+        let ids: Vec<Uuid> =
+            vars.iter().filter(|(k, _)| k.starts_with("field.")).filter_map(|(_, v)| v.trim().parse().ok()).collect();
+        if !ids.is_empty() {
+            let names: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, trim(concat_ws(' ', last_name, first_name, middle_name)) FROM persons
+                  WHERE id = ANY($1) AND trim(concat_ws(' ', last_name, first_name, middle_name)) <> ''",
+            )
+            .bind(&ids)
+            .fetch_all(db)
+            .await?;
+            for (_, v) in vars.iter_mut().filter(|(k, _)| k.starts_with("field.")) {
+                if let Some((_, n)) = names.iter().find(|(id, _)| v.trim().parse::<Uuid>().ok() == Some(*id)) {
+                    *v = n.clone();
+                }
+            }
+        }
+        Ok(Self { t, vars, tz: cfg.timezone, run: None })
+    }
+
+    /// Поле формы `key` заполнено (у флажка — «да»): условие шага.
+    fn filled(&self, key: &str) -> bool {
+        match self.t.form_answers.get(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => !s.trim().is_empty(),
+            Some(Value::Null) | None => false,
+            Some(_) => true,
+        }
     }
 
     fn value(&self, src: &Source) -> Option<Value> {
@@ -765,12 +953,120 @@ impl P<'_> {
             _ => BTreeMap::new(),
         }
     }
+
+    /// Чью учётку меняет шаг: сотрудника или «новую учётку» этого запуска.
+    async fn subject(&self, db: &PgPool, name: &str) -> ApiResult<Result<Subject, String>> {
+        if !is_new_account(self.defs.get(name)) {
+            return Ok(match self.id(name) {
+                Ok(Some(p)) => Ok(Subject::Person(p)),
+                Ok(None) => Err(missing(name)),
+                Err(e) => Err(e),
+            });
+        }
+        let Some((run, position)) = self.r.run else { return Ok(Ok(Subject::New)) };
+        // Учётка последнего выполненного создания раньше этого шага (связь с каталогом — сразу после создания).
+        let row: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT o.account_id FROM scenario_run_steps s
+               JOIN directory_operations o ON o.robot AND o.idempotency_key = 'robot:scn:' || s.id::text || ':0:0'
+              WHERE s.run_id = $1 AND s.kind = 'ad.create_user' AND s.position < $2 AND s.status = 'done'
+                AND o.status = 'done'
+              ORDER BY s.position DESC LIMIT 1",
+        )
+        .bind(run)
+        .bind(position)
+        .fetch_optional(db)
+        .await?;
+        Ok(match row {
+            None => Err("Новой учётки нет: шаг «Создать учётку AD» этого запуска её не создал.".into()),
+            Some(None) => {
+                Err("Новая учётка ещё не появилась в справочнике: дождитесь синхронизации AD и нажмите «Продолжить»."
+                    .into())
+            }
+            Some(Some(a)) => Ok(Subject::Account(a)),
+        })
+    }
+
+    /// Сотрудник справочника шага: новая учётка — сотрудник, с которым она связана (может не быть).
+    async fn person_of(&self, db: &PgPool, name: &str) -> ApiResult<Result<Option<Uuid>, String>> {
+        let s = match self.subject(db, name).await? {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(Ok(match s {
+            Subject::Person(p) => Some(p),
+            Subject::Account(a) => {
+                sqlx::query_scalar("SELECT id FROM persons WHERE ad_account_id = $1 AND NOT is_archived LIMIT 1")
+                    .bind(a)
+                    .fetch_optional(db)
+                    .await?
+            }
+            Subject::New => None,
+        }))
+    }
+
+    /// Профиль учётки: значение — идентификатор; из поля формы — название профиля или подразделения.
+    async fn profile(&self, db: &PgPool, name: &str) -> ApiResult<Result<Option<Uuid>, String>> {
+        let Some(v) = self.text(name) else { return Ok(Ok(None)) };
+        find_profile(db, &v).await.map(|r| r.map(Some))
+    }
+}
+
+/// Профиль по значению: идентификатор, название включённого профиля или подразделение (если у него один
+/// включённый профиль).
+async fn find_profile(db: &PgPool, v: &str) -> ApiResult<Result<Uuid, String>> {
+    let v = v.trim();
+    if let Ok(id) = v.parse::<Uuid>() {
+        return Ok(Ok(id));
+    }
+    let by_name: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM directory_profiles WHERE is_active AND lower(trim(name)) = lower($1) LIMIT 1",
+    )
+    .bind(v)
+    .fetch_optional(db)
+    .await?;
+    if let Some(id) = by_name {
+        return Ok(Ok(id));
+    }
+    let by_department: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM directory_profiles p JOIN departments d ON d.id = p.department_id
+          WHERE p.is_active AND lower(trim(d.name)) = lower($1) ORDER BY p.sort, p.name LIMIT 2",
+    )
+    .bind(v)
+    .fetch_all(db)
+    .await?;
+    Ok(match by_department.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(format!("Профиль учётки «{v}» не найден: укажите название профиля или подразделения.")),
+        _ => Err(format!("У подразделения «{v}» несколько профилей учётки: укажите название профиля.")),
+    })
+}
+
+/// Прежний профиль сотрудника: по его подразделению и должности в справочнике (точное совпадение должности —
+/// раньше профиля всего подразделения).
+async fn profile_of_person(db: &PgPool, person: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT pr.id FROM persons p JOIN directory_profiles pr ON pr.department_id = p.department_id
+          WHERE p.id = $1 AND (pr.position_id IS NULL OR pr.position_id = p.position_id)
+          ORDER BY (pr.position_id IS NOT NULL) DESC, pr.is_active DESC, pr.sort, pr.name LIMIT 1",
+    )
+    .bind(person)
+    .fetch_optional(db)
+    .await
+}
+
+/// Чья учётка: сотрудника справочника, учётка AD напрямую («новая учётка» запуска) или ещё не созданная (только
+/// в предпросмотре).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Person(Uuid),
+    Account(Uuid),
+    New,
 }
 
 /// Операция каталога шага.
 struct OpPlan {
     kind: Kind,
-    person: Uuid,
+    subject: Subject,
     group: Option<String>,
     params: Params,
 }
@@ -786,31 +1082,83 @@ struct Res {
 /// Что сделает шаг: вычисляется по заявке без записи — для выполнения и для предпросмотра.
 enum Plan {
     Ops(Vec<OpPlan>),
+    /// Смена профиля: операции групп и пояснение (прежний профиль, чего нет).
+    Profile {
+        ops: Vec<OpPlan>,
+        notes: Vec<String>,
+    },
     Create(Box<NewUserInput>),
-    Grant { person: Uuid, resources: Vec<Res> },
-    Revoke { person: Uuid, resources: Vec<Uuid>, found: Vec<String> },
-    Approval { approver: String, person: Option<Uuid>, text: Option<String> },
-    Checklist { title: String, password: bool },
-    Notify { to: String, person: Option<Uuid>, role: Option<String>, text: String },
-    Wait { until: OffsetDateTime },
-    Inventory { person: Uuid, what: String, resources: Vec<Uuid> },
-    Resolve { text: Option<String>, closure_code: Option<String> },
+    /// `person` пусто — только в предпросмотре («новая учётка» ещё не создана).
+    Grant {
+        person: Option<Uuid>,
+        resources: Vec<Res>,
+        until: Option<OffsetDateTime>,
+    },
+    /// `person` пусто — у новой учётки нет сотрудника в справочнике: выданного через Pult у неё нет.
+    Revoke {
+        person: Option<Uuid>,
+        resources: Vec<Uuid>,
+        found: Vec<String>,
+    },
+    /// Принтеры кабинета: ресурсы-группы — выдачей доступа (`grant`), остальные — строками пункта чек-листа.
+    Printers {
+        person: Option<Uuid>,
+        room: String,
+        grant: Vec<Res>,
+        manual: Vec<String>,
+    },
+    Approval {
+        approver: String,
+        person: Option<Uuid>,
+        text: Option<String>,
+    },
+    Checklist {
+        title: String,
+        password: bool,
+    },
+    Notify {
+        to: String,
+        person: Option<Uuid>,
+        role: Option<String>,
+        text: String,
+    },
+    Wait {
+        until: OffsetDateTime,
+    },
+    Inventory {
+        person: Uuid,
+        what: String,
+        resources: Vec<Uuid>,
+    },
+    Resolve {
+        text: Option<String>,
+        closure_code: Option<String>,
+    },
 }
 
 impl Plan {
     /// Сколько объектов затрагивает шаг (для порога массового шага).
     fn objects(&self) -> usize {
         match self {
-            Plan::Ops(ops) => ops.len(),
+            Plan::Ops(ops) | Plan::Profile { ops, .. } => ops.len(),
             Plan::Grant { resources, .. } => resources.len(),
             Plan::Revoke { found, .. } => found.len(),
+            Plan::Printers { grant, .. } => grant.len(),
             _ => 1,
         }
     }
 
     /// Шаг меняет AD или доступ — считается в порог массовости.
     fn counts(&self) -> bool {
-        matches!(self, Plan::Ops(_) | Plan::Create(_) | Plan::Grant { .. } | Plan::Revoke { .. })
+        matches!(
+            self,
+            Plan::Ops(_)
+                | Plan::Profile { .. }
+                | Plan::Create(_)
+                | Plan::Grant { .. }
+                | Plan::Revoke { .. }
+                | Plan::Printers { .. }
+        )
     }
 }
 
@@ -856,10 +1204,11 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
             }
         };
     }
-    let op = |kind: Kind, person: Uuid, group: Option<String>, params: Params| OpPlan { kind, person, group, params };
+    let op =
+        |kind: Kind, subject: Subject, group: Option<String>, params: Params| OpPlan { kind, subject, group, params };
     Ok(Ok(match kind {
         StepKind::CreateUser => {
-            let profile_id = try_p!(p.req_id("profile"));
+            let profile_id = try_p!(try_p!(p.profile(db, "profile").await?).ok_or_else(|| missing("profile")));
             let Some(profile) = pult_directory::profiles::active_by_id(db, profile_id).await? else {
                 return Ok(Err("Профиль учётки не найден или выключен.".into()));
             };
@@ -885,7 +1234,7 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
                 move_to: Some(pult_directory::offboard::MoveSpec { to_ou, ..Default::default() }),
                 ..Default::default()
             };
-            Plan::Ops(vec![op(Kind::Move, try_p!(p.req_id("person")), None, params)])
+            Plan::Ops(vec![op(Kind::Move, Subject::Person(try_p!(p.req_id("person"))), None, params)])
         }
         StepKind::Offboard => {
             let date = try_p!(p.date("date")).map(|d| d.to_string()).unwrap_or_default();
@@ -893,22 +1242,22 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
                 offboard: Some(pult_directory::offboard::OffboardSpec { date, ..Default::default() }),
                 ..Default::default()
             };
-            Plan::Ops(vec![op(Kind::Offboard, try_p!(p.req_id("person")), None, params)])
+            Plan::Ops(vec![op(Kind::Offboard, Subject::Person(try_p!(p.req_id("person"))), None, params)])
         }
         StepKind::Enable | StepKind::Disable => {
             let k = if kind == StepKind::Enable { Kind::Enable } else { Kind::Disable };
-            Plan::Ops(vec![op(k, try_p!(p.req_id("person")), None, Params::default())])
+            Plan::Ops(vec![op(k, try_p!(p.subject(db, "person").await?), None, Params::default())])
         }
         StepKind::AccountExpires => {
             let at = if p.flag("never") {
                 None
             } else {
                 let d = try_p!(try_p!(p.date("date")).ok_or_else(|| missing("date")));
-                Some(try_p!(local_day(db, &p.r.tz, d, 0).await?))
+                Some(try_p!(local_day(db, &p.r.tz, d, p.int("offset_days").unwrap_or(0)).await?))
             };
             let flags = FlagsInput { account_expires: Some(Expiry { at }), ..Default::default() };
             let params = Params { flags: Some(flags), ..Default::default() };
-            Plan::Ops(vec![op(Kind::SetFlags, try_p!(p.req_id("person")), None, params)])
+            Plan::Ops(vec![op(Kind::SetFlags, try_p!(p.subject(db, "person").await?), None, params)])
         }
         StepKind::SetAttributes => {
             let attributes = p.attributes("attributes");
@@ -916,41 +1265,173 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
                 return Ok(Err(missing("attributes")));
             }
             let params = Params { attributes, ..Default::default() };
-            Plan::Ops(vec![op(Kind::Update, try_p!(p.req_id("person")), None, params)])
+            Plan::Ops(vec![op(Kind::Update, try_p!(p.subject(db, "person").await?), None, params)])
+        }
+        StepKind::Update => {
+            let subject = try_p!(p.subject(db, "person").await?);
+            // Подразделение профиля — если подразделение не задано явно.
+            let profile_department: Option<String> = match try_p!(p.profile(db, "profile").await?) {
+                Some(id) => sqlx::query_scalar(
+                    "SELECT nullif(trim(d.name), '') FROM directory_profiles p JOIN departments d ON d.id = p.department_id
+                      WHERE p.id = $1",
+                )
+                .bind(id)
+                .fetch_optional(db)
+                .await?
+                .flatten(),
+                None => None,
+            };
+            // Пустые значения (незаполненные поля формы) не пишутся: перевод меняет только то, что указано.
+            let mut attributes = BTreeMap::new();
+            for (param, attr) in UPDATE_ATTRS {
+                let value = if *param == "department" {
+                    let Some(v) = p.text("department").or_else(|| profile_department.clone()) else { continue };
+                    v
+                } else if *param == "manager" {
+                    let Some(m) = try_p!(p.id("manager")) else { continue };
+                    let dn: Option<String> = sqlx::query_scalar(
+                        "SELECT a.dn FROM persons p JOIN ad_accounts a ON a.id = p.ad_account_id
+                          WHERE p.id = $1 AND NOT a.is_missing",
+                    )
+                    .bind(m)
+                    .fetch_optional(db)
+                    .await?;
+                    try_p!(
+                        dn.ok_or_else(|| "У руководителя нет учётки AD: укажите руководителя с учёткой.".to_string())
+                    )
+                } else {
+                    let Some(v) = p.text(param) else { continue };
+                    v
+                };
+                attributes.insert((*attr).to_string(), value);
+            }
+            if attributes.is_empty() {
+                Plan::Ops(Vec::new())
+            } else {
+                Plan::Ops(vec![op(Kind::Update, subject, None, Params { attributes, ..Default::default() })])
+            }
+        }
+        StepKind::ChangeProfile => {
+            let subject = try_p!(p.subject(db, "person").await?);
+            let to_id = try_p!(try_p!(p.profile(db, "profile").await?).ok_or_else(|| missing("profile")));
+            let Some(to) = pult_directory::profiles::active_by_id(db, to_id).await? else {
+                return Ok(Err("Профиль учётки не найден или выключен.".into()));
+            };
+            let mut notes = Vec::new();
+            let explicit = try_p!(p.profile(db, "old_profile").await?);
+            let from_id = match explicit {
+                Some(id) => Some(id),
+                None => match try_p!(p.person_of(db, "person").await?) {
+                    Some(person) => profile_of_person(db, person).await?,
+                    None => None,
+                },
+            };
+            // В справочнике уже новое подразделение: по нему прежний профиль не узнать, а «менять нечего» оставило
+            // бы учётку в группах прежнего профиля.
+            if explicit.is_none() && from_id == Some(to_id) {
+                return Ok(Err(format!(
+                    "Прежний профиль не определить: по справочнику у сотрудника уже новый профиль «{}». Верните в справочнике прежнее подразделение сотрудника и нажмите «Продолжить» или отмените сценарий и укажите прежнее подразделение в новой заявке.",
+                    to.name
+                )));
+            }
+            let from: Option<(String, Vec<String>)> = match from_id {
+                Some(id) => {
+                    sqlx::query_as("SELECT name, groups FROM directory_profiles WHERE id = $1")
+                        .bind(id)
+                        .fetch_optional(db)
+                        .await?
+                }
+                None => None,
+            };
+            let same = |a: &str, list: &[String]| list.iter().any(|b| pult_directory::zones::same_dn(a, b));
+            let mut ops = Vec::new();
+            let labels = |list: &[String]| -> String {
+                if list.is_empty() {
+                    "—".to_string()
+                } else {
+                    list.iter().map(|g| crate::access::group_label(g)).collect::<Vec<_>>().join(", ")
+                }
+            };
+            match &from {
+                Some((name, old)) => {
+                    notes.push(format!("Профиль: «{name}» → «{}».", to.name));
+                    notes.push(format!("Группы профиля «{}»: {}.", name, labels(old)));
+                    for g in old.iter().filter(|g| !same(g, &to.groups)) {
+                        ops.push(op(Kind::RemoveMember, subject, Some(g.clone()), Params::default()));
+                    }
+                }
+                None => notes.push(format!(
+                    "Профиль: → «{}». Прежний профиль не найден: группы прежнего профиля не убираются — проверьте вручную.",
+                    to.name
+                )),
+            }
+            notes.push(format!("Группы профиля «{}»: {}.", to.name, labels(&to.groups)));
+            let old: &[String] = from.as_ref().map(|(_, g)| g.as_slice()).unwrap_or_default();
+            for g in to.groups.iter().filter(|g| !same(g, old)) {
+                ops.push(op(Kind::AddMember, subject, Some(g.clone()), Params::default()));
+            }
+            Plan::Profile { ops, notes }
         }
         StepKind::AddGroups | StepKind::RemoveGroups => {
-            let person = try_p!(p.req_id("person"));
+            let subject = try_p!(p.subject(db, "person").await?);
             let k = if kind == StepKind::AddGroups { Kind::AddMember } else { Kind::RemoveMember };
             let groups = p.strings("groups");
             if groups.is_empty() {
                 return Ok(Err(missing("groups")));
             }
-            Plan::Ops(groups.into_iter().map(|g| op(k, person, Some(g), Params::default())).collect())
+            Plan::Ops(groups.into_iter().map(|g| op(k, subject, Some(g), Params::default())).collect())
         }
         StepKind::Grant => {
-            let person = try_p!(p.req_id("person"));
+            let subject = try_p!(p.subject(db, "person").await?);
+            let person = try_p!(p.person_of(db, "person").await?);
+            if person.is_none() && subject != Subject::New {
+                return Ok(Err(
+                    "Новая учётка не связана с сотрудником справочника: доступ выдаётся сотруднику. Укажите сотрудника в шаге «Создать учётку AD» или выдайте доступ вручную.".into()
+                ));
+            }
             let ids = p.ids("resources");
             if ids.is_empty() {
                 return Ok(Err(missing("resources")));
             }
             let resources = try_p!(resources(db, &ids).await?);
-            Plan::Grant { person, resources }
+            let until = match try_p!(p.date("until")) {
+                Some(d) => Some(try_p!(local_day(db, &p.r.tz, d, 0).await?)),
+                None if p.defs.contains_key("until") => return Ok(Err(missing("until"))),
+                None => None,
+            };
+            if let Some(u) = until
+                && access::check_until(Some(u), OffsetDateTime::now_utc()).is_err()
+            {
+                return Ok(Err("Срок доступа — в будущем и не дальше 5 лет.".into()));
+            }
+            Plan::Grant { person, resources, until }
         }
         StepKind::Revoke => {
             // Без списка ресурсов — только выданное по этой заявке (в том числе этим запуском), не всё выданное
             // сотруднику.
-            let person = try_p!(p.req_id("person"));
+            let person = try_p!(p.person_of(db, "person").await?);
             let ids = p.ids("resources");
-            let found: Vec<String> = sqlx::query_scalar(&format!(
-                "SELECT r.name FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
-                  WHERE {REVOKE_SCOPE} AND q.status = 'done' ORDER BY r.name" // SAFE: константа
-            ))
-            .bind(person)
-            .bind(&ids)
-            .bind(p.r.t.id)
-            .fetch_all(db)
-            .await?;
+            let found: Vec<String> = match person {
+                Some(person) => {
+                    sqlx::query_scalar(&format!(
+                        "SELECT r.name FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
+                          WHERE {REVOKE_SCOPE} AND q.status = 'done' ORDER BY r.name" // SAFE: константа
+                    ))
+                    .bind(person)
+                    .bind(&ids)
+                    .bind(p.r.t.id)
+                    .fetch_all(db)
+                    .await?
+                }
+                None => Vec::new(),
+            };
             Plan::Revoke { person, resources: ids, found }
+        }
+        StepKind::RoomPrinters => {
+            let room = try_p!(p.req_text("room"));
+            let person = if p.defs.contains_key("person") { try_p!(p.person_of(db, "person").await?) } else { None };
+            let (grant, manual) = room_printers(db, p.r.t.id, &room, person.is_some()).await?;
+            Plan::Printers { person, room, grant, manual }
         }
         StepKind::Approval => {
             let approver = try_p!(p.req_text("approver"));
@@ -1004,6 +1485,52 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
     }))
 }
 
+/// Принтеры кабинета из «Оборудования» (площадка заявки или без площадки): с группой AD, которая заведена
+/// включённым ресурсом доступа, — выдаются доступом (если `by_access`: сотрудник известен); остальные — строки
+/// «модель (IP)» для пункта чек-листа инженеру (путь 1 плана, до принт-сервера).
+async fn room_printers(db: &PgPool, ticket: Uuid, room: &str, by_access: bool) -> ApiResult<(Vec<Res>, Vec<String>)> {
+    type Row = (String, Option<String>, Option<String>, Option<Uuid>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT a.name, nullif(trim(a.attributes->>'model'), ''), nullif(trim(a.attributes->>'ip'), ''),
+                (SELECT r.id FROM access_resources r
+                  WHERE r.is_active AND r.group_dn IS NOT NULL
+                    AND lower(r.group_dn) = lower(trim(a.attributes->>'group_dn'))
+                  ORDER BY r.created_at LIMIT 1)
+           FROM assets a JOIN asset_types ty ON ty.id = a.type_id AND ty.code = $1
+           JOIN tickets t ON t.id = $3
+          WHERE lower(trim(a.room)) = lower(trim($2)) AND a.status <> 'retired'
+            AND (t.site_id IS NULL OR a.site_id IS NULL OR a.site_id = t.site_id)
+          ORDER BY a.name LIMIT 20",
+    )
+    .bind(crate::printers::TYPE_CODE)
+    .bind(room)
+    .bind(ticket)
+    .fetch_all(db)
+    .await?;
+    let mut ids = Vec::new();
+    let mut manual = Vec::new();
+    for (name, model, ip, resource) in rows {
+        match resource {
+            Some(r) if by_access => ids.push(r),
+            _ => {
+                let m = model.unwrap_or(name);
+                manual.push(match ip {
+                    Some(ip) => format!("{m} ({ip})"),
+                    None => m,
+                });
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let grant: Vec<Res> =
+        sqlx::query_as("SELECT id, name, owner_id, is_active FROM access_resources WHERE id = ANY($1) ORDER BY name")
+            .bind(&ids)
+            .fetch_all(db)
+            .await?;
+    Ok((grant, manual))
+}
+
 /// Описание плана для предпросмотра и ленты.
 async fn describe(db: &PgPool, pl: &Plan) -> ApiResult<Vec<String>> {
     let person = |id: Uuid| async move {
@@ -1016,52 +1543,125 @@ async fn describe(db: &PgPool, pl: &Plan) -> ApiResult<Vec<String>> {
         .flatten();
         Ok::<String, sqlx::Error>(n.unwrap_or_else(|| id.to_string()))
     };
-    Ok(match pl {
-        Plan::Ops(ops) => {
+    let subject = |s: Subject| async move {
+        Ok::<String, sqlx::Error>(match s {
+            Subject::Person(id) => person(id).await?,
+            Subject::Account(id) => {
+                let login: Option<String> =
+                    sqlx::query_scalar("SELECT sam_account_name FROM ad_accounts WHERE id = $1")
+                        .bind(id)
+                        .fetch_optional(db)
+                        .await?;
+                format!("новая учётка {}", login.unwrap_or_default()).trim().to_string()
+            }
+            Subject::New => "новая учётка".to_string(),
+        })
+    };
+    let ops_lines = |ops: &'_ [OpPlan]| {
+        let ops: Vec<(Kind, Subject, Option<String>, Params)> =
+            ops.iter().map(|o| (o.kind, o.subject, o.group.clone(), o.params.clone())).collect();
+        async move {
             let mut out = Vec::new();
-            for o in ops {
-                let who = person(o.person).await?;
-                out.push(match (o.kind, &o.group) {
+            for (kind, s, group, params) in ops {
+                let who = subject(s).await?;
+                out.push(match (kind, &group) {
                     (Kind::AddMember, Some(g)) => format!("{who}: добавить в группу {g}"),
                     (Kind::RemoveMember, Some(g)) => format!("{who}: убрать из группы {g}"),
                     (Kind::Enable, _) => format!("{who}: включить учётку"),
                     (Kind::Move, _) => format!(
                         "{who}: перенести учётку в OU {}",
-                        o.params.move_to.as_ref().map(|m| m.to_ou.as_str()).unwrap_or_default()
+                        params.move_to.as_ref().map(|m| m.to_ou.as_str()).unwrap_or_default()
                     ),
                     (Kind::Offboard, _) => format!(
                         "{who}: уволить в AD — отключить, убрать из групп, записать описание, перенести в архивную OU (после согласования вторым человеком)"
                     ),
                     (Kind::Disable, _) => format!("{who}: отключить учётку"),
-                    (Kind::SetFlags, _) => match o.params.flags.and_then(|f| f.account_expires).and_then(|e| e.at) {
+                    (Kind::SetFlags, _) => match params.flags.and_then(|f| f.account_expires).and_then(|e| e.at) {
                         Some(at) => format!("{who}: учётка не действует с {}", at.date()),
                         None => format!("{who}: учётка бессрочная"),
                     },
                     _ => {
-                        let a: Vec<String> = o.params.attributes.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                        let a: Vec<String> = params.attributes.iter().map(|(k, v)| format!("{k} = {v}")).collect();
                         format!("{who}: атрибуты {}", a.join(", "))
                     }
                 });
             }
+            Ok::<Vec<String>, sqlx::Error>(out)
+        }
+    };
+    Ok(match pl {
+        Plan::Ops(ops) if ops.is_empty() => vec!["Менять нечего: значения не заполнены.".to_string()],
+        Plan::Ops(ops) => ops_lines(ops).await?,
+        Plan::Profile { ops, notes } => {
+            let mut out = notes.clone();
+            if ops.is_empty() {
+                out.push("Группы профилей совпадают — менять нечего.".to_string());
+            }
+            out.extend(ops_lines(ops).await?);
             out
         }
         Plan::Create(inp) => {
-            vec![format!("Создать учётку: {} {} {}, OU {}", inp.last_name, inp.first_name, inp.middle_name, inp.ou)]
+            let name = format!("{} {} {}", inp.last_name, inp.first_name, inp.middle_name);
+            let mut out = vec![format!("Создать учётку: {}, OU {}", name.trim(), inp.ou)];
+            let profile: Option<String> = match inp.profile_id {
+                Some(id) => {
+                    sqlx::query_scalar("SELECT name FROM directory_profiles WHERE id = $1")
+                        .bind(id)
+                        .fetch_optional(db)
+                        .await?
+                }
+                None => None,
+            };
+            let groups = if inp.groups.is_empty() {
+                "—".to_string()
+            } else {
+                inp.groups.iter().map(|g| crate::access::group_label(g)).collect::<Vec<_>>().join(", ")
+            };
+            out.push(match profile {
+                Some(p) => format!("Профиль «{p}», группы: {groups}"),
+                None => format!("Группы: {groups}"),
+            });
+            out
         }
-        Plan::Grant { person: p, resources } => {
-            let who = person(*p).await?;
+        Plan::Grant { person: p, resources, until } => {
+            let who = match p {
+                Some(p) => person(*p).await?,
+                None => "новая учётка".to_string(),
+            };
             resources
                 .iter()
-                .map(|r| format!("{who}: выдать «{}» после согласования владельцем ресурса", r.name))
+                .map(|r| match until {
+                    Some(u) => {
+                        format!("{who}: выдать «{}» до {} после согласования владельцем ресурса", r.name, u.date())
+                    }
+                    None => format!("{who}: выдать «{}» после согласования владельцем ресурса", r.name),
+                })
                 .collect()
         }
-        Plan::Revoke { person: p, found, .. } => {
+        Plan::Revoke { person: None, .. } => vec!["Выданного через Pult доступа нет — забирать нечего".to_string()],
+        Plan::Revoke { person: Some(p), found, .. } => {
             let who = person(*p).await?;
             if found.is_empty() {
                 vec![format!("{who}: выданного доступа нет — забирать нечего")]
             } else {
                 found.iter().map(|n| format!("{who}: забрать «{n}»")).collect()
             }
+        }
+        Plan::Printers { person: p, room, grant, manual } => {
+            let mut out = Vec::new();
+            if grant.is_empty() && manual.is_empty() {
+                out.push(format!("Кабинет {room}: в «Оборудовании» принтеров нет"));
+            }
+            if let Some(p) = p {
+                let who = person(*p).await?;
+                out.extend(
+                    grant.iter().map(|r| format!("{who}: выдать принтер «{}» после согласования владельцем", r.name)),
+                );
+            }
+            if !manual.is_empty() {
+                out.push(format!("Пункт чек-листа: Подключить принтеры (кабинет {room}): {}", manual.join("; ")));
+            }
+            out
         }
         Plan::Approval { approver, person: p, text } => {
             let mut out = vec![match (approver.as_str(), p) {
@@ -1179,8 +1779,8 @@ pub(crate) async fn start(
     for (i, d) in steps.iter().enumerate() {
         let first = i == 0;
         sqlx::query(
-            "INSERT INTO scenario_run_steps (run_id, position, kind, title, params, status, attempt)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO scenario_run_steps (run_id, position, kind, title, params, status, attempt, run_if)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(run)
         .bind(i as i32 + 1)
@@ -1189,6 +1789,7 @@ pub(crate) async fn start(
         .bind(json!(d.params))
         .bind(if first { "queued" } else { "pending" })
         .bind(i32::from(first))
+        .bind(&d.when)
         .execute(&mut **tx)
         .await?;
     }
@@ -1369,7 +1970,7 @@ pub async fn tick(core: &Core) -> ApiResult<usize> {
           WHERE s.status = 'waiting' AND r.status IN ('running', 'waiting')
             AND ((s.kind = 'wait_date' AND s.wait_until <= now())
                  OR s.kind = 'resolve'
-                 OR (s.kind IN ('checklist', 'inventory_check') AND s.approval IS NULL
+                 OR (s.kind IN ('checklist', 'inventory_check', 'access.room_printers') AND s.approval IS NULL
                      AND (s.checklist_item_id IS NULL
                           OR EXISTS (SELECT 1 FROM ticket_checklist_items i
                                       WHERE i.id = s.checklist_item_id AND i.done_at IS NOT NULL))))
@@ -1504,6 +2105,7 @@ struct StepRow {
     checklist_item_id: Option<Uuid>,
     wait_until: Option<OffsetDateTime>,
     result: Option<Value>,
+    run_if: Option<String>,
     ticket_id: Uuid,
     acting_user: Uuid,
     started_by: Option<Uuid>,
@@ -1512,7 +2114,7 @@ struct StepRow {
 }
 
 const STEP_SQL: &str = "SELECT s.id, s.run_id, s.position, s.kind, s.title, s.params, s.status, s.attempt, s.approval,
-        s.approver_kind, s.checklist_item_id, s.wait_until, s.result, r.ticket_id, r.acting_user, r.started_by,
+        s.approver_kind, s.checklist_item_id, s.wait_until, s.result, s.run_if, r.ticket_id, r.acting_user, r.started_by,
         r.status AS run_status, c.name AS scenario_name
    FROM scenario_run_steps s JOIN scenario_runs r ON r.id = s.run_id JOIN scenarios c ON c.id = r.scenario_id";
 
@@ -1619,12 +2221,64 @@ async fn run_step(core: &Core, id: Uuid, attempt: i32) -> ApiResult<()> {
     };
     let t = ticket_ctx(&core.db, st.ticket_id).await?;
     let defs: BTreeMap<String, Source> = serde_json::from_value(st.params.clone()).unwrap_or_default();
-    let r = Resolver::new(&core.db, &t, &st.scenario_name).await?;
+    let mut r = Resolver::new(&core.db, &t, &st.scenario_name).await?;
+    r.run = Some((st.run_id, st.position));
+    // Условие шага (у согласования его нет — защита в глубину): поля нет в форме категории заявки — ошибка;
+    // поле не заполнено — шаг пропускается.
+    let condition = st.run_if.as_deref().filter(|_| kind != StepKind::Approval);
+    if let Some(key) = condition
+        && !form_keys(&core.db, t.category_id).await?.iter().any(|k| k == key)
+    {
+        return fail_now(core, id, attempt, tr_to(lang, &condition_error(key)).into_owned(), lang).await;
+    }
+    if let Some(key) = condition.filter(|k| !r.filled(k)) {
+        let mut tx = core.db.begin().await?;
+        if let Some(st) = lock_step(&mut tx, id).await?.filter(|s| s.current(attempt)) {
+            let text = tr_to(lang, &format!("пропущен: поле формы «{key}» не заполнено.")).into_owned();
+            finish(&mut tx, &st, Done::Skipped { text }, lang).await?;
+        }
+        tx.commit().await?;
+        return Ok(());
+    }
     let p = P { defs: &defs, r: &r };
-    let pl = match plan(&core.db, kind, &p).await? {
+    // Смена профиля при повторе — список операций первого выполнения: профили и справочник могли измениться,
+    // а сделанное найдётся по ключам (вид и группа).
+    let saved = if kind == StepKind::ChangeProfile { saved_profile(&st) } else { None };
+    let pl = match saved {
+        Some((list, notes)) => p.subject(&core.db, "person").await?.map(|subject| Plan::Profile {
+            ops: list
+                .into_iter()
+                .map(|o| OpPlan { kind: o.kind, subject, group: Some(o.group), params: Params::default() })
+                .collect(),
+            notes,
+        }),
+        None => plan(&core.db, kind, &p).await?,
+    };
+    let pl = match pl {
         Ok(pl) => pl,
         Err(msg) => return fail_now(core, id, attempt, tr_to(lang, &msg).into_owned(), lang).await,
     };
+    // Менять нечего (значения не заполнены, группы профилей совпадают) — шаг выполнен без операций.
+    let nothing = match &pl {
+        Plan::Ops(ops) if ops.is_empty() => Some("менять нечего: значения не заполнены."),
+        Plan::Profile { ops, .. } if ops.is_empty() => Some("группы профилей совпадают — менять нечего."),
+        _ => None,
+    };
+    if let Some(text) = nothing {
+        let mut tx = core.db.begin().await?;
+        if let Some(st) = lock_step(&mut tx, id).await?.filter(|s| s.current(attempt)) {
+            let mut text = tr_to(lang, text).into_owned();
+            if let Plan::Profile { notes, .. } = &pl {
+                text = format!(
+                    "{} {text}",
+                    notes.iter().map(|n| tr_to(lang, n).into_owned()).collect::<Vec<_>>().join(" ")
+                );
+            }
+            finish(&mut tx, &st, Done::Ok { text, result: None }, lang).await?;
+        }
+        tx.commit().await?;
+        return Ok(());
+    }
     let s: RobotSettings = settings::load(&core.db).await?;
     if pl.counts() && st.approval.as_deref() != Some("approved") {
         let before = run_objects(&core.db, st.run_id, st.position).await?;
@@ -1637,7 +2291,23 @@ async fn run_step(core: &Core, id: Uuid, attempt: i32) -> ApiResult<()> {
     let basis = format!("Заявка #{}: сценарий «{}», шаг {} «{}».", t.number, st.scenario_name, st.position, st.label());
     let basis = tr_to(lang, &basis).into_owned();
     match pl {
-        Plan::Ops(list) => run_ops(core, &st, &t, list, basis, lang).await,
+        Plan::Ops(list) => run_ops(core, &st, &t, list, false, basis, lang).await,
+        Plan::Profile { ops, notes } => {
+            let notes: Vec<String> = notes.iter().map(|n| tr_to(lang, n).into_owned()).collect();
+            let saved: Vec<SavedOp> =
+                ops.iter().filter_map(|o| Some(SavedOp { kind: o.kind, group: o.group.clone()? })).collect();
+            sqlx::query(
+                "UPDATE scenario_run_steps
+                    SET result = coalesce(result, '{}'::jsonb) || jsonb_build_object('notes', $2::text[], 'ops', $3::jsonb)
+                  WHERE id = $1",
+            )
+            .bind(st.id)
+            .bind(&notes)
+            .bind(json!(saved))
+            .execute(&core.db)
+            .await?;
+            run_ops(core, &st, &t, ops, true, basis, lang).await
+        }
         Plan::Create(inp) => run_create(core, &st, &t, *inp, basis, lang).await,
         other => {
             let ex = if matches!(other, Plan::Approval { .. }) {
@@ -1680,8 +2350,20 @@ async fn excluded(db: &PgPool, st: &StepRow, t: &TicketCtx, r: &Resolver<'_>) ->
     Ok(users)
 }
 
-/// Неудавшаяся (не отклонённая) операция шага с этим номером — последняя по времени.
-async fn failed_op(db: &PgPool, step: Uuid, i: usize) -> ApiResult<Option<Uuid>> {
+/// Место операции смены профиля в ключе: вид и группа, а не номер в списке — ключ не зависит от порядка.
+/// FNV-1a нормализованного DN: в ключе нет `:` и символов шаблона LIKE.
+fn group_slot(kind: Kind, group: &str) -> String {
+    let norm: String = group.split(',').map(|p| p.trim().to_lowercase()).collect::<Vec<_>>().join(",");
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in norm.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{}{h:016x}", if kind == Kind::RemoveMember { "r" } else { "a" })
+}
+
+/// Неудавшаяся (не отклонённая) операция шага на этом месте — последняя по времени.
+async fn failed_op(db: &PgPool, step: Uuid, i: &str) -> ApiResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT id FROM directory_operations
           WHERE robot AND idempotency_key LIKE $1 AND status = 'failed' AND approval IS DISTINCT FROM 'rejected'
@@ -1692,8 +2374,8 @@ async fn failed_op(db: &PgPool, step: Uuid, i: usize) -> ApiResult<Option<Uuid>>
     .await?)
 }
 
-/// Номер операции шага уже выполнен или ещё выполняется (какой-либо попыткой): новую не ставить.
-async fn index_taken(db: &PgPool, step: Uuid, i: usize) -> ApiResult<bool> {
+/// Операция шага на этом месте уже выполнена или ещё выполняется (какой-либо попыткой): новую не ставить.
+async fn index_taken(db: &PgPool, step: Uuid, i: &str) -> ApiResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM directory_operations
                          WHERE robot AND idempotency_key LIKE $1 AND status <> 'failed')",
@@ -1704,18 +2386,24 @@ async fn index_taken(db: &PgPool, step: Uuid, i: usize) -> ApiResult<bool> {
 }
 
 /// Операции каталога шага: каждая — со своим ключом; сделанные и идущие с прежних попыток не повторяются.
+/// Место в ключе — номер операции, а при `by_group` (смена профиля) — вид и группа.
 /// Перед каждой — проверка «робот не остановлен, лимит не исчерпан, шаг не отменён».
 async fn run_ops(
     core: &Core,
     st: &StepRow,
     t: &TicketCtx,
     list: Vec<OpPlan>,
+    by_group: bool,
     basis: String,
     lang: Lang,
 ) -> ApiResult<()> {
     set_expected(&core.db, st.id, list.len()).await?;
     for (i, o) in list.into_iter().enumerate() {
-        if index_taken(&core.db, st.id, i).await? {
+        let i = match (&o.group, by_group) {
+            (Some(g), true) => group_slot(o.kind, g),
+            _ => i.to_string(),
+        };
+        if index_taken(&core.db, st.id, &i).await? {
             continue;
         }
         if !may_go(core, st.id, st.attempt, true).await? {
@@ -1723,7 +2411,7 @@ async fn run_ops(
         }
         // Перенос и увольнение после ошибки продолжаются той же операцией (сделанные шаги, согласование).
         if matches!(o.kind, Kind::Move | Kind::Offboard)
-            && let Some(op) = failed_op(&core.db, st.id, i).await?
+            && let Some(op) = failed_op(&core.db, st.id, &i).await?
         {
             match dir_create::retry_robot(core, st.acting_user, op).await {
                 Ok(_) => continue,
@@ -1733,9 +2421,18 @@ async fn run_ops(
                 }
             }
         }
+        let target = match o.subject {
+            Subject::Person(p) => Target::Person(p),
+            Subject::Account(a) => Target::Account(a),
+            // Только в предпросмотре: при выполнении «новая учётка» уже найдена.
+            Subject::New => {
+                let msg = tr_to(lang, "Новой учётки нет: шаг «Создать учётку AD» этого запуска её не создал.");
+                return fail_now(core, st.id, st.attempt, msg.into_owned(), lang).await;
+            }
+        };
         let n = NewOperation {
             kind: o.kind,
-            target: Target::Person(o.person),
+            target,
             group_dn: o.group,
             params: o.params,
             basis: basis.clone(),
@@ -1868,8 +2565,22 @@ async fn run_local(
     lang: Lang,
 ) -> ApiResult<()> {
     match pl {
-        Plan::Grant { person, resources } => grant(tx, st, person, &resources).await,
-        Plan::Revoke { person, resources, .. } => revoke(tx, st, person, &resources, lang).await,
+        Plan::Grant { person: Some(person), resources, until } => {
+            ask_grants(tx, st, person, &resources, until).await?;
+            let result = json!({"expected": resources.len()});
+            set_waiting(tx, st, None, None, result).await?;
+            enqueue_check(&mut **tx, st.id).await
+        }
+        Plan::Grant { person: None, .. } => {
+            let error = tr_to(lang, "Новая учётка не связана с сотрудником справочника: доступ выдаётся сотруднику. Укажите сотрудника в шаге «Создать учётку AD» или выдайте доступ вручную.").into_owned();
+            finish(tx, st, Done::Failed { error, terminal: false }, lang).await
+        }
+        Plan::Revoke { person: Some(person), resources, .. } => revoke(tx, st, person, &resources, lang).await,
+        Plan::Revoke { person: None, .. } => {
+            let text = tr_to(lang, "выданного доступа нет — забирать нечего.").into_owned();
+            finish(tx, st, Done::Ok { text, result: None }, lang).await
+        }
+        Plan::Printers { person, room, grant, manual } => printers(tx, st, person, &room, &grant, &manual, lang).await,
         Plan::Approval { approver, person, text } => {
             let body = text.unwrap_or_else(|| tr_to(lang, "Нужно согласование шага сценария.").into_owned());
             wait_approval(tx, st, &approver, person, &body, excluded, lang).await
@@ -1901,8 +2612,54 @@ async fn run_local(
             set_waiting(tx, st, None, None, json!({"text": text, "closure_code": closure_code})).await?;
             enqueue_check(&mut **tx, st.id).await
         }
-        Plan::Ops(_) | Plan::Create(_) => Ok(()),
+        Plan::Ops(_) | Plan::Profile { .. } | Plan::Create(_) => Ok(()),
     }
+}
+
+/// Принтеры кабинета: ресурсы-группы — запросами доступа (согласует владелец, выдаёт робот), остальные — пунктом
+/// чек-листа «Подключить принтеры: …» инженеру. Шаг ждёт и пункт, и выдачу.
+#[allow(clippy::too_many_arguments)]
+async fn printers(
+    tx: &mut Transaction<'_, Postgres>,
+    st: &StepRow,
+    person: Option<Uuid>,
+    room: &str,
+    grant: &[Res],
+    manual: &[String],
+    lang: Lang,
+) -> ApiResult<()> {
+    let grant: &[Res] = if person.is_some() { grant } else { &[] };
+    if grant.is_empty() && manual.is_empty() {
+        let text = tr_to(lang, &format!("в кабинете {room} принтеров в «Оборудовании» нет.")).into_owned();
+        return finish(tx, st, Done::Ok { text, result: None }, lang).await;
+    }
+    if let Some(p) = person
+        && !grant.is_empty()
+    {
+        ask_grants(tx, st, p, grant, None).await?;
+    }
+    // «Продолжить» (например, после неудачной выдачи) не добавляет второй такой же пункт: пункт шага, если он ещё
+    // есть в заявке, остаётся тем же.
+    let existing: Option<Uuid> = match st.checklist_item_id {
+        Some(item) => {
+            sqlx::query_scalar("SELECT id FROM ticket_checklist_items WHERE id = $1 AND ticket_id = $2")
+                .bind(item)
+                .bind(st.ticket_id)
+                .fetch_optional(&mut **tx)
+                .await?
+        }
+        None => None,
+    };
+    let item = if manual.is_empty() {
+        None
+    } else if existing.is_some() {
+        existing
+    } else {
+        let title = tr_to(lang, &format!("Подключить принтеры (кабинет {room}): {}", manual.join("; "))).into_owned();
+        Some(add_item(tx, st, &title).await?)
+    };
+    set_waiting(tx, st, item, None, json!({"expected": grant.len(), "printers": manual})).await?;
+    enqueue_check(&mut **tx, st.id).await
 }
 
 /// Шаг ждёт события (пункт, дата, решение заявки): задача отпущена, сценарий — «ждёт».
@@ -1934,7 +2691,14 @@ async fn set_waiting(
 /// Выдать доступ механизмом Р1: запрос доступа шага, согласование владельцем ресурса, очередь робота. Шаг
 /// ждёт (задачу не держит), итог приходит событием. Повтор («Продолжить») — от имени нажавшего: неудавшаяся
 /// выдача ставится заново, запрос со снятым согласованием (ресурс изменили) снова уходит владельцу.
-async fn grant(tx: &mut Transaction<'_, Postgres>, st: &StepRow, person: Uuid, resources: &[Res]) -> ApiResult<()> {
+/// `until` — срок доступа: после него робот заберёт доступ сам (владелец может изменить при согласовании).
+async fn ask_grants(
+    tx: &mut Transaction<'_, Postgres>,
+    st: &StepRow,
+    person: Uuid,
+    resources: &[Res],
+    until: Option<OffsetDateTime>,
+) -> ApiResult<()> {
     let t: T = sqlx::query_as(&tickets::select_t("WHERE id = $1")).bind(st.ticket_id).fetch_one(&mut **tx).await?;
     let c = notify::ctx_tx(tx).await?;
     for r in resources {
@@ -1951,8 +2715,8 @@ async fn grant(tx: &mut Transaction<'_, Postgres>, st: &StepRow, person: Uuid, r
             None => {
                 sqlx::query(
                     "INSERT INTO access_requests (ticket_id, resource_id, person_id, status, approver_id, sent_at,
-                                                  scenario_step_id, on_behalf_of)
-                     VALUES ($1, $2, $3, 'pending', $4, now(), $5, $6)",
+                                                  scenario_step_id, on_behalf_of, expires_at)
+                     VALUES ($1, $2, $3, 'pending', $4, now(), $5, $6, $7)",
                 )
                 .bind(st.ticket_id)
                 .bind(r.id)
@@ -1960,6 +2724,7 @@ async fn grant(tx: &mut Transaction<'_, Postgres>, st: &StepRow, person: Uuid, r
                 .bind(r.owner_id)
                 .bind(st.id)
                 .bind(st.acting_user)
+                .bind(until)
                 .execute(&mut **tx)
                 .await?;
                 access::ask_owner(tx, &t, r.owner_id, &r.name, &c).await?;
@@ -1994,9 +2759,7 @@ async fn grant(tx: &mut Transaction<'_, Postgres>, st: &StepRow, person: Uuid, r
             }
         }
     }
-    let result = json!({"expected": resources.len()});
-    set_waiting(tx, st, None, None, result).await?;
-    enqueue_check(&mut **tx, st.id).await
+    Ok(())
 }
 
 /// Забрать доступ механизмом Р1: выданные запросы сотрудника (все или к этим ресурсам) — роботу на отзыв.
@@ -2256,6 +3019,10 @@ enum Done {
         text: String,
         result: Option<Value>,
     },
+    /// Условие шага не выполнено: шаг пропущен, сценарий идёт дальше.
+    Skipped {
+        text: String,
+    },
     /// `terminal` — сценарий завершён с ошибкой (отказ в согласовании), иначе остановлен: «Продолжить».
     Failed {
         error: String,
@@ -2308,21 +3075,27 @@ async fn progress(tx: &mut Transaction<'_, Postgres>, run: Uuid, lang: Lang) -> 
 /// остановлен (или завершён с ошибкой), инженеру — «что сделано / что нет».
 async fn finish(tx: &mut Transaction<'_, Postgres>, st: &StepRow, done: Done, lang: Lang) -> ApiResult<()> {
     let t: T = sqlx::query_as(&tickets::select_t("WHERE id = $1")).bind(st.ticket_id).fetch_one(&mut **tx).await?;
+    let done = match done {
+        Done::Ok { text, result } => Ok(("done", text, result)),
+        Done::Skipped { text } => Ok(("skipped", text, None)),
+        Done::Failed { error, terminal } => Err((error, terminal)),
+    };
     match done {
-        Done::Ok { text, result } => {
+        Ok((status, text, result)) => {
             sqlx::query(
-                "UPDATE scenario_run_steps SET status = 'done', finished_at = now(), error = NULL,
+                "UPDATE scenario_run_steps SET status = $3, finished_at = now(), error = NULL,
                         result = coalesce(result, '{}'::jsonb) || coalesce($2, '{}'::jsonb)
                   WHERE id = $1",
             )
             .bind(st.id)
             .bind(result)
+            .bind(status)
             .execute(&mut **tx)
             .await?;
             say(tx, t.id, lang, &step_line(st, lang, &text)).await?;
             advance(tx, &t, st, lang).await
         }
-        Done::Failed { error, terminal } => {
+        Err((error, terminal)) => {
             let error: String = error.chars().take(2000).collect();
             sqlx::query(
                 "UPDATE scenario_run_steps SET status = 'failed', finished_at = now(), error = $2 WHERE id = $1",
@@ -2450,6 +3223,7 @@ pub async fn check_step(core: &Core, id: Uuid) -> ApiResult<()> {
         Some(StepKind::Grant) => check_grant(&mut tx, &st, lang).await?,
         Some(StepKind::Revoke) => check_revoke(&mut tx, &st, lang).await?,
         Some(StepKind::Checklist | StepKind::Inventory) => check_item(&mut tx, &st, lang).await?,
+        Some(StepKind::RoomPrinters) => check_printers(&mut tx, &st, lang).await?,
         Some(StepKind::WaitDate) if st.status == "waiting" => st
             .wait_until
             .filter(|w| *w <= OffsetDateTime::now_utc())
@@ -2491,9 +3265,9 @@ async fn check_ops(
     kind: StepKind,
     lang: Lang,
 ) -> ApiResult<Option<Done>> {
-    type Row = (i32, bool, bool, Option<String>, Option<String>, Option<Uuid>, Option<String>);
+    type Row = (String, bool, bool, Option<String>, Option<String>, Option<Uuid>, Option<String>);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT split_part(idempotency_key, ':', 4)::int AS i, bool_or(status = 'done') AS done,
+        "SELECT split_part(idempotency_key, ':', 4) AS i, bool_or(status = 'done') AS done,
                 bool_or(status NOT IN ('done', 'failed')) AS busy,
                 (array_agg(error ORDER BY created_at DESC))[1] AS error,
                 (array_agg(approval ORDER BY created_at DESC))[1] AS approval,
@@ -2513,10 +3287,11 @@ async fn check_ops(
     let approvers = names(tx, &approvers).await?;
     if done >= expected {
         let text = match (kind, rows.iter().find_map(|r| r.6.clone())) {
-            (StepKind::CreateUser, Some(login)) => format!("учётка {login} создана."),
-            _ => format!("выполнено, операций каталога: {done}."),
+            (StepKind::CreateUser, Some(login)) => tr_to(lang, &format!("учётка {login} создана.")).into_owned(),
+            (StepKind::ChangeProfile, _) => profile_report(tx, st, lang).await?,
+            _ => tr_to(lang, &format!("выполнено, операций каталога: {done}.")).into_owned(),
         };
-        let text = with_approvers(lang, tr_to(lang, &text).into_owned(), &approvers);
+        let text = with_approvers(lang, text, &approvers);
         return Ok(Some(Done::Ok { text, result: Some(json!({"done": done})) }));
     }
     if rows.len() < expected || rows.iter().any(|r| !r.1 && r.2) {
@@ -2527,6 +3302,35 @@ async fn check_ops(
     let errors: Vec<String> = failed.iter().filter_map(|r| r.3.clone()).collect();
     let error = format!("операция каталога не выполнена: {}", errors.join("; "));
     Ok(Some(Done::Failed { error: tr_to(lang, &error).into_owned(), terminal }))
+}
+
+/// Отчёт смены профиля: прежний и новый профиль, из каких групп убрана учётка, в какие добавлена.
+async fn profile_report(tx: &mut Transaction<'_, Postgres>, st: &StepRow, lang: Lang) -> ApiResult<String> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT kind, group_dn FROM directory_operations
+          WHERE robot AND idempotency_key LIKE $1 AND status = 'done' ORDER BY created_at",
+    )
+    .bind(format!("{KEY_PREFIX}{}:%", st.id))
+    .fetch_all(&mut **tx)
+    .await?;
+    let list = |k: Kind| -> String {
+        let v: Vec<String> = rows
+            .iter()
+            .filter(|(kind, _)| kind == k.code())
+            .filter_map(|(_, g)| g.as_deref().map(crate::access::group_label))
+            .collect();
+        if v.is_empty() { "—".to_string() } else { v.join(", ") }
+    };
+    let mut out: Vec<String> = st
+        .result
+        .as_ref()
+        .and_then(|r| r.get("notes"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let line = format!("убрана из групп: {}; добавлена в группы: {}.", list(Kind::RemoveMember), list(Kind::AddMember));
+    out.push(tr_to(lang, &line).into_owned());
+    Ok(out.join(" "))
 }
 
 type AccessRow = (String, Option<String>, Option<String>, Option<Uuid>, String);
@@ -2622,6 +3426,29 @@ async fn check_item(tx: &mut Transaction<'_, Postgres>, st: &StepRow, lang: Lang
         }
         Some((None, _)) => None,
     })
+}
+
+/// Принтеры кабинета: пункт чек-листа (если есть) выполнен и выдача принтеров-ресурсов (если есть) завершена.
+async fn check_printers(tx: &mut Transaction<'_, Postgres>, st: &StepRow, lang: Lang) -> ApiResult<Option<Done>> {
+    if st.status != "waiting" {
+        return Ok(None);
+    }
+    let mut texts = Vec::new();
+    if st.checklist_item_id.is_some() {
+        match check_item(tx, st, lang).await? {
+            Some(Done::Ok { text, .. }) => texts.push(text),
+            None => return Ok(None),
+            other => return Ok(other),
+        }
+    }
+    if st.expected() > 0 {
+        match check_grant(tx, st, lang).await? {
+            Some(Done::Ok { text, .. }) => texts.push(text),
+            None => return Ok(None),
+            other => return Ok(other),
+        }
+    }
+    Ok(Some(Done::Ok { text: texts.join(" "), result: None }))
 }
 
 /// «Решить заявку»: когда все пункты чек-листа закрыты (и изменение согласовано), робот решает заявку.
@@ -3125,6 +3952,7 @@ async fn preview_steps(
     let user_g = rbac::load_grants(&core.db, acting).await?;
     let g = rbac::robot_grants_for(&core.db, acting).await?;
     let s: RobotSettings = settings::load(&core.db).await?;
+    let keys = form_keys(&core.db, t.category_id).await?;
     let mut out = Vec::new();
     for (i, d) in steps.iter().enumerate() {
         let position = i as i32 + 1;
@@ -3145,7 +3973,11 @@ async fn preview_steps(
             out.push(pv);
             continue;
         };
-        if let Some(k) = kind.ad_kind() {
+        let mut needs: Vec<Kind> = kind.ad_kind().into_iter().collect();
+        if kind == StepKind::ChangeProfile {
+            needs.push(Kind::RemoveMember);
+        }
+        for k in needs {
             let code = k.permission().code;
             if !robot_g.has(k.permission()) {
                 let w = format!("Роли «Робот» не выдано право {code}: шаг остановится. Выдайте его в «Роли и права».");
@@ -3157,11 +3989,27 @@ async fn preview_steps(
                 pv.warnings.push(tr_to(lang, &w).into_owned());
             }
         }
+        // Условие: поля нет в форме — шаг остановится; не заполнено — шаг пропустится, считать нечего.
+        if let Some(key) = d.when.as_deref().filter(|_| kind != StepKind::Approval) {
+            if !keys.iter().any(|k| k == key) {
+                pv.warnings.push(tr_to(lang, &condition_error(key)).into_owned());
+                out.push(pv);
+                continue;
+            }
+            if !r.filled(key) {
+                let line = format!("Условие: поле формы «{key}» не заполнено — шаг будет пропущен.");
+                pv.summary.push(tr_to(lang, &line).into_owned());
+                out.push(pv);
+                continue;
+            }
+            let line = format!("Условие: поле формы «{key}» заполнено — шаг выполнится.");
+            pv.summary.push(tr_to(lang, &line).into_owned());
+        }
         let p = P { defs: &d.params, r: &r };
         match plan(&core.db, kind, &p).await? {
             Err(m) => pv.warnings.push(tr_to(lang, &m).into_owned()),
             Ok(pl) => {
-                pv.summary = describe(&core.db, &pl).await?.into_iter().map(|x| tr_to(lang, &x).into_owned()).collect();
+                pv.summary.extend(describe(&core.db, &pl).await?.into_iter().map(|x| tr_to(lang, &x).into_owned()));
                 if let Plan::Create(inp) = &pl {
                     match dir_create::preview_for(core, &g, acting, viewer, inp).await {
                         Ok(c) => {
@@ -3175,8 +4023,14 @@ async fn preview_steps(
                     }
                 }
                 pv.objects = pl.objects();
-                pv.mass = matches!(pl, Plan::Ops(_) | Plan::Grant { .. } | Plan::Revoke { .. })
-                    && exceeds(pv.objects, s.mass_threshold);
+                pv.mass = matches!(
+                    pl,
+                    Plan::Ops(_)
+                        | Plan::Profile { .. }
+                        | Plan::Grant { .. }
+                        | Plan::Revoke { .. }
+                        | Plan::Printers { .. }
+                ) && exceeds(pv.objects, s.mass_threshold);
             }
         }
         out.push(pv);
@@ -3197,6 +4051,8 @@ pub struct Scenario {
     pub steps: Vec<StepDef>,
     /// Сколько раз запускался.
     pub runs: i64,
+    /// Типовой сценарий, поставляемый с Pult (`onboarding`, `offboarding`, `transfer`, `temporary`); пусто — свой.
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -3263,6 +4119,7 @@ struct ScenarioRow {
     version: i32,
     steps: Value,
     runs: i64,
+    code: Option<String>,
 }
 
 impl ScenarioRow {
@@ -3276,12 +4133,13 @@ impl ScenarioRow {
             version: self.version,
             steps: serde_json::from_value(self.steps).unwrap_or_default(),
             runs: self.runs,
+            code: self.code,
         }
     }
 }
 
 const SCENARIO_SQL: &str = "SELECT c.id, c.name, c.description, c.category_id, c.is_active, c.version, v.steps,
-        (SELECT count(*) FROM scenario_runs r WHERE r.scenario_id = c.id) AS runs
+        (SELECT count(*) FROM scenario_runs r WHERE r.scenario_id = c.id) AS runs, c.code
    FROM scenarios c JOIN scenario_versions v ON v.scenario_id = c.id AND v.version = c.version";
 
 async fn checked(core: &Core, b: &ScenarioInput) -> ApiResult<()> {
@@ -3403,16 +4261,18 @@ async fn update_scenario(
     user.require(&MANAGE)?;
     checked(&core, &b).await?;
     let mut tx = core.db.begin().await?;
-    let cur: Option<(i32, Value)> = sqlx::query_as(
-        "SELECT c.version, v.steps FROM scenarios c
+    let cur: Option<(i32, Value, Option<Uuid>)> = sqlx::query_as(
+        "SELECT c.version, v.steps, v.created_by FROM scenarios c
            JOIN scenario_versions v ON v.scenario_id = c.id AND v.version = c.version WHERE c.id = $1 FOR UPDATE OF c",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((version, steps)) = cur else { return Err(ApiError::NotFound) };
+    let Some((version, steps, author)) = cur else { return Err(ApiError::NotFound) };
     let before: Vec<StepDef> = serde_json::from_value(steps).unwrap_or_default();
-    let changed = before != b.steps;
+    // У версии нет автора (типовой сценарий из поставки) — сохранение делает новую версию от имени сохранившего:
+    // автозапуски пойдут от его имени.
+    let changed = before != b.steps || author.is_none();
     let version = if changed {
         let v = version + 1;
         sqlx::query("INSERT INTO scenario_versions (scenario_id, version, steps, created_by) VALUES ($1, $2, $3, $4)")
@@ -3781,6 +4641,7 @@ mod tests {
             kind: kind.into(),
             title: String::new(),
             params: params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            when: None,
         }
     }
 
@@ -3922,12 +4783,89 @@ mod tests {
         assert!(validate(&[approval("engineer")], &form).is_ok());
         assert!(validate(&[approval("manager")], &form).unwrap_err().contains("manager"));
         assert!(validate(&[approval("boss")], &form).is_err());
-        // Руководитель-согласующий — только значением: иначе заявитель указал бы согласующим себя.
+        // Руководитель-согласующий из поля формы — можно, но такое согласование не открывает шаги AD с целью
+        // из формы: заявитель указал бы согласующим себя.
         let with_manager =
             step("approval", &[("approver", c(json!("manager"))), ("manager", Source::Field { key: "boss".into() })]);
-        assert!(validate(&[with_manager], &form).unwrap_err().contains("только значением"));
+        assert!(validate(std::slice::from_ref(&with_manager), &form).is_ok());
+        let disable = step("ad.disable", &[("person", Source::Field { key: "boss".into() })]);
+        assert!(validate(&[with_manager.clone(), disable.clone()], &form).unwrap_err().contains("Согласование"));
+        let engineer = step("approval", &[("approver", c(json!("engineer")))]);
+        assert!(validate(&[with_manager, engineer, disable], &form).is_ok());
         let with_const = step("approval", &[("approver", c(json!("manager"))), ("manager", c(json!(ID)))]);
         assert!(validate(&[with_const], &form).is_ok());
+    }
+
+    #[test]
+    fn new_account_conditions_and_update() {
+        let form = [field("who", "person"), field("end", "date"), field("temp", "bool"), field("dep", "text")];
+        let new = || Source::Ticket { key: NEW_ACCOUNT.into() };
+        let create = step(
+            "ad.create_user",
+            &[("last_name", c(json!("Иванов"))), ("first_name", c(json!("Иван"))), ("profile", c(json!(ID)))],
+        );
+        let expires = step("ad.account_expires", &[("person", new()), ("date", c(json!("2027-01-31")))]);
+        // «Новая учётка» — только после создания и только сотрудником шага.
+        assert!(validate(std::slice::from_ref(&expires), &form).unwrap_err().contains("раньше"));
+        assert!(validate(&[create.clone(), expires.clone()], &form).is_ok(), "не выбор заявителя — без согласования");
+        let as_manager = step("ad.update", &[("person", c(json!(ID))), ("manager", new())]);
+        assert!(validate(&[create.clone(), as_manager], &form).unwrap_err().contains("не подходит"));
+        let notify = step("notify", &[("to", c(json!("requester"))), ("text", c(json!("x")))]);
+        // Условие — поле формы, не «Сотрудник»; у согласования условия нет.
+        let mut cond = expires.clone();
+        cond.when = Some("temp".into());
+        assert!(validate(&[create.clone(), cond.clone()], &form).is_ok());
+        cond.when = Some("who".into());
+        assert!(validate(&[create.clone(), cond.clone()], &form).unwrap_err().contains("условие"));
+        cond.when = Some("nope".into());
+        assert!(validate(&[create.clone(), cond], &form).is_err());
+        let mut approval = step("approval", &[("approver", c(json!("engineer")))]);
+        approval.when = Some("temp".into());
+        assert!(validate(&[approval, notify], &form).unwrap_err().contains("условия нет"));
+        // Изменение атрибутов: хотя бы одно значение; из формы — после согласования.
+        let empty = step("ad.update", &[("person", c(json!(ID)))]);
+        assert!(validate(&[empty], &form).unwrap_err().contains("что изменить"));
+        let dep = step("ad.update", &[("person", c(json!(ID))), ("department", Source::Field { key: "dep".into() })]);
+        assert!(validate(std::slice::from_ref(&dep), &form).unwrap_err().contains("Согласование"));
+        let engineer = step("approval", &[("approver", c(json!("engineer")))]);
+        assert!(validate(&[engineer, dep], &form).is_ok());
+        // Смена профиля и принтеры кабинета: значения из формы — тоже после согласования.
+        let profile =
+            step("ad.change_profile", &[("person", c(json!(ID))), ("profile", Source::Field { key: "dep".into() })]);
+        assert!(validate(&[profile], &form).is_err());
+        let printers = step("access.room_printers", &[("person", new()), ("room", c(json!("101")))]);
+        assert!(validate(&[create, printers], &form).is_ok());
+        // Подразделение из профиля — тоже «что изменить».
+        let by_profile = step("ad.update", &[("person", c(json!(ID))), ("profile", c(json!(ID)))]);
+        assert!(validate(&[by_profile], &form).is_ok());
+    }
+
+    #[test]
+    fn condition_on_flag() {
+        let t = TicketCtx {
+            id: Uuid::nil(),
+            number: 1,
+            title: String::new(),
+            requester_id: None,
+            requester_user_id: None,
+            contact_room: None,
+            form_answers: json!({"yes": true, "no": false, "empty": " ", "room": "101", "none": null}),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            category_id: None,
+        };
+        let r = Resolver { t: &t, vars: BTreeMap::new(), tz: "UTC".into(), run: None };
+        assert!(r.filled("yes") && r.filled("room"));
+        assert!(!r.filled("no") && !r.filled("empty") && !r.filled("none") && !r.filled("missing"));
+    }
+
+    #[test]
+    fn profile_op_keys_follow_group_not_order() {
+        let g = "CN=Склад,OU=Groups,DC=corp,DC=local";
+        let add = group_slot(Kind::AddMember, g);
+        assert_eq!(add, group_slot(Kind::AddMember, "cn=склад, ou=Groups, dc=corp, dc=local"), "тот же DN");
+        assert_ne!(add, group_slot(Kind::RemoveMember, g), "вид — часть ключа");
+        assert_ne!(add, group_slot(Kind::AddMember, "CN=Бухгалтерия,OU=Groups,DC=corp,DC=local"));
+        assert!(!add.contains([':', '%', '_']), "{add}");
     }
 
     #[test]
