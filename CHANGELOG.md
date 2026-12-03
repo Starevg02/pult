@@ -14,6 +14,14 @@ automatically.
 
 ### Русский
 
+**Исправлено: отключение и включение учётки через Pult**
+
+- Учётку отключили через Pult (или её состояние обновилось при просмотре карточки) — сотрудник оставался в
+  справочнике, а после «Включить» его пользователь мог остаться выключенным. Теперь ближайшая синхронизация уводит
+  сотрудника в архив и закрывает сеансы, а после включения возвращает. Архив, куда отправил человек, не трогается.
+- Миграция `20261213000000_ad_applied_state.sql` сразу никого не архивирует. Тех, кого отключили через Pult до
+  обновления и кто остался в справочнике, отправьте в архив вручную.
+
 **Триггеры по событиям AD и сверка доступа** (ADR-0008, этап Р4)
 
 - **«События AD»** (право `directory.manage`, по умолчанию всё выключено): учётка истекла, давно не входили,
@@ -242,6 +250,14 @@ automatically.
 - Миграция `20261211000000_directory_revert`.
 
 ### English
+
+**Fixed: disabling and enabling an account through Pult**
+
+- When an account was disabled through Pult (or its state was refreshed by opening the card), the employee stayed in
+  the directory, and after “Enable” their user could remain turned off. Now the next sync archives the employee and
+  closes sessions, and brings them back after enabling. Employees archived by a person are left alone.
+- Migration `20261213000000_ad_applied_state.sql` does not archive anyone by itself. Employees disabled through Pult
+  before the update who are still in the directory have to be archived manually.
 
 **AD event triggers and access reconciliation** (ADR-0008, stage R4)
 
@@ -478,6 +494,12 @@ automatically.
 - Migration `20261211000000_directory_revert`.
 
 ### 中文
+
+**修复：通过 Pult 停用和启用账户**
+
+- 通过 Pult 停用账户（或打开卡片时状态被刷新）后，员工仍留在通讯录中；点击“启用”后其用户可能仍处于停用状态。
+  现在下一次同步会将员工归档并关闭会话，启用后则恢复。由人工归档的员工不受影响。
+- 迁移 `20261213000000_ad_applied_state.sql` 本身不会归档任何人。更新前通过 Pult 停用但仍留在通讯录中的员工，请手动归档。
 
 **AD 事件触发器与访问权限核对**（ADR-0008，R4 阶段）
 

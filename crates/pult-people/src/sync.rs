@@ -59,9 +59,22 @@ pub struct Summary {
     pub persons_created: usize,
 }
 
-#[derive(sqlx::FromRow)]
-struct Prev {
+/// Учётка до этой записи.
+#[derive(Debug, Clone, Copy, Default, sqlx::FromRow)]
+pub struct Before {
+    /// Портал считал её рабочей ([`deactivate`] и [`reactivate`]). По этому признаку синхронизация видит переход:
+    /// `is_enabled` раньше неё меняют операции каталога и чтение карточки.
+    pub applied: bool,
+    /// Последнее прочитанное из AD: включена и на месте.
+    pub seen: bool,
+}
+
+/// Что синхронизация узнала об учётке.
+struct Change {
+    id: Uuid,
+    before: Before,
     active: bool,
+    inserted: bool,
 }
 
 /// Состояние инкрементальной синхронизации в `ad_domains.sync_state`.
@@ -175,31 +188,37 @@ async fn run_locked(
             .await?;
     let sources = field_sources(&mut *tx).await?;
     let link: LinkSettings = settings::load(&mut *tx).await?;
-    let mut changed: Vec<(Uuid, bool, bool, bool)> = Vec::new(); // (учётка, была активна, стала активна, новая)
+    let mut changed: Vec<Change> = Vec::new();
     for acc in &batch.accounts {
-        let (id, prev_active, inserted) = upsert(&mut tx, domain.id, acc).await?;
+        let (id, before, inserted) = upsert(&mut tx, domain.id, acc).await?;
         if inserted {
             s.added += 1;
         } else {
             s.updated += 1;
         }
-        changed.push((id, prev_active, acc.is_enabled, inserted));
+        changed.push(Change { id, before, active: acc.is_enabled, inserted });
         apply_ad_fields(&mut tx, id, acc, &sources).await?;
     }
     if kind == Kind::Full {
         // Учётки, которых не было в полной выборке: удалены в AD или больше не проходят фильтр.
-        let gone: Vec<(Uuid, bool)> = sqlx::query_as(
+        let gone: Vec<(Uuid, bool, bool)> = sqlx::query_as(
             "UPDATE ad_accounts SET is_missing = true
               WHERE domain_id = $1 AND synced_at < $2 AND NOT is_missing
-          RETURNING id, is_enabled",
+          RETURNING id, applied_active, is_enabled",
         )
         .bind(domain.id)
         .bind(started)
         .fetch_all(&mut *tx)
         .await?;
-        changed.extend(gone.into_iter().map(|(id, was)| (id, was, false, false)));
+        changed.extend(gone.into_iter().map(|(id, applied, seen)| Change {
+            id,
+            before: Before { applied, seen },
+            active: false,
+            inserted: false,
+        }));
     }
-    let disabling = changed.iter().filter(|(_, was, now, _)| *was && !*now).count();
+    // Порог — о том, что для портала неожиданность: отключённое через Pult уже подтверждено чтением из AD.
+    let disabling = changed.iter().filter(|c| c.before.seen && !c.active).count();
     let disabling = i64::try_from(disabling).unwrap_or(i64::MAX);
     if !allow_mass_disable && mass_disable(active, disabling) {
         tx.rollback().await?;
@@ -211,8 +230,8 @@ async fn run_locked(
         fail_run(core, run_id, &text).await?;
         return Err(ApiError::bad_request("ad_sync_mass_disable", text));
     }
-    for (id, was, now, inserted) in changed {
-        match (was, now) {
+    for Change { id, before, active: now, inserted } in changed {
+        match (before.applied, now) {
             (true, false) => {
                 deactivate(&mut tx, id).await?;
                 s.disabled += 1;
@@ -312,7 +331,7 @@ async fn release_login(
     sam: &str,
 ) -> Result<(), ApiError> {
     let stale: Option<(Uuid, bool, Uuid)> = sqlx::query_as(
-        "SELECT id, is_enabled AND NOT is_missing, object_guid FROM ad_accounts
+        "SELECT id, applied_active, object_guid FROM ad_accounts
           WHERE domain_id = $1 AND lower(sam_account_name) = lower($2) AND object_guid <> $3 FOR UPDATE",
     )
     .bind(domain_id)
@@ -352,26 +371,27 @@ fn generalized_time(s: &str) -> Option<time::OffsetDateTime> {
     Some(date.with_hms(small(8, 10)?, small(10, 12)?, small(12, 14)?).ok()?.assume_utc())
 }
 
-/// Учётка в `ad_accounts`. Возвращает id, была ли она активна до этого и новая ли она.
+/// Учётка в `ad_accounts`. Возвращает id, какой она была до этого и новая ли она.
 pub async fn upsert(
     tx: &mut Transaction<'_, Postgres>,
     domain_id: Uuid,
     a: &AdAccount,
-) -> Result<(Uuid, bool, bool), ApiError> {
+) -> Result<(Uuid, Before, bool), ApiError> {
     let guid = Uuid::parse_str(&a.object_guid).map_err(ApiError::internal)?;
     release_login(tx, domain_id, guid, &a.sam_account_name).await?;
-    let prev: Option<Prev> =
-        sqlx::query_as("SELECT is_enabled AND NOT is_missing AS active FROM ad_accounts WHERE object_guid = $1")
-            .bind(guid)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let prev: Option<Before> = sqlx::query_as(
+        "SELECT applied_active AS applied, is_enabled AND NOT is_missing AS seen FROM ad_accounts WHERE object_guid = $1",
+    )
+    .bind(guid)
+    .fetch_optional(&mut **tx)
+    .await?;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO ad_accounts (domain_id, object_guid, sam_account_name, upn, display_name, given_name, sn, mail, title,
                                   department, telephone_number, mobile, dn, user_account_control, is_enabled, is_missing,
                                   usn_changed, when_changed, synced_at, account_expires_at, last_logon, ad_created_at,
-                                  is_protected, facts_at, enabled_seen_at)
+                                  is_protected, facts_at, enabled_seen_at, applied_active)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false, $16, $17, now(), $18, $19, $20,
-                 $21, now(), CASE WHEN $15 THEN now() END)
+                 $21, now(), CASE WHEN $15 THEN now() END, $15)
          ON CONFLICT (object_guid) DO UPDATE SET
              sam_account_name = EXCLUDED.sam_account_name, upn = EXCLUDED.upn, display_name = EXCLUDED.display_name,
              given_name = EXCLUDED.given_name, sn = EXCLUDED.sn, mail = EXCLUDED.mail, title = EXCLUDED.title,
@@ -412,9 +432,9 @@ pub async fn upsert(
     .fetch_one(&mut **tx)
     .await?;
     Ok(match prev {
-        Some(p) => (id, p.active, false),
+        Some(p) => (id, p, false),
         // Новая учётка «была неактивна» — включённая новая пройдёт как появившаяся.
-        None => (id, false, true),
+        None => (id, Before::default(), true),
     })
 }
 
@@ -456,9 +476,21 @@ async fn apply_ad_fields(
     Ok(())
 }
 
+/// Состояние учётки, которое портал применил к пользователю и сотруднику. Меняют только [`deactivate`] и
+/// [`reactivate`] (у новой учётки — [`upsert`]).
+async fn set_applied(tx: &mut Transaction<'_, Postgres>, account: Uuid, active: bool) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE ad_accounts SET applied_active = $2 WHERE id = $1 AND applied_active <> $2")
+        .bind(account)
+        .bind(active)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Учётка отключена или пропала: доступ закрыт сразу, сотрудник — в архив. Так же — при увольнении через Pult
 /// (ADR-0007, этап 4).
 pub async fn deactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<(), sqlx::Error> {
+    set_applied(tx, account_id, false).await?;
     let users: Vec<Uuid> =
         sqlx::query_scalar("UPDATE users SET is_active = false WHERE ad_account_id = $1 AND is_active RETURNING id")
             .bind(account_id)
@@ -486,6 +518,7 @@ pub async fn deactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) ->
 /// Учётка снова включена: вход в Pult открыт, сотрудник, ушедший в архив из-за отключения учётки, возвращён.
 /// Так же — при возврате уволенного через Pult (ADR-0007, этап 5).
 pub async fn reactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<(), sqlx::Error> {
+    set_applied(tx, account_id, true).await?;
     sqlx::query("UPDATE users SET is_active = true WHERE ad_account_id = $1")
         .bind(account_id)
         .execute(&mut **tx)
