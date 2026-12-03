@@ -205,6 +205,26 @@ automatically.
 - Миграция `20261209000000_directory_offboard`. Учётке записи для переноса нужно удаление объектов в исходной OU и
   создание в целевой — см. `docs/directory.md`.
 
+**Откат операций и отчёт «Изменения AD»** (ADR-0007, этап 5)
+
+- **«Вернуть»** у операции каталога (карточка заявки, страница группы, отчёт) запрашивает обратную операцию с
+  основанием «Откат операции №N» и теми же проверками, что обычный запрос: право на обратный вид, область,
+  служебные и привилегированные учётки, согласование. Обратимы: группа ±участник, включение и отключение, карточка
+  и флаги (значения «было»), перенос (обратно), изменение группы, создание группы (удаление пустой — через
+  согласование), создание учётки (отключением). Сброс пароля, разблокировка и удаление группы необратимы — кнопки
+  нет, причина в ответе.
+- **Возврат уволенного** — откат увольнения (`user.reinstate`, право `directory.user.restore`): из архивной OU
+  обратно, описание и группы «до», включение — последним шагом. Частичное увольнение возвращает только сделанное.
+  Доступы, забранные при увольнении, и группы ресурсов «Запроса доступа» не возвращаются — их запрашивают заново.
+  Откат возврата — новое увольнение
+  через согласование.
+- Объект изменили вне Pult — показываются различия «стало после операции / сейчас в AD», откат — только после
+  подтверждения. Одну операцию нельзя откатить дважды; откат отката — обычная операция. У операций появился номер.
+- **Отчёт «Изменения AD»** («Отчёты», право `directory.report` или `directory.manage`): операции за период с
+  фильтрами по запросившему, виду, OU и заявке; итоги — выполнено, «уже было так», не удалось, ждёт согласования,
+  отклонено; выгрузка CSV до 10 000 строк с защитой от формул, выгрузка — в аудит.
+- Миграция `20261211000000_directory_revert`.
+
 ### English
 
 **Shipped robot scenarios** (ADR-0008, stage R3)
@@ -405,6 +425,27 @@ automatically.
 - Migration `20261209000000_directory_offboard`. To move accounts the write account needs to delete objects in the
   source OU and create them in the target OU — see `docs/directory.md`.
 
+**Reverting operations and the "AD changes" report** (ADR-0007, stage 5)
+
+- **"Revert"** on a directory operation (ticket card, group page, report) requests a reverse operation with the
+  basis "Revert of operation #N" and the same checks as a normal request: permission for the reverse kind, scope,
+  service and privileged accounts, approval. Reversible: group membership, enable and disable, card attributes and
+  flags (the "before" values), move (back), group change, group creation (deleting the empty group, with approval),
+  account creation (by disabling). Password resets, unlocks and group deletions cannot be reverted — there is no
+  button and the response gives the reason.
+- **Reinstating an offboarded user** reverts offboarding (`user.reinstate`, `directory.user.restore` permission):
+  back from the archive OU, the "before" description and groups, enabling as the last step. A partial offboarding
+  reverts only what was done. Access revoked at offboarding and groups of "Access request" resources are not
+  restored — they have to be requested again.
+  Reverting a reinstatement is a new offboarding with approval.
+- If the object was changed outside Pult, the differences "after the operation / now in AD" are shown and the revert
+  runs only after confirmation. An operation cannot be reverted twice; reverting a revert is a normal operation.
+  Operations now have a number.
+- **"AD changes" report** ("Reports", `directory.report` or `directory.manage` permission): operations for a period
+  filtered by requester, kind, OU and ticket; totals — done, "already so", failed, awaiting approval, rejected; CSV
+  export up to 10,000 rows with formula protection, exports are audited.
+- Migration `20261211000000_directory_revert`.
+
 ### 中文
 
 **预置机器人场景**（ADR-0008，阶段 R3）
@@ -552,6 +593,22 @@ automatically.
   场景步骤 `ad.move` 和 `ad.offboard`；“机器人”角色默认不授予这些权限。特权账户和服务账户从不移动或离职。
 - 迁移 `20261209000000_directory_offboard`。移动账户时写入账户需要在源 OU 中删除对象、在目标 OU 中创建对象——参见
   `docs/directory.md`。
+
+**撤销操作与“AD 变更”报表**（ADR-0007，第 5 阶段）
+
+- 目录操作上的 **“撤销”**（工单卡片、组页面、报表）会请求一个反向操作，依据为“撤销操作 #N”，检查与普通请求相同：
+  反向类型的权限、范围、服务和特权账户、审批。可撤销：组成员增减、启用与禁用、账户卡片和标志（恢复“之前”的值）、
+  移动（移回）、组修改、创建组（删除空组，需审批）、创建账户（通过禁用）。重置密码、解锁和删除组无法撤销——没有
+  按钮，响应中说明原因。
+- **恢复离职用户**即撤销离职（`user.reinstate`，权限 `directory.user.restore`）：从存档 OU 移回，恢复之前的描述和组，
+  最后一步启用账户。部分完成的离职只恢复已完成的部分。离职时收回的访问权限以及“访问申请”资源的组不会恢复——需要重新申请。撤销恢复即为
+  需要审批的新离职。
+- 如果对象在 Pult 之外被修改，会显示“操作之后 / AD 当前”的差异，确认后才执行撤销。同一操作不能撤销两次；撤销
+  “撤销”是普通操作。操作现在有编号。
+- **“AD 变更”报表**（“报表”，权限 `directory.report` 或 `directory.manage`）：按期间列出操作，可按请求人、类型、
+  OU 和工单筛选；合计——已完成、“原本如此”、失败、等待审批、已拒绝；CSV 导出最多 10,000 行并防止公式注入，导出
+  记入审计。
+- 迁移 `20261211000000_directory_revert`。
 
 ## 0.3.2 — объекты AD из заявки и исправления аудита · AD objects from a ticket and audit fixes · 工单中的 AD 对象操作与审计修复
 

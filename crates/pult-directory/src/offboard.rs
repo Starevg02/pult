@@ -12,6 +12,12 @@
 //!   продолжает. Привилегированную группу внутри области Pult не меняет: она остаётся в отчёте «уберите вручную».
 //!   После успеха пользователи Pult уволенного отключаются, сотрудник уходит в архив справочника.
 //!
+//! - `user.reinstate` — возврат уволенного, обратная операция увольнения (откат, этап 5): по ходу увольнения
+//!   переносит из архивной OU в прежнюю, возвращает описание и группы «до» и в конце включает (если была
+//!   включена). Порядок такой, чтобы сбой на середине оставлял учётку отключённой. Пользователи Pult и сотрудник
+//!   справочника возвращаются тем же механизмом, что при включении учётки в AD; доступы, забранные при увольнении,
+//!   не возвращаются — их запрашивают заново.
+//!
 //! Удаления учётки (`user.delete`) нет: уволенная учётка лежит в архивной OU, удаляет её администратор домена
 //! вручную (RSAT), когда истекут сроки хранения.
 
@@ -54,6 +60,57 @@ pub struct MoveSpec {
     /// DN учётки при запросе.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from_dn: String,
+    /// Откат возврата из архива: перенос обратно в архивную OU (ставит только откат, право
+    /// `directory.user.restore`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_archive: bool,
+}
+
+/// `user.reinstate`: что вернуть после увольнения (по его ходу выполнения) и что уже сделано.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReinstateSpec {
+    /// `objectGUID` учётки (из увольнения).
+    pub guid: String,
+    /// DN учётки при запросе возврата.
+    #[serde(default)]
+    pub from_dn: String,
+    /// Куда перенести (OU до увольнения); пусто — увольнение до переноса не дошло.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to_ou: String,
+    /// Включить в конце (до увольнения учётка была включена, увольнение её отключило).
+    #[serde(default)]
+    pub enable: bool,
+    /// Группы, из которых увольнение убрало учётку.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    /// Описание до увольнения; не задано — увольнение описание не писало.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Доступов «Запроса доступа», забранных при увольнении: они не возвращаются.
+    #[serde(default)]
+    pub revoked_access: i64,
+    #[serde(default)]
+    pub done: ReinstateSteps,
+}
+
+/// Ход возврата: для отчёта и текста ошибки; что делать, каждый запуск решает по факту в AD.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReinstateSteps {
+    #[serde(default)]
+    pub moved: bool,
+    #[serde(default)]
+    pub described: bool,
+    /// В какие группы учётка возвращена.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    /// Группы, в которые не вернуть: вне области записи, привилегированные или удалённые из AD.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    /// Из них — группы ресурсов «Запроса доступа»: доступ запрашивают заново.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<String>,
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// `user.offboard`: что сделать и что уже сделано.
@@ -173,11 +230,17 @@ pub(crate) fn already_requested() -> ApiError {
     ApiError::bad_request("already_requested", ALREADY_REQUESTED.to_string())
 }
 
-/// Нарушение индекса [`OFFBOARD_ACTIVE`] (параллельный второй запрос) — `already_requested`.
+/// Нарушение индекса [`OFFBOARD_ACTIVE`] (параллельный второй запрос) — `already_requested`; второй откат той
+/// же операции — `already_reverted`.
 pub(crate) fn map_active(e: sqlx::Error) -> ApiError {
     match &e {
         sqlx::Error::Database(d) if d.code().as_deref() == Some("23505") && d.constraint() == Some(OFFBOARD_ACTIVE) => {
             already_requested()
+        }
+        sqlx::Error::Database(d)
+            if d.code().as_deref() == Some("23505") && d.constraint() == Some(crate::revert::REVERTS_ACTIVE) =>
+        {
+            crate::revert::already_reverted()
         }
         _ => e.into(),
     }
@@ -208,10 +271,17 @@ fn unavailable(e: &AdError) -> ApiError {
 }
 
 /// Сегодня по часовому поясу Helpdesk (настройка «Часовой пояс»).
-async fn today(db: &sqlx::PgPool) -> Result<Date, sqlx::Error> {
+pub(crate) async fn today(db: &sqlx::PgPool) -> Result<Date, sqlx::Error> {
+    let tz = timezone(db).await?;
+    sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date").bind(tz).fetch_one(db).await
+}
+
+/// Часовой пояс Helpdesk; неизвестный базе — UTC (то же правило, что в Helpdesk).
+pub(crate) async fn timezone(db: &sqlx::PgPool) -> Result<String, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT (now() AT TIME ZONE coalesce((SELECT nullif(value->>'timezone', '') FROM settings WHERE key = 'helpdesk'),
-                                             'Europe/Moscow'))::date",
+        "SELECT coalesce((SELECT name FROM pg_timezone_names
+                           WHERE name = coalesce((SELECT nullif(value->>'timezone', '') FROM settings
+                                                   WHERE key = 'helpdesk'), 'Europe/Moscow') LIMIT 1), 'UTC')",
     )
     .fetch_one(db)
     .await
@@ -276,6 +346,12 @@ pub(crate) async fn prepare(
     if let Some(m) = p.move_to.as_mut() {
         m.guid = guid.clone();
         m.from_dn = dn.to_string();
+    }
+    if let Some(r) = p.reinstate.as_mut() {
+        r.guid = guid.clone();
+        if r.from_dn.is_empty() {
+            r.from_dn = dn.to_string();
+        }
     }
     if let Some(o) = p.offboard.as_mut() {
         let date = match parse_date(&o.date) {
@@ -492,15 +568,18 @@ pub(crate) async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiRes
     };
     let r = match kind {
         Kind::Move => perform_move(core, &c).await,
+        Kind::Reinstate => perform_reinstate(core, op, &mut c).await,
         _ => perform_offboard(core, op, &mut c).await,
     };
     match r {
         Ok(done) => finish(core, op, &c, Ok(done)).await,
         Err(Perform::Retry(e)) if last_attempt => {
             tracing::warn!(operation = %op, error = %e, "операция каталога: попытки исчерпаны");
-            let msg = match &c.params.offboard {
-                Some(o) => stopped(&o.done, "нет связи с контроллерами домена, попытки исчерпаны."),
-                None => "Нет связи с контроллерами домена: попытки исчерпаны. Нажмите «Повторить».".to_string(),
+            let lost = "нет связи с контроллерами домена, попытки исчерпаны.";
+            let msg = match (&c.params.offboard, &c.params.reinstate) {
+                (Some(o), _) => stopped(&o.done, lost),
+                (_, Some(r)) => reinstate_stopped(r, lost),
+                _ => "Нет связи с контроллерами домена: попытки исчерпаны. Нажмите «Повторить».".to_string(),
             };
             finish(core, op, &c, Err(Failure { msg, detail: Some(e.to_string()) })).await
         }
@@ -762,6 +841,189 @@ async fn offboard_steps(
     })
 }
 
+/// Запомнить ход возврата (только `params.reinstate.done` и только у выполняющейся операции).
+async fn save_reinstate(db: &sqlx::PgPool, op: Uuid, r: &ReinstateSpec) -> Result<(), Perform> {
+    sqlx::query(
+        "UPDATE directory_operations SET params = jsonb_set(params, '{reinstate,done}', $2)
+          WHERE id = $1 AND status = 'running'",
+    )
+    .bind(op)
+    .bind(serde_json::to_value(&r.done).map_err(ApiError::internal)?)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Что уже сделано при возврате — для текста ошибки.
+pub fn reinstate_progress(r: &ReinstateSpec) -> String {
+    let d = &r.done;
+    let mut parts = Vec::new();
+    if !r.to_ou.is_empty() {
+        parts.push(if d.moved { "перенесена обратно" } else { "не перенесена" }.to_string());
+    }
+    if r.description.is_some() {
+        parts.push(
+            if d.described {
+                "описание возвращено"
+            } else {
+                "описание не возвращено"
+            }
+            .to_string(),
+        );
+    }
+    if !r.groups.is_empty() {
+        parts.push(format!("в группы возвращена: {} из {}", d.added.len(), r.groups.len()));
+    }
+    if r.enable {
+        parts.push(if d.enabled { "учётка включена" } else { "учётка не включена" }.to_string());
+    }
+    parts.join(", ")
+}
+
+/// Отказ AD «группа привилегированная» или «группы нет» при добавлении: группа пропускается (в отчёт).
+fn group_skip(e: &AdError) -> bool {
+    matches!(e, AdError::Ldap { rc: 50, text } if text == pult_ad::write::PRIVILEGED_GROUP || text == PRIVILEGED_GROUP_CHANGE)
+        || matches!(e, AdError::Ldap { rc: 32, .. })
+}
+
+/// Возврат не доведён: состояние, причина и что делать (кнопки «Повторить» у возврата нет).
+fn reinstate_stopped(r: &ReinstateSpec, reason: &str) -> String {
+    format!(
+        "Возврат не завершён ({}). Причина: {reason} Учётка остаётся отключённой, пока возврат не доведён: запросите «Вернуть» у увольнения ещё раз.",
+        reinstate_progress(r)
+    )
+}
+
+async fn perform_reinstate(core: &Core, op: Uuid, c: &mut Claim) -> Result<Done, Perform> {
+    let grants = grants_now(core, c).await?;
+    let s: DirectorySettings = settings::load(&core.db).await?;
+    let mut r = c.params.reinstate.clone().ok_or_else(|| failed("нет параметров возврата"))?;
+    let res = reinstate_steps(core, op, &grants, &s, &c.params, &mut r).await;
+    c.params.reinstate = Some(r.clone());
+    match res {
+        Ok(d) => Ok(d),
+        Err(Perform::Failed(f)) => {
+            Err(Perform::Failed(Failure { msg: reinstate_stopped(&r, &f.msg), detail: f.detail }))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn reinstate_steps(
+    core: &Core,
+    op: Uuid,
+    grants: &Grants,
+    s: &DirectorySettings,
+    params: &Params,
+    r: &mut ReinstateSpec,
+) -> Result<Done, Perform> {
+    let (pool, service) = pool_for_job(core).await?;
+    let mut dn = locate(&pool, &r.guid).await?;
+    let moved_back = !r.to_ou.is_empty() && parent_is(&dn, &r.to_ou);
+    // Учётку перенесли после запроса (и не туда, куда возвращаем): запрашивали другое.
+    if !moved_back && !pult_ad::dn::same_dn(&dn, &r.from_dn) {
+        return Err(failed("Учётку перенесли после запроса возврата — запросите «Вернуть» заново."));
+    }
+    // Уже на месте (прервалось после переноса): область — по DN при запросе.
+    let source = if moved_back { r.from_dn.as_str() } else { dn.as_str() };
+    if ops::authorize(grants, s, Kind::Reinstate, source, None, params).is_err() {
+        return Err(failed(NO_RIGHT));
+    }
+    if service.iter().any(|x| pult_ad::dn::same_dn(x, &dn)) {
+        return Err(failed(relocate::SERVICE_ACCOUNT));
+    }
+    let start = read(&pool, &dn).await?;
+    if start.protected {
+        return Err(failed(PROTECTED));
+    }
+    let before = json!({"dn": start.dn, "enabled": start.is_enabled(), "description": start.attr("description"),
+                        "groups": start.member_of});
+    let mut controller = String::new();
+    let mut changed = false;
+    // 1. Обратно в прежнюю OU.
+    if !r.to_ou.is_empty() && !moved_back {
+        let m = pool.move_account(&r.guid, &r.to_ou, &service).await.map_err(ad_failed)?;
+        (controller, changed) = (m.controller, changed | m.moved);
+        dn = m.after;
+    }
+    if !r.to_ou.is_empty() && !r.done.moved {
+        r.done.moved = true;
+        save_reinstate(&core.db, op, r).await?;
+    }
+    // 2. Описание «до».
+    if let Some(want) = r.description.clone() {
+        let cur = read(&pool, &dn).await?;
+        if cur.attr("description") != want {
+            let attrs = BTreeMap::from([("description".to_string(), want.clone())]);
+            let a = pool.apply(&dn, Change::SetAttributes(&attrs)).await.map_err(ad_failed)?;
+            if a.after.attr("description") != want {
+                return Err(failed("Повторное чтение из AD не подтвердило описание."));
+            }
+            (controller, changed) = (a.controller, changed | a.changed);
+        }
+        if !r.done.described {
+            r.done.described = true;
+            save_reinstate(&core.db, op, r).await?;
+        }
+    }
+    // 3. Группы «до»: только из области записи; привилегированные и удалённые — пропустить (в отчёт). Группы,
+    // ставшие ресурсами «Запроса доступа» после запроса возврата, — тоже: доступ запрашивают заново.
+    let access = crate::revert::access_groups(&core.db).await?;
+    for g in r.groups.clone() {
+        if has(&r.done.skipped, &g) {
+            continue;
+        }
+        let by_access = has(&access, &g);
+        if by_access {
+            add_once(&mut r.done.access, &g);
+        }
+        if by_access || !s.group_allowed(&g) {
+            add_once(&mut r.done.skipped, &g);
+            save_reinstate(&core.db, op, r).await?;
+            continue;
+        }
+        let a = match pool.apply(&dn, Change::AddToGroup { group_dn: &g }).await {
+            Ok(a) => a,
+            Err(e) if group_skip(&e) => {
+                add_once(&mut r.done.skipped, &g);
+                save_reinstate(&core.db, op, r).await?;
+                continue;
+            }
+            Err(e) => return Err(ad_failed(e)),
+        };
+        if !a.after.in_group(&g) {
+            return Err(failed(format!("Повторное чтение из AD: учётки нет в группе {g}.")));
+        }
+        if a.changed {
+            let mut tx = core.db.begin().await?;
+            crate::group_mirror::member_changed(&mut tx, &g, &a.after.dn, true).await?;
+            tx.commit().await?;
+        }
+        (controller, changed) = (a.controller, changed | a.changed);
+        if add_once(&mut r.done.added, &g) {
+            save_reinstate(&core.db, op, r).await?;
+        }
+    }
+    // 4. Включить — последним: сбой на середине оставляет учётку отключённой.
+    if r.enable {
+        let a = pool.apply(&dn, Change::SetEnabled(true)).await.map_err(ad_failed)?;
+        if !a.after.is_enabled() {
+            return Err(failed("Повторное чтение из AD не подтвердило включение."));
+        }
+        (controller, changed) = (a.controller, changed | a.changed);
+        if !r.done.enabled {
+            r.done.enabled = true;
+            save_reinstate(&core.db, op, r).await?;
+        }
+    }
+    let after = read(&pool, &dn).await?;
+    let verified = (r.to_ou.is_empty() || parent_is(&after.dn, &r.to_ou))
+        && r.description.as_deref().is_none_or(|d| after.attr("description") == d)
+        && r.groups.iter().all(|g| has(&r.done.skipped, g) || after.in_group(g))
+        && (!r.enable || after.is_enabled());
+    Ok(Done { controller, before, after, changed, verified })
+}
+
 /// Итог: статус, «было/стало», ход шагов; учётка в справочнике — с новым DN; уволенный — в архив.
 async fn finish(core: &Core, op: Uuid, c: &Claim, result: Result<Done, Failure>) -> ApiResult<Finished> {
     let params = serde_json::to_value(&c.params).map_err(ApiError::internal)?;
@@ -826,6 +1088,11 @@ async fn finish(core: &Core, op: Uuid, c: &Claim, result: Result<Done, Failure>)
         if c.kind == Kind::Offboard && status == "done" {
             // Уволенный: пользователи Pult отключены (сессии закрыты), сотрудник — в архиве справочника.
             pult_people::sync::deactivate(&mut tx, c.account).await?;
+        }
+        if c.kind == Kind::Reinstate && status == "done" && d.after.is_enabled() {
+            // Возвращённый: как при включении учётки в AD — вход в Pult и сотрудник справочника (если в архив его
+            // отправило отключение учётки, а не администратор).
+            pult_people::sync::reactivate(&mut tx, c.account).await?;
         }
     }
     let actor = Actor { user_id: c.requested_by, ..Actor::default() };

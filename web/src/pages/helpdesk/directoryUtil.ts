@@ -1,6 +1,7 @@
 // Каталог AD: коды операций, ключи переводов, нужные разрешения, тона состояний.
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ok, type NewGroupInput, type OperationKind, type OperationView } from "../../api/client";
+import { can, useMe, useModule } from "../../session";
 import type { Tone } from "./helpdeskUtil";
 
 /** Код операции → ключ перевода (точка в ключе i18next — разделитель). */
@@ -19,6 +20,7 @@ export const KIND_KEY: Record<string, string> = {
   "group.delete": "groupDelete",
   "user.move": "move",
   "user.offboard": "offboard",
+  "user.reinstate": "reinstate",
 };
 
 export const KIND_PERM: Record<OperationKind, string> = {
@@ -36,6 +38,7 @@ export const KIND_PERM: Record<OperationKind, string> = {
   "group.delete": "directory.group.manage",
   "user.move": "directory.user.move",
   "user.offboard": "directory.user.offboard",
+  "user.reinstate": "directory.user.restore",
 };
 
 /** Группа по DN — для показа: первое CN (`CN=Бухгалтерия,OU=…` → «Бухгалтерия»). */
@@ -89,4 +92,11 @@ const SAM_FORBIDDEN = /["/\\[\]:;|=,+*?<>@]/;
 export function samNeeded(v: NewGroupInput): boolean {
   const name = v.name.trim();
   return !(v.sam ?? "").trim() && name !== "" && (SAM_FORBIDDEN.test(name) || name.endsWith("."));
+}
+
+/** Отчёт «Изменения AD» доступен: модуль включён, есть право на отчёт или на управление каталогом. */
+export function useAdReportAllowed(): boolean {
+  const me = useMe().data;
+  const on = useModule("directory");
+  return on && (can(me, "directory.report") || can(me, "directory.manage"));
 }

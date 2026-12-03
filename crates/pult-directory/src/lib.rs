@@ -23,6 +23,8 @@ pub mod naming;
 pub mod offboard;
 pub mod ops;
 pub mod profiles;
+pub mod report;
+pub mod revert;
 pub mod zones;
 
 use pult_core::Permission;
@@ -99,6 +101,12 @@ pub mod perm {
         description: "Увольнять в AD: отключить учётку, убрать из групп, записать описание и перенести в архивную OU (после согласования вторым человеком)",
         default_roles: &[ROLE_SUPERADMIN],
     };
+    /// Отчёт «Изменения AD» (ADR-0007, этап 5): видеть все операции каталога за период и выгружать их.
+    pub const REPORT: Permission = Permission {
+        code: "directory.report",
+        description: "Смотреть и выгружать отчёт «Изменения AD»",
+        default_roles: &[ROLE_SUPERADMIN],
+    };
     pub const MANAGE: Permission = Permission {
         code: "directory.manage",
         description: "Настраивать запись в AD: учётку записи, разрешённые OU и группы",
@@ -121,6 +129,7 @@ pub fn permissions() -> Vec<Permission> {
         perm::MOVE,
         perm::RESTORE,
         perm::OFFBOARD,
+        perm::REPORT,
         perm::MANAGE,
     ]
 }
@@ -147,6 +156,9 @@ where
             .routes(routes!(api::get_directory_config, api::put_directory_config))
             .routes(routes!(api::create_operation, api::list_operations))
             .routes(routes!(api::get_operation))
+            .routes(routes!(revert::api::revert_operation))
+            .routes(routes!(report::api::ad_changes_report))
+            .routes(routes!(report::api::ad_changes_csv))
             .routes(routes!(api::reveal_password))
             .routes(routes!(api::person_account))
             .routes(routes!(create::api::create_options))

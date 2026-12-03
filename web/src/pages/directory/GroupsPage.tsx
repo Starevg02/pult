@@ -8,6 +8,7 @@ import { formatDate } from "../../format";
 import { can, useMe } from "../../session";
 import { Badge, Button, Card, CopyButton, Dialog, Empty, ErrorBox, Field, Input, PageHeader, Select, Spinner } from "../../ui";
 import { emptyGroup, KIND_KEY, samNeeded, useRetry } from "../helpdesk/directoryUtil";
+import { RevertButton, RevertInfo } from "../helpdesk/revert";
 import { dyn, type Tone } from "../helpdesk/helpdeskUtil";
 import { PersonPicker } from "../helpdesk/NewTicketPage";
 
@@ -249,7 +250,7 @@ function OperationRow({ o, lang, onRetried }: { o: OperationView; lang: string; 
     <li>
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate">
-          {dyn(t, `directory.kind.${KIND_KEY[o.kind] ?? "unknown"}`)} · <span className="font-mono text-xs">{o.login}</span>
+          <span className="text-xs text-muted">{t("revert.number", { n: o.number })}</span> {dyn(t, `directory.kind.${KIND_KEY[o.kind] ?? "unknown"}`)} · <span className="font-mono text-xs">{o.login}</span>
         </span>
         <Badge tone={opTone[o.status] ?? "muted"}>{dyn(t, `directory.status.${o.status}`)}</Badge>
       </div>
@@ -263,8 +264,10 @@ function OperationRow({ o, lang, onRetried }: { o: OperationView; lang: string; 
         {o.requested_by_name ?? ""} {formatDate(o.created_at, lang)} · {o.basis}
         {o.changed === false && ` · ${t("directory.unchanged")}`}
       </div>
+      <RevertInfo o={o} />
       {o.error && <div className="text-xs text-bad">{o.error}</div>}
-      {o.kind === "group.create" && o.status === "failed" && o.approval !== "rejected" && ((o.requested_by === me?.user_id && can(me, "directory.group.manage")) || can(me, "directory.manage")) && (
+      <RevertButton o={o} onDone={onRetried} />
+      {o.kind === "group.create" && o.status === "failed" && !o.reverted_by && o.approval !== "rejected" && ((o.requested_by === me?.user_id && can(me, "directory.group.manage")) || can(me, "directory.manage")) && (
         <>
           <Button className="mt-1" onClick={() => retry.mutate(undefined, { onSettled: onRetried })} disabled={retry.isPending}>
             {t("directory.retry")}

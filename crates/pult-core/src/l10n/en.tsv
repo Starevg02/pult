@@ -1361,3 +1361,91 @@ AD отклонил операцию (код LDAP {rc}).	AD rejected the operati
 Группы: {groups}	Groups: {groups}
 Условие шага — поле формы «{key}», а в форме категории заявки его нет.	The step condition is the form field “{key}”, but the ticket category form has no such field.
 Это служебная учётка Pult — Pult её не меняет.	This is a Pult service account — Pult does not change it.
+OU учётки	Account OU
+Атрибут {k}	Attribute {k}
+бессрочно	never expires
+В выгрузку попадает до {EXPORT_LIMIT} строк, по фильтру — {}. Сузьте период или фильтр.	An export holds up to {EXPORT_LIMIT} rows; the filter matches {}. Narrow the period or filter.
+в группе	in the group
+в группы возвращена: {} из {}	returned to groups: {} of {}
+Вернуть уволенного	Reinstate offboarded user
+включена	enabled
+Включить учётку	Enable account
+Владелец группы	Group owner
+Возврат не завершён ({}). Причина: {reason} Учётка остаётся отключённой, пока возврат не доведён: запросите «Вернуть» у увольнения ещё раз.	Reinstatement not finished ({}). Reason: {reason} The account stays disabled until reinstatement completes: request “Revert” on the offboarding again.
+Возврат ничего не успел изменить — возвращать нечего.	The reinstatement changed nothing — there is nothing to revert.
+возврат уволенного	reinstatement of an offboarded user
+Возврат уволенного — кнопкой «Вернуть» у операции увольнения.	An offboarded user is reinstated with the “Revert” button on the offboarding operation.
+Выполнено	Done
+Группа {g}	Group {g}
+Группа	Group
+Группа не создана — возвращать нечего.	The group was not created — there is nothing to revert.
+Группы вне области Pult не возвращаются: {}.	Groups outside the Pult scope are not restored: {}.
+Дата — ГГГГ-ММ-ДД, между 2000 и 2200 годом.	Date must be YYYY-MM-DD, between 2000 and 2200.
+Добавить в группу	Add to group
+Доступы, забранные при увольнении ({revoked}), не возвращаются: запросите их заново через «Запрос доступа».	Access revoked at offboarding ({revoked}) is not restored: request it again via “Access request”.
+Завершена	Finished
+Заявка	Ticket
+Изменить группу AD	Change AD group
+Итог	Result
+Кто запросил	Requested by
+Начало периода позже конца.	The period starts after it ends.
+не в группе	not in the group
+Неверный идентификатор пользователя.	Invalid user ID.
+Не возвращены группы (вне области или привилегированные): {}.	Groups not restored (out of scope or privileged): {}.
+Неизвестный вид операции.	Unknown operation kind.
+нет параметров возврата	no reinstatement parameters
+Не удалось	Failed
+Объект	Object
+Операция	Operation
+Операция ещё не завершена — вернуть можно завершённую.	The operation has not finished yet — only finished operations can be reverted.
+Операция не дошла до записи в AD — возвращать нечего.	The operation never wrote to AD — there is nothing to revert.
+Операция ничего не изменила в AD — возвращать нечего.	The operation changed nothing in AD — there is nothing to revert.
+Операция ничего не меняла в AD («уже было так») — возвращать нечего.	The operation did not change AD (“already so”) — there is nothing to revert.
+Операция отклонена при согласовании — в AD ничего не менялось.	The operation was rejected at approval — nothing changed in AD.
+описание возвращено	description restored
+Описание группы	Group description
+описание не возвращено	description not restored
+Основание	Basis
+Откат операции №{}	Revert of operation #{}
+Откат операции	Revert of operation
+Отклонено	Rejected
+отключена	disabled
+Ошибка	Error
+Пароль не истекает	Password never expires
+Переместить	Move
+перенесена обратно	moved back
+Перенос не дошёл до AD — возвращать нечего.	The move never reached AD — there is nothing to revert.
+Период отчёта — не больше двух лет.	The report period cannot exceed two years.
+Повторное чтение из AD не подтвердило включение.	Re-reading AD did not confirm the account is enabled.
+Повторное чтение из AD: учётки нет в группе {g}.	Re-reading AD: the account is not in group {g}.
+Разблокировать	Unlock
+Разблокировку не отменить: блокировку ставит сам AD после неверных паролей.	An unlock cannot be reverted: AD itself locks accounts after wrong passwords.
+Сбросить пароль	Reset password
+Сброс пароля не отменить: прежний пароль нигде не хранится.	A password reset cannot be reverted: the previous password is not stored anywhere.
+Сменить пароль при входе	Change password at next logon
+Смотреть и выгружать отчёт «Изменения AD»	View and export the “AD changes” report
+Создана	Created
+Созданной учётки ещё нет в справочнике Pult: дождитесь синхронизации или отключите её в AD вручную.	The created account is not in the Pult directory yet: wait for synchronization or disable it in AD manually.
+Создать группу AD	Create AD group
+Убрать из группы	Remove from group
+Уволить	Offboard
+Удалённую группу не вернуть: у новой группы будет другой SID, доступы по старому не восстановятся.	A deleted group cannot be restored: a new group gets a different SID, and access granted to the old one will not come back.
+Удалить группу AD	Delete AD group
+Уже было так	Already so
+У операции нет учётки AD.	The operation has no AD account.
+Учётка {login} возвращена после увольнения ({}). Доступы, забранные при увольнении, не возвращены — запросите их заново.	Account {login} reinstated after offboarding ({}). Access revoked at offboarding was not restored — request it again.
+Учётка	Account
+учётка включена	account enabled
+учётка не включена	account not enabled
+Учётка не создана — возвращать нечего.	The account was not created — there is nothing to revert.
+Учётка уже в исходной OU — переносить обратно нечего.	The account is already in its original OU — there is nothing to move back.
+Учётки нет в справочнике Pult.	The account is not in the Pult directory.
+Учётку перенесли после запроса возврата — запросите «Вернуть» заново.	The account was moved after the reinstatement was requested — request “Revert” again.
+Флаги учётки	Account flags
+Это не DN: {o}	This is not a DN: {o}
+Этот ключ идемпотентности уже занят другой операцией.	This idempotency key is already used by another operation.
+Эту операцию уже откатывают или откатили.	This operation is already being reverted or has been reverted.
+Увольнение не сделало ничего, что Pult может вернуть.	The offboarding did nothing that Pult can restore.
+Операция изменилась, пока готовился откат, — повторите запрос.	The operation changed while the revert was being prepared — try again.
+Группа заменена: в AD под этим именем уже другая группа (другой objectGUID) — откат её не тронет.	The group was replaced: AD now has a different group under this name (different objectGUID) — the revert will not touch it.
+Группы ресурсов «Запроса доступа» не возвращаются — запросите доступ заново: {}.	Groups of “Access request” resources are not restored — request access again: {}.

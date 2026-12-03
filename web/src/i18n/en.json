@@ -1775,7 +1775,8 @@
       "groupUpdate": "Change AD group",
       "groupDelete": "Delete AD group",
       "move": "Move",
-      "offboard": "Offboard"
+      "offboard": "Offboard",
+      "reinstate": "Reinstate offboarded user"
     },
     "basisDefault": "Request #{{n}}",
     "confirmText": "“{{action}}” for account {{login}}. The change will be written to AD and audited.",
@@ -3073,5 +3074,48 @@
     "whenAlways": "Always",
     "whenField": "If filled in: {{label}}",
     "conditionHint": "A step with a condition runs only if the form field is filled in (a checkbox is ticked); otherwise it is skipped."
+  },
+  "revert": {
+    "button": "Revert",
+    "title": "Revert operation #{{n}}",
+    "hint": "A reverse operation will be requested with the same permission, scope and approval checks. Basis: \"Revert of operation #{{n}}\". Password resets, unlocks and group deletions cannot be reverted.",
+    "comment": "Comment (optional)",
+    "sure": "I checked: this is the operation to revert",
+    "driftTitle": "The object was changed outside Pult",
+    "driftHint": "AD no longer matches what the operation left. Reverting will restore the \"before\" state over these changes.",
+    "field": "What",
+    "expected": "After the operation",
+    "actual": "Now in AD",
+    "force": "Revert anyway",
+    "queued": "Revert requested: the reverse operation will appear in the log.",
+    "notes": "The revert will not restore:",
+    "reverts": "Revert of operation #{{n}}",
+    "reverted": "Operation reverted or being reverted",
+    "number": "#{{n}}"
+  },
+  "adReport": {
+    "title": "AD changes",
+    "tabHelpdesk": "Helpdesk",
+    "requester": "Requested by",
+    "anyone": "Everyone",
+    "robot": "Robot",
+    "kind": "Operation",
+    "anyKind": "All operations",
+    "ou": "OU",
+    "ticket": "Ticket",
+    "total": "Total",
+    "when": "When",
+    "object": "Object",
+    "result": "Result",
+    "empty": "No operations in this period.",
+    "page": "{{from}}–{{to}} of {{total}}",
+    "outcome": {
+      "done": "Done",
+      "unchanged": "Already so",
+      "failed": "Failed",
+      "approval": "Awaiting approval",
+      "rejected": "Rejected",
+      "pending": "Queued or running"
+    }
   }
 }

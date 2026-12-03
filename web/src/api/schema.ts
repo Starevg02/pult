@@ -2733,6 +2733,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/directory/operations/{id}/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Откатить операцию («Вернуть»): обратная операция с теми же проверками. Объект изменили вне Pult — ответ
+         *     с расхождениями без операции; повторите с `confirm` = `drift_hash` из ответа.
+         */
+        post: operations["revert_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/directory/persons/{id}/account": {
         parameters: {
             query?: never;
@@ -2758,6 +2778,40 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_principals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Отчёт «Изменения AD»: операции каталога за период с итогами. */
+        get: operations["ad_changes_report"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/directory/report.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Выгрузка отчёта «Изменения AD» в CSV (до 10 000 строк; больше — отказ, а не часть строк). Выгрузка попадает в аудит. */
+        get: operations["ad_changes_csv"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6334,6 +6388,77 @@ export interface components {
             type: string;
             value?: string;
         };
+        AdChangeRow: {
+            basis: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description DN объекта. */
+            dn: string;
+            error?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            group_dn?: string | null;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            /** @description Объект: логин учётки или имя группы. */
+            login: string;
+            /** Format: int64 */
+            number: number;
+            /** @description `done`, `unchanged`, `failed`, `approval`, `rejected`, `pending`. */
+            outcome: string;
+            /**
+             * Format: uuid
+             * @description Кто запросил; у робота — за кого (если за человека).
+             */
+            requested_by?: string | null;
+            requested_by_name?: string | null;
+            /**
+             * Format: uuid
+             * @description Операцию уже откатывают или откатили.
+             */
+            reverted_by?: string | null;
+            /** @description Подсказка для кнопки «Вернуть» (как в журнале операций). */
+            revertible: boolean;
+            /**
+             * Format: int64
+             * @description Это откат операции №…
+             */
+            reverts_number?: number | null;
+            robot: boolean;
+            /** Format: int64 */
+            ticket_number?: number | null;
+        };
+        AdChangesReport: {
+            from: string;
+            requesters: components["schemas"]["AdChangesRequester"][];
+            rows: components["schemas"]["AdChangeRow"][];
+            summary: components["schemas"]["AdChangesSummary"];
+            to: string;
+            /** @description Строк по фильтру (для страниц). */
+            total: number;
+        };
+        /** @description Кто запрашивал операции за период (для фильтра). */
+        AdChangesRequester: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        /** @description Итоги отчёта. */
+        AdChangesSummary: {
+            /** @description Ждёт согласования. */
+            approval: number;
+            /** @description Выполнено и что-то изменило в AD. */
+            done: number;
+            failed: number;
+            /** @description В очереди или выполняется. */
+            pending: number;
+            /** @description Отклонено при согласовании. */
+            rejected: number;
+            total: number;
+            /** @description Выполнено, но AD не меняли: «уже было так». */
+            unchanged: number;
+        };
         /** @description Состояние связи с доменом — пишет проверка доступности AD, читает проверка сеанса. */
         AdHealth: {
             /**
@@ -9264,7 +9389,7 @@ export interface components {
          * @description Операция записи. Других нет: произвольного LDAP modify модуль не умеет.
          * @enum {string}
          */
-        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags" | "user.create" | "group.create" | "group.update" | "group.delete" | "user.move" | "user.offboard";
+        OperationKind: "group.add_member" | "group.remove_member" | "user.unlock" | "user.enable" | "user.disable" | "user.reset_password" | "user.update" | "user.set_flags" | "user.create" | "group.create" | "group.update" | "group.delete" | "user.move" | "user.offboard" | "user.reinstate";
         OperationView: {
             after?: Record<string, never> | null;
             /** @description Согласование: пусто — не требовалось, `pending`, `approved`, `rejected`. */
@@ -9301,6 +9426,11 @@ export interface components {
             id: string;
             kind: string;
             login: string;
+            /**
+             * Format: int64
+             * @description Номер операции (для людей: «откат операции №N», отчёт).
+             */
+            number: number;
             /** @description Что меняли: атрибуты (`user.update`) или флаги (`user.set_flags`). */
             params?: Record<string, never> | null;
             /** Format: uuid */
@@ -9311,6 +9441,23 @@ export interface components {
              */
             requested_by?: string | null;
             requested_by_name?: string | null;
+            /**
+             * Format: uuid
+             * @description Операцию уже откатывают или откатили: обратная операция (ждёт, выполняется или выполнена).
+             */
+            reverted_by?: string | null;
+            /**
+             * @description Подсказка для кнопки «Вернуть»: вид обратим, операция завершена и что-то меняла, отката ещё нет.
+             *     Права, область и состояние в AD проверяет запрос отката.
+             */
+            revertible: boolean;
+            /**
+             * Format: uuid
+             * @description Обратная операция: какую операцию она откатывает.
+             */
+            reverts?: string | null;
+            /** Format: int64 */
+            reverts_number?: number | null;
             /** @description Операцию запросил робот исполнения. */
             robot: boolean;
             /** @description `approval` (ждёт согласования), `queued`, `running`, `done`, `failed`. */
@@ -10071,6 +10218,39 @@ export interface components {
         };
         RevealedSecret: {
             value: string;
+        };
+        /** @description Расхождение: что операция сделала («стало») и что в AD сейчас. */
+        RevertDrift: {
+            actual: string;
+            expected: string;
+            field: string;
+        };
+        /** @description Запрос отката. */
+        RevertInput: {
+            /** @description Комментарий к основанию (необязательно); основание — «Откат операции №N». */
+            comment?: string;
+            /**
+             * @description Объект изменили вне Pult: всё равно вернуть. Значение — `drift_hash` показанных различий; изменились —
+             *     ответ с новыми различиями.
+             */
+            confirm?: string | null;
+            /** @description Один ключ на одно намерение: повтор запроса не создаёт вторую обратную операцию. */
+            idempotency_key: string;
+            /**
+             * Format: int64
+             * @description Заявка-основание; не указана — заявка исходной операции.
+             */
+            ticket_number?: number | null;
+        };
+        /** @description Итог запроса отката. */
+        RevertOutcome: {
+            /** @description Чем текущее состояние в AD отличается от «стало» исходной операции. */
+            drift: components["schemas"]["RevertDrift"][];
+            /** @description Хеш различий — для подтверждения; различий нет — пусто. */
+            drift_hash?: string | null;
+            /** @description Чего откат не вернёт (например, доступы, забранные при увольнении). */
+            notes: string[];
+            operation?: components["schemas"]["OperationView"] | null;
         };
         RevokeInput: {
             comment?: string | null;
@@ -16260,6 +16440,31 @@ export interface operations {
             };
         };
     };
+    revert_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevertInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevertOutcome"];
+                };
+            };
+        };
+    };
     person_account: {
         parameters: {
             query?: never;
@@ -16298,6 +16503,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Principal"][];
+                };
+            };
+        };
+    };
+    ad_changes_report: {
+        parameters: {
+            query?: {
+                /** @description Начало периода, ГГГГ-ММ-ДД (по умолчанию — 30 дней назад). */
+                from?: string;
+                /** @description Конец периода включительно, ГГГГ-ММ-ДД (по умолчанию — сегодня). */
+                to?: string;
+                /** @description Кто запросил: id пользователя (сам или робот за него) или `robot` — все операции робота. */
+                requester?: string;
+                /** @description Вид операции (`group.add_member`, `user.offboard`…). */
+                kind?: string;
+                /** @description OU: объект операции внутри неё (или сама OU). */
+                ou?: string;
+                /** @description Номер заявки. */
+                ticket?: number;
+                offset?: number;
+                /** @description Строк на странице, до 500 (по умолчанию 100). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdChangesReport"];
+                };
+            };
+        };
+    };
+    ad_changes_csv: {
+        parameters: {
+            query?: {
+                /** @description Начало периода, ГГГГ-ММ-ДД (по умолчанию — 30 дней назад). */
+                from?: string;
+                /** @description Конец периода включительно, ГГГГ-ММ-ДД (по умолчанию — сегодня). */
+                to?: string;
+                /** @description Кто запросил: id пользователя (сам или робот за него) или `robot` — все операции робота. */
+                requester?: string;
+                /** @description Вид операции (`group.add_member`, `user.offboard`…). */
+                kind?: string;
+                /** @description OU: объект операции внутри неё (или сама OU). */
+                ou?: string;
+                /** @description Номер заявки. */
+                ticket?: number;
+                offset?: number;
+                /** @description Строк на странице, до 500 (по умолчанию 100). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
                 };
             };
         };

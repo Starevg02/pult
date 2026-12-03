@@ -1769,7 +1769,8 @@
       "groupUpdate": "修改 AD 组",
       "groupDelete": "删除 AD 组",
       "move": "移动",
-      "offboard": "离职"
+      "offboard": "离职",
+      "reinstate": "恢复离职用户"
     },
     "basisDefault": "工单 #{{n}}",
     "confirmText": "对账户 {{login}} 执行“{{action}}”。此更改将写入 AD 并记入审计。",
@@ -3057,5 +3058,48 @@
     "whenAlways": "始终",
     "whenField": "如已填写：{{label}}",
     "conditionHint": "带条件的步骤仅在表单字段已填写（复选框已勾选）时执行，否则跳过。"
+  },
+  "revert": {
+    "button": "撤销",
+    "title": "撤销操作 #{{n}}",
+    "hint": "将请求一个反向操作，权限、范围和审批检查与普通请求相同。依据：“撤销操作 #{{n}}”。重置密码、解锁和删除组无法撤销。",
+    "comment": "备注（可选）",
+    "sure": "我已确认：要撤销的就是这个操作",
+    "driftTitle": "对象已在 Pult 之外被修改",
+    "driftHint": "AD 中的当前状态与操作完成后的状态不同。撤销将在这些修改之上恢复“之前”的状态。",
+    "field": "项目",
+    "expected": "操作之后",
+    "actual": "AD 当前",
+    "force": "仍然撤销",
+    "queued": "已请求撤销：反向操作将出现在日志中。",
+    "notes": "撤销不会恢复：",
+    "reverts": "撤销操作 #{{n}}",
+    "reverted": "操作已撤销或正在撤销",
+    "number": "#{{n}}"
+  },
+  "adReport": {
+    "title": "AD 变更",
+    "tabHelpdesk": "Helpdesk",
+    "requester": "请求人",
+    "anyone": "全部",
+    "robot": "机器人",
+    "kind": "操作",
+    "anyKind": "全部操作",
+    "ou": "OU",
+    "ticket": "工单",
+    "total": "合计",
+    "when": "时间",
+    "object": "对象",
+    "result": "结果",
+    "empty": "该期间没有操作。",
+    "page": "{{from}}–{{to}}，共 {{total}}",
+    "outcome": {
+      "done": "已完成",
+      "unchanged": "原本如此",
+      "failed": "失败",
+      "approval": "等待审批",
+      "rejected": "已拒绝",
+      "pending": "排队或执行中"
+    }
   }
 }

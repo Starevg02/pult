@@ -1487,6 +1487,7 @@ fn outcome(v: &OperationView) -> String {
             "group.delete" => "удаление группы",
             "user.move" => "перенос учётки",
             "user.offboard" => "увольнение",
+            "user.reinstate" => "возврат уволенного",
             _ => "сброс пароля",
         };
         let error = v.error.as_deref().unwrap_or("");
@@ -1554,6 +1555,38 @@ fn outcome(v: &OperationView) -> String {
                 description.unwrap_or_default(),
                 after_dn(v)
             )
+        }
+        ("user.reinstate", _) => {
+            let mut text = format!(
+                "Учётка {login} возвращена после увольнения ({}). Доступы, забранные при увольнении, не возвращены — запросите их заново.",
+                after_dn(v)
+            );
+            let list = |path: &str| -> Vec<&str> {
+                v.params
+                    .as_ref()
+                    .and_then(|p| p.pointer(path))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default()
+            };
+            let by_access = list("/reinstate/done/access");
+            let skipped: Vec<&str> =
+                list("/reinstate/done/skipped").into_iter().filter(|g| !by_access.contains(g)).collect();
+            if !by_access.is_empty() {
+                text.push(' ');
+                text.push_str(&format!(
+                    "Группы ресурсов «Запроса доступа» не возвращаются — запросите доступ заново: {}.",
+                    by_access.join("; ")
+                ));
+            }
+            if !skipped.is_empty() {
+                text.push(' ');
+                text.push_str(&format!(
+                    "Не возвращены группы (вне области или привилегированные): {}.",
+                    skipped.join("; ")
+                ));
+            }
+            text
         }
         _ => format!("Пароль учётки {login} сброшен, при входе нужно сменить. Временный пароль — у запросившего."),
     };
@@ -1908,6 +1941,11 @@ mod tests {
             for_person_name: None,
             for_person_department: None,
             has_account: true,
+            number: 1,
+            reverts: None,
+            reverts_number: None,
+            reverted_by: None,
+            revertible: false,
             created_at: OffsetDateTime::UNIX_EPOCH,
             finished_at: None,
         }

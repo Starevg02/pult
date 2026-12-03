@@ -990,6 +990,10 @@ async fn retry_as(core: &Core, who: By<'_>, op: Uuid) -> ApiResult<OperationView
     if kind == Kind::GroupCreate && !who.grants().has(&perm::GROUP_MANAGE) && !who.grants().has(&perm::MANAGE) {
         return Err(ApiError::Forbidden);
     }
+    // Откаченную операцию не продолжают: иначе возвращённого сотрудника уволило бы прежнее согласование.
+    if crate::revert::is_reverted(&mut *tx, op).await? {
+        return Err(crate::revert::already_reverted());
+    }
     if kind == Kind::Offboard && offboard_approval_stale(approval_stale, params.as_ref(), account_dn.as_deref()) {
         return Err(ApiError::bad_request("approval_stale", crate::offboard::STALE_APPROVAL));
     }
@@ -1008,6 +1012,8 @@ async fn retry_as(core: &Core, who: By<'_>, op: Uuid) -> ApiResult<OperationView
         Err(e) => match unique_violation(&e) {
             Some(c) if c == PERSON_ACTIVE => return Err(already_requested()),
             Some(c) if c == crate::offboard::OFFBOARD_ACTIVE => return Err(crate::offboard::already_requested()),
+            // Повтор неудавшегося отката, когда операцию уже откатили другой обратной операцией.
+            Some(c) if c == crate::revert::REVERTS_ACTIVE => return Err(crate::revert::already_reverted()),
             Some(c) if crate::group_ops::is_group_unique(&c) => {
                 return Err(ApiError::bad_request(
                     "already_requested",

@@ -47,6 +47,23 @@ export async function ok<T>(p: Promise<{ data?: T; error?: unknown; response: Re
   throw new ApiError(response.status, body.error ?? `http_${response.status}`, body.message ?? response.statusText, body.details);
 }
 
+/** Скачать файл; ошибка сервера — исключение `ApiError`, а не страница с текстом ошибки. */
+export async function download(url: string, fallbackName: string): Promise<void> {
+  const response = await fetch(url, { credentials: "same-origin" });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as Partial<ErrorBody>;
+    throw new ApiError(response.status, body.error ?? `http_${response.status}`, body.message ?? response.statusText, body.details);
+  }
+  const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? fallbackName;
+  const href = URL.createObjectURL(await response.blob());
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  a.click();
+  // Не сразу: браузер ещё читает файл по этому адресу.
+  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+}
+
 export type Health = components["schemas"]["Health"];
 export type NegotiateError = components["schemas"]["NegotiateError"];
 export type Me = components["schemas"]["Me"];
@@ -211,6 +228,9 @@ export type RoomPrinters = components["schemas"]["RoomPrinters"];
 export type ResourceImportResult = components["schemas"]["ResourceImportResult"];
 export type OperationView = components["schemas"]["OperationView"];
 export type OperationKind = components["schemas"]["OperationKind"];
+export type RevertOutcome = components["schemas"]["RevertOutcome"];
+export type AdChangesReport = components["schemas"]["AdChangesReport"];
+export type AdChangeRow = components["schemas"]["AdChangeRow"];
 export type GroupItem = components["schemas"]["GroupItem"];
 export type GroupView = components["schemas"]["GroupView"];
 export type GroupsRefreshed = components["schemas"]["GroupsRefreshed"];

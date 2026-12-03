@@ -440,6 +440,16 @@ impl Directory {
         self.1.lock().unwrap().clone()
     }
 
+    /// Изменить группу мимо Pult (по DN).
+    pub fn set_group(&self, dn: &str, f: impl FnOnce(&mut FakeGroup)) {
+        f(self.1.lock().unwrap().iter_mut().find(|g| g.dn.eq_ignore_ascii_case(dn)).expect("нет такой группы"));
+    }
+
+    /// Изменить учётку мимо Pult.
+    pub fn set_user(&self, sam: &str, f: impl FnOnce(&mut FakeUser)) {
+        f(self.0.lock().unwrap().iter_mut().find(|u| u.sam == sam).expect("нет такой учётки"));
+    }
+
     /// Удалить группу (как удалили бы её в AD).
     pub fn remove_group(&self, cn: &str) {
         self.1.lock().unwrap().retain(|g| !g.cn.eq_ignore_ascii_case(cn));

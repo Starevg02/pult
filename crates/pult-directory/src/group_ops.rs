@@ -254,8 +254,7 @@ pub fn check_description(v: &str) -> Result<(), String> {
 }
 
 /// Отказ: владелец привилегированный.
-pub const PRIVILEGED_OWNER: &str =
-    "Владельцем группы не может быть привилегированная учётка или группа (adminCount = 1, администраторы домена и т. п.).";
+pub const PRIVILEGED_OWNER: &str = "Владельцем группы не может быть привилегированная учётка или группа (adminCount = 1, администраторы домена и т. п.).";
 
 /// Владелец — DN учётки или группы из зеркала (как его вернул AD), есть в AD и не привилегированный. Пусто —
 /// без владельца.
@@ -272,7 +271,9 @@ async fn resolve_owner(core: &Core, who: &CurrentUser, v: &str) -> ApiResult<Str
     .bind(pult_ad::dn::key(v))
     .fetch_optional(&core.db)
     .await?;
-    let Some(dn) = known else { return Err(bad("Владелец — DN учётки или группы из каталога AD.")) };
+    let Some(dn) = known else {
+        return Err(bad("Владелец — DN учётки или группы из каталога AD."));
+    };
     match reader(core, who).await?.owner_check(&dn).await.map_err(|e| ad_error(who, e))? {
         OwnerCheck::Normal => Ok(dn),
         OwnerCheck::Missing => Err(bad("Владельца нет в AD.")),
@@ -590,6 +591,7 @@ async fn target_group(
 }
 
 /// Вставить операцию над существующей группой.
+#[allow(clippy::too_many_arguments)]
 async fn insert_target_op(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     who: &CurrentUser,
@@ -598,13 +600,15 @@ async fn insert_target_op(
     dn: &str,
     params: &Params,
     approval: bool,
+    reverts: Option<&crate::revert::Original>,
 ) -> ApiResult<Option<Uuid>> {
+    crate::revert::lock_original(tx, reverts).await?;
     let params = serde_json::to_value(params).map_err(ApiError::internal)?;
     let (status, approval) = if approval { ("approval", Some("pending")) } else { ("queued", None) };
-    Ok(sqlx::query_scalar(
+    sqlx::query_scalar(
         "INSERT INTO directory_operations (idempotency_key, kind, account_id, target_dn, ticket_id, basis, requested_by,
-                                           params, robot, status, approval)
-         VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, false, $8, $9)
+                                           params, robot, status, approval, reverts)
+         VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, false, $8, $9, $10)
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(&c.key)
@@ -616,12 +620,24 @@ async fn insert_target_op(
     .bind(&params)
     .bind(status)
     .bind(approval)
+    .bind(reverts.map(|o| o.id))
     .fetch_optional(&mut **tx)
-    .await?)
+    .await
+    .map_err(crate::offboard::map_active)
 }
 
 /// Запросить изменение описания и владельца группы.
 pub async fn request_update(core: &Core, who: &CurrentUser, r: GroupUpdateRequest) -> ApiResult<OperationView> {
+    request_update_as(core, who, r, None).await
+}
+
+/// Изменение группы; `reverts` — это откат операции (обратная операция, [`crate::revert`]).
+pub(crate) async fn request_update_as(
+    core: &Core,
+    who: &CurrentUser,
+    r: GroupUpdateRequest,
+    reverts: Option<&crate::revert::Original>,
+) -> ApiResult<OperationView> {
     let c = match common(core, who, &r.idempotency_key, &r.basis, r.ticket_number).await? {
         Ok(c) => c,
         Err(op) => return Ok(op),
@@ -638,10 +654,11 @@ pub async fn request_update(core: &Core, who: &CurrentUser, r: GroupUpdateReques
         return Err(bad("Укажите, что изменить."));
     }
     let (_, g) = target_group(core, who, &c.settings, &r.dn).await?;
+    crate::revert::same_group(reverts, &g.guid)?;
     // Смена владельца даёт ему право менять состав (если оно выдано на OU) — согласуется, как создание.
-    let owner_changes = managed_by.as_deref().is_some_and(|m| {
-        if m.is_empty() { !g.managed_by.is_empty() } else { !pult_ad::dn::same_dn(m, &g.managed_by) }
-    });
+    let owner_changes = managed_by
+        .as_deref()
+        .is_some_and(|m| if m.is_empty() { !g.managed_by.is_empty() } else { !pult_ad::dn::same_dn(m, &g.managed_by) });
     let needs_approval = owner_changes && c.settings.group_create_requires_approval;
     let params = Params {
         group_target: Some(GroupTarget { guid: g.guid.clone(), sam: g.sam.clone(), cn: g.cn.clone() }),
@@ -658,7 +675,8 @@ pub async fn request_update(core: &Core, who: &CurrentUser, r: GroupUpdateReques
     if needs_approval && approvers.is_empty() {
         return Err(ApiError::bad_request("no_approver", NO_GROUP_APPROVER));
     }
-    let Some(id) = insert_target_op(&mut tx, who, &c, Kind::GroupUpdate, &g.dn, &params, needs_approval).await?
+    let Some(id) =
+        insert_target_op(&mut tx, who, &c, Kind::GroupUpdate, &g.dn, &params, needs_approval, reverts).await?
     else {
         tx.rollback().await?;
         return ops::existing(core, Requester::User(who), &c.key).await?.ok_or(ApiError::Forbidden);
@@ -738,11 +756,22 @@ async fn mirror_disagrees(db: &sqlx::PgPool, g: &GroupState) -> Result<bool, sql
 /// Запросить удаление группы: только пустой, ничьей не основной и не используемой в Pult; всегда через
 /// согласование.
 pub async fn request_delete(core: &Core, who: &CurrentUser, r: GroupDeleteRequest) -> ApiResult<OperationView> {
+    request_delete_as(core, who, r, None).await
+}
+
+/// Удаление группы; `reverts` — это откат её создания (обратная операция, [`crate::revert`]).
+pub(crate) async fn request_delete_as(
+    core: &Core,
+    who: &CurrentUser,
+    r: GroupDeleteRequest,
+    reverts: Option<&crate::revert::Original>,
+) -> ApiResult<OperationView> {
     let c = match common(core, who, &r.idempotency_key, &r.basis, r.ticket_number).await? {
         Ok(c) => c,
         Err(op) => return Ok(op),
     };
     let (pool, g) = target_group(core, who, &c.settings, &r.dn).await?;
+    crate::revert::same_group(reverts, &g.guid)?;
     let usage = pool.group_usage(&g.dn, &g.guid).await.map_err(|e| ad_error(who, e))?;
     if !usage.state.members.is_empty() {
         return Err(ApiError::bad_request("group_not_empty", pult_ad::group::NOT_EMPTY));
@@ -773,7 +802,7 @@ pub async fn request_delete(core: &Core, who: &CurrentUser, r: GroupDeleteReques
     if approvers.is_empty() {
         return Err(ApiError::bad_request("no_approver", NO_GROUP_APPROVER));
     }
-    let Some(id) = insert_target_op(&mut tx, who, &c, Kind::GroupDelete, &g.dn, &params, true).await? else {
+    let Some(id) = insert_target_op(&mut tx, who, &c, Kind::GroupDelete, &g.dn, &params, true, reverts).await? else {
         tx.rollback().await?;
         return ops::existing(core, Requester::User(who), &c.key).await?.ok_or(ApiError::Forbidden);
     };
@@ -928,7 +957,10 @@ enum Done {
     Updated(Box<pult_ad::GroupApplied>),
     Deleted(Box<pult_ad::GroupDeleted>),
     /// Удаление прервалось после записи: группы с этим `objectGUID` в AD уже нет. Снимок — из запроса.
-    DeletedEarlier { guid: String, snapshot: Value },
+    DeletedEarlier {
+        guid: String,
+        snapshot: Value,
+    },
 }
 
 /// Фоновая задача для операций над группой (вызывается из [`ops::execute`]). Захват — `UPDATE … WHERE
@@ -1011,7 +1043,10 @@ async fn interrupted(core: &Core, op: Uuid, c: &Claim) -> ApiResult<Finished> {
             "Выполнение прервалось на середине. Проверьте группу {} в AD; создание можно повторить — оно продолжится с этой группой.",
             group_name(c)
         ),
-        _ => format!("Выполнение прервалось на середине. Проверьте группу {} в AD и запросите операцию заново.", group_name(c)),
+        _ => format!(
+            "Выполнение прервалось на середине. Проверьте группу {} в AD и запросите операцию заново.",
+            group_name(c)
+        ),
     };
     finish(core, op, c, Err(msg.into())).await
 }
@@ -1073,7 +1108,10 @@ async fn perform(core: &Core, op: Uuid, c: &Claim) -> Result<Done, Perform> {
     let name = group_name(c);
     let failed = |e: AdError| match e {
         e @ AdError::Unavailable(_) => Perform::Retry(job_unavailable(e)),
-        e => Perform::Failed(Failure { msg: format!("Группа {name}: {}", public_error(&e)), detail: Some(e.to_string()) }),
+        e => Perform::Failed(Failure {
+            msg: format!("Группа {name}: {}", public_error(&e)),
+            detail: Some(e.to_string()),
+        }),
     };
     match c.kind {
         Kind::GroupCreate => {

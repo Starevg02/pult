@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, ok, type Bucket, type Report, type Site } from "../../api/client";
 import { dyn } from "../helpdesk/helpdeskUtil";
 import { Card, ErrorBox, Field, Input, PageHeader, Select, Spinner } from "../../ui";
+import { ReportTabs } from "./DirectoryReportPage";
 
 // Дата по местному времени: toISOString дал бы дату UTC, и после полуночи «сегодня» было бы вчера.
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -83,6 +84,7 @@ export function ReportsPage() {
           CSV
         </a>
       </PageHeader>
+      <ReportTabs current="helpdesk" />
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <Field label={t("reports.from")}>
           <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />

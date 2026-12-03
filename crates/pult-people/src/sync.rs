@@ -460,7 +460,9 @@ pub async fn deactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) ->
     Ok(())
 }
 
-async fn reactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<(), sqlx::Error> {
+/// Учётка снова включена: вход в Pult открыт, сотрудник, ушедший в архив из-за отключения учётки, возвращён.
+/// Так же — при возврате уволенного через Pult (ADR-0007, этап 5).
+pub async fn reactivate(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE users SET is_active = true WHERE ad_account_id = $1")
         .bind(account_id)
         .execute(&mut **tx)

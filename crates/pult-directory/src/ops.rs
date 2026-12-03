@@ -58,10 +58,13 @@ pub enum Kind {
     Move,
     #[serde(rename = "user.offboard")]
     Offboard,
+    /// Возврат уволенного: обратная операция увольнения (только кнопкой «Вернуть»).
+    #[serde(rename = "user.reinstate")]
+    Reinstate,
 }
 
 impl Kind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::AddMember,
         Self::RemoveMember,
         Self::Unlock,
@@ -76,6 +79,7 @@ impl Kind {
         Self::GroupDelete,
         Self::Move,
         Self::Offboard,
+        Self::Reinstate,
     ];
 
     pub fn code(self) -> &'static str {
@@ -94,6 +98,7 @@ impl Kind {
             Self::GroupDelete => "group.delete",
             Self::Move => "user.move",
             Self::Offboard => "user.offboard",
+            Self::Reinstate => "user.reinstate",
         }
     }
 
@@ -115,6 +120,7 @@ impl Kind {
             Self::GroupCreate | Self::GroupUpdate | Self::GroupDelete => &perm::GROUP_MANAGE,
             Self::Move => &perm::MOVE,
             Self::Offboard => &perm::OFFBOARD,
+            Self::Reinstate => &perm::RESTORE,
         }
     }
 
@@ -144,6 +150,7 @@ impl Kind {
             Self::GroupDelete => "directory.group.delete",
             Self::Move => "directory.user.move",
             Self::Offboard => "directory.user.offboard",
+            Self::Reinstate => "directory.user.reinstate",
         }
     }
 }
@@ -174,6 +181,9 @@ pub struct Params {
     /// `user.offboard`: дата, описание, архивная OU и ход выполнения по шагам.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offboard: Option<crate::offboard::OffboardSpec>,
+    /// `user.reinstate`: что вернуть после увольнения и ход выполнения.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reinstate: Option<crate::offboard::ReinstateSpec>,
 }
 
 /// Флаги учётки; не передан — не менять.
@@ -242,7 +252,10 @@ pub fn authorize(
     group_dn: Option<&str>,
     params: &Params,
 ) -> ApiResult<()> {
-    if !grants.has(required_permission(s, kind, target_dn)) {
+    // Откат возврата из архива (перенос обратно в архивную OU) — право `directory.user.restore`.
+    let to_archive = kind == Kind::Move && params.move_to.as_ref().is_some_and(|m| m.to_archive);
+    let need = if to_archive { &perm::RESTORE } else { required_permission(s, kind, target_dn) };
+    if !grants.has(need) {
         return Err(ApiError::Forbidden);
     }
     let in_zone = match kind {
@@ -273,11 +286,26 @@ pub fn authorize(
         Kind::GroupUpdate | Kind::GroupDelete => s.in_group_ou(target_dn),
         // Перенос: откуда — область записи или архив (возврат уволенного, право `directory.user.restore`), куда —
         // OU области или создания; в архив переносит только увольнение.
-        Kind::Move => {
-            params.move_to.as_ref().is_some_and(|m| s.move_source_allowed(target_dn) && s.move_target_allowed(&m.to_ou))
-        }
+        // Откат возврата из архива — обратно в архивную OU: только с правом `directory.user.restore`.
+        Kind::Move => params.move_to.as_ref().is_some_and(|m| {
+            s.move_source_allowed(target_dn)
+                && if m.to_archive {
+                    !s.archive_ou.is_empty() && pult_ad::dn::same_dn(&m.to_ou, &s.archive_ou)
+                } else {
+                    s.move_target_allowed(&m.to_ou)
+                }
+        }),
         // Увольнение: без архивной OU недоступно; повтор после переноса застаёт учётку уже в архиве.
         Kind::Offboard => !s.archive_ou.is_empty() && s.move_source_allowed(target_dn),
+        // Возврат уволенного: учётка в области записи или в архиве, куда — OU области или создания, группы — из
+        // разрешённых; включить — с правом включать, вернуть в группы — с правом добавлять в группы.
+        Kind::Reinstate => params.reinstate.as_ref().is_some_and(|r| {
+            s.move_source_allowed(target_dn)
+                && (r.to_ou.is_empty() || s.move_target_allowed(&r.to_ou))
+                && r.groups.iter().all(|g| s.group_allowed(g))
+                && (!r.enable || grants.has(&perm::ENABLE))
+                && (r.groups.is_empty() || grants.has(&perm::ADD_MEMBER))
+        }),
         _ => s.user_allowed(target_dn),
     };
     if in_zone { Ok(()) } else { Err(ApiError::Forbidden) }
@@ -355,6 +383,8 @@ pub(crate) async fn normalize(db: &sqlx::PgPool, kind: Kind, p: Params) -> ApiRe
             let spec = crate::offboard::OffboardSpec { date, ..Default::default() };
             Ok(Params { offboard: Some(spec), ..Default::default() })
         }
+        // Что вернуть, решает откат увольнения по его ходу выполнения — не клиент.
+        Kind::Reinstate => Err(bad("Возврат уволенного — кнопкой «Вернуть» у операции увольнения.".into())),
         _ => Ok(Params::default()),
     }
 }
@@ -442,6 +472,16 @@ pub struct OperationView {
     /// Учётка операции есть в справочнике (`ad_accounts`). У созданной `false` — ещё не появилась: связь с
     /// сотрудником установит ближайшая синхронизация.
     pub has_account: bool,
+    /// Номер операции (для людей: «откат операции №N», отчёт).
+    pub number: i64,
+    /// Обратная операция: какую операцию она откатывает.
+    pub reverts: Option<Uuid>,
+    pub reverts_number: Option<i64>,
+    /// Операцию уже откатывают или откатили: обратная операция (ждёт, выполняется или выполнена).
+    pub reverted_by: Option<Uuid>,
+    /// Подсказка для кнопки «Вернуть»: вид обратим, операция завершена и что-то меняла, отката ещё нет.
+    /// Права, область и состояние в AD проверяет запрос отката.
+    pub revertible: bool,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
     pub created_at: OffsetDateTime,
@@ -450,7 +490,46 @@ pub struct OperationView {
     pub finished_at: Option<OffsetDateTime>,
 }
 
-const VIEW: &str = "SELECT o.id, o.kind, o.status, coalesce(p.id, o.for_person_id) AS person_id,
+/// Увольнение или возврат (операция `o`) что-то сделали — по ходу выполнения, а не по `changed`: операцию могли
+/// закончить повтором, который сам уже ничего не менял.
+macro_rules! steps_done_sql {
+    () => {
+        r#"coalesce(CASE o.kind
+             WHEN 'user.offboard' THEN o.params #> '{offboard,done}' @> '{"moved": true}'
+               OR o.params #> '{offboard,done}' @> '{"described": true}'
+               OR o.params #> '{offboard,done}' @> '{"disabled": true, "enabled_before": true}'
+               OR coalesce(o.params #> '{offboard,done,removed}', '[]') <> '[]'
+             WHEN 'user.reinstate' THEN o.params #> '{reinstate,done}' @> '{"moved": true}'
+               OR o.params #> '{reinstate,done}' @> '{"described": true}'
+               OR o.params #> '{reinstate,done}' @> '{"enabled": true}'
+               OR coalesce(o.params #> '{reinstate,done,added}', '[]') <> '[]'
+           END, false)"#
+    };
+}
+pub(crate) use steps_done_sql;
+
+/// Можно ли предложить «Вернуть» (операция `o`): вид обратим, операция завершена и что-то меняла (или неуспешная,
+/// но успела что-то сделать), отката ещё нет. Правила — как в [`crate::revert::plan`]; окончательно решает запрос
+/// отката.
+macro_rules! revertible_sql {
+    () => {
+        concat!(
+            "(o.status IN ('done', 'failed') AND o.approval IS DISTINCT FROM 'rejected'
+         AND CASE WHEN o.kind IN ('user.unlock', 'user.reset_password', 'group.delete') THEN false
+                  WHEN o.kind IN ('user.create', 'group.create') THEN o.created_guid IS NOT NULL
+                  WHEN o.kind IN ('user.offboard', 'user.reinstate') THEN ",
+            crate::ops::steps_done_sql!(),
+            "
+                  WHEN o.status = 'done' THEN o.changed IS DISTINCT FROM false
+                  ELSE o.after IS NOT NULL OR o.kind = 'user.move' END
+         AND NOT EXISTS (SELECT 1 FROM directory_operations r WHERE r.reverts = o.id AND r.status <> 'failed'))"
+        )
+    };
+}
+pub(crate) use revertible_sql;
+
+const VIEW: &str = concat!(
+    "SELECT o.id, o.kind, o.status, coalesce(p.id, o.for_person_id) AS person_id,
         coalesce(a.sam_account_name, o.params->'create'->>'login', o.params->'group'->>'sam',
                  o.params->'group_target'->>'sam', '') AS login, o.target_dn, o.group_dn, o.params,
         t.number AS ticket_number, o.basis, o.requested_by, o.robot,
@@ -467,11 +546,16 @@ const VIEW: &str = "SELECT o.id, o.kind, o.status, coalesce(p.id, o.for_person_i
         (SELECT fd.name FROM persons fp JOIN departments fd ON fd.id = fp.department_id
           WHERE fp.id = o.for_person_id) AS for_person_department,
         (o.account_id IS NOT NULL) AS has_account,
+        o.number, o.reverts, (SELECT ro.number FROM directory_operations ro WHERE ro.id = o.reverts) AS reverts_number,
+        (SELECT r.id FROM directory_operations r WHERE r.reverts = o.id AND r.status <> 'failed' LIMIT 1) AS reverted_by,
+        ", revertible_sql!(), "
+           AS revertible,
         o.created_at, o.finished_at
    FROM directory_operations o
    LEFT JOIN ad_accounts a ON a.id = o.account_id
    LEFT JOIN LATERAL (SELECT id FROM persons WHERE ad_account_id = a.id LIMIT 1) p ON true
-   LEFT JOIN tickets t ON t.id = o.ticket_id";
+   LEFT JOIN tickets t ON t.id = o.ticket_id"
+);
 
 /// Выборка операций для списков (`WHERE`/`ORDER BY` добавляет вызывающий).
 pub(crate) const VIEW_SQL: &str = VIEW;
@@ -488,7 +572,7 @@ pub async fn for_ticket(db: &sqlx::PgPool, ticket: Uuid) -> ApiResult<Vec<Operat
         .await?)
 }
 
-const SERVICE_ACCOUNT: &str = "Это служебная учётка Pult — Pult её не меняет.";
+pub(crate) const SERVICE_ACCOUNT: &str = "Это служебная учётка Pult — Pult её не меняет.";
 
 /// Операция меняет учётку: служебную учётку Pult ни одна из них не трогает. Разблокировка — нет (она
 /// возвращает Pult доступ, а не меняет права).
@@ -514,7 +598,7 @@ fn names_account(bind: &str, dn: &str, upn: Option<&str>, sam: &str) -> bool {
 }
 
 /// Учётка — служебная учётка Pult (чтения или записи) какого-либо домена: по DN, UPN или `sAMAccountName`.
-async fn is_service(db: &sqlx::PgPool, account: Uuid, dn: &str) -> Result<bool, sqlx::Error> {
+pub(crate) async fn is_service(db: &sqlx::PgPool, account: Uuid, dn: &str) -> Result<bool, sqlx::Error> {
     let rows: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT bind_dn, writer_bind_dn FROM ad_domains").fetch_all(db).await?;
     let names: Option<(Option<String>, String)> =
@@ -542,30 +626,48 @@ pub(crate) async fn writer(db: &sqlx::PgPool, domain: Uuid) -> Result<Option<(St
 
 /// Запросить операцию. Повтор с тем же ключом от того же пользователя — та же операция.
 pub async fn request(core: &Core, who: &CurrentUser, n: NewOperation) -> ApiResult<OperationView> {
-    submit(core, Requester::User(who), n).await
+    submit(core, Requester::User(who), n, None).await
+}
+
+/// Запросить обратную операцию (откат операции `reverts`, [`crate::revert`]): те же проверки права, области,
+/// служебных и привилегированных учёток и согласования, что у обычного запроса этого вида.
+pub(crate) async fn request_revert(
+    core: &Core,
+    who: &CurrentUser,
+    n: NewOperation,
+    reverts: &crate::revert::Original,
+) -> ApiResult<OperationView> {
+    submit(core, Requester::User(who), n, Some(reverts)).await
 }
 
 /// Запросить операцию от имени робота исполнения: права — роли «Робот», область — та же, что у людей.
 /// Повтор с тем же ключом — та же операция.
 pub async fn request_robot(core: &Core, n: NewOperation) -> ApiResult<OperationView> {
     // Перенос и увольнение робот делает только по сценарию, за человека (`request_robot_for`).
-    if matches!(n.kind, Kind::ResetPassword | Kind::Create | Kind::Move | Kind::Offboard) || n.kind.is_group_object() {
+    if matches!(n.kind, Kind::ResetPassword | Kind::Create | Kind::Move | Kind::Offboard | Kind::Reinstate)
+        || n.kind.is_group_object()
+    {
         // Временный пароль некому показать; создавать учётки и группы робот пока не умеет (ADR-0008, Р2–Р3).
         return Err(ApiError::Forbidden);
     }
-    submit(core, Requester::Robot, n).await
+    submit(core, Requester::Robot, n, None).await
 }
 
 /// Запросить операцию от имени робота сценария, действующего за пользователя `on_behalf`: права — пересечение
 /// роли «Робот» и прав этого пользователя (их же проверяет выполнение), область — та же, что у людей.
 pub async fn request_robot_for(core: &Core, on_behalf: Uuid, n: NewOperation) -> ApiResult<OperationView> {
-    if matches!(n.kind, Kind::ResetPassword | Kind::Create) || n.kind.is_group_object() {
+    if matches!(n.kind, Kind::ResetPassword | Kind::Create | Kind::Reinstate) || n.kind.is_group_object() {
         return Err(ApiError::Forbidden);
     }
-    submit(core, Requester::RobotFor(on_behalf), n).await
+    submit(core, Requester::RobotFor(on_behalf), n, None).await
 }
 
-async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<OperationView> {
+async fn submit(
+    core: &Core,
+    who: Requester<'_>,
+    n: NewOperation,
+    reverts: Option<&crate::revert::Original>,
+) -> ApiResult<OperationView> {
     // Выключенный каталог не пишет в AD и через заявки (выдача доступа, пункты чек-листа).
     if !pult_core::org::module_enabled(core, pult_core::org::Gated::Directory).await {
         return Err(ApiError::NotFound);
@@ -619,6 +721,7 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     let may = match n.kind {
         Kind::Move => grants.has(&perm::MOVE) || grants.has(&perm::RESTORE),
         Kind::Offboard => grants.has(&perm::OFFBOARD),
+        Kind::Reinstate => grants.has(&perm::RESTORE),
         _ => true,
     };
     if !may {
@@ -665,8 +768,17 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     } else {
         None
     };
-    let mut params = normalize(&core.db, n.kind, n.params).await?;
-    if matches!(n.kind, Kind::Move | Kind::Offboard) {
+    // Откат: возврат уволенного собран сервером по ходу увольнения; перенос обратно в архивную OU — признак
+    // `to_archive` (клиент его не передаёт: обычный перенос в архив запрещён).
+    let to_archive = reverts.is_some() && n.params.move_to.as_ref().is_some_and(|m| m.to_archive);
+    let mut params = match (n.kind, reverts) {
+        (Kind::Reinstate, Some(_)) => Params { reinstate: n.params.reinstate, ..Default::default() },
+        _ => normalize(&core.db, n.kind, n.params).await?,
+    };
+    if to_archive && let Some(m) = params.move_to.as_mut() {
+        m.to_archive = true;
+    }
+    if matches!(n.kind, Kind::Move | Kind::Offboard | Kind::Reinstate) {
         if n.kind == Kind::Offboard && s.archive_ou.is_empty() {
             return Err(crate::offboard::no_archive());
         }
@@ -683,7 +795,7 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
         Requester::Robot => (None, true, None),
         Requester::RobotFor(u) => (None, true, Some(u)),
     };
-    let params_json = matches!(n.kind, Kind::Update | Kind::SetFlags | Kind::Move | Kind::Offboard)
+    let params_json = matches!(n.kind, Kind::Update | Kind::SetFlags | Kind::Move | Kind::Offboard | Kind::Reinstate)
         .then(|| serde_json::to_value(&params))
         .transpose()
         .map_err(ApiError::internal)?;
@@ -694,13 +806,14 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     }
 
     let mut tx = core.db.begin().await?;
+    crate::revert::lock_original(&mut tx, reverts).await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO directory_operations (idempotency_key, kind, account_id, target_dn, group_dn, ticket_id,
                                            checklist_item_id, basis, requested_by, params, robot, on_behalf_of,
-                                           status, approval, for_person_id)
+                                           status, approval, for_person_id, reverts)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                  CASE WHEN $13 THEN 'approval' ELSE 'queued' END, CASE WHEN $13 THEN 'pending' END,
-                 CASE WHEN $13 THEN (SELECT id FROM persons WHERE ad_account_id = $3 LIMIT 1) END)
+                 CASE WHEN $13 THEN (SELECT id FROM persons WHERE ad_account_id = $3 LIMIT 1) END, $14)
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(key)
@@ -716,6 +829,7 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
     .bind(robot)
     .bind(on_behalf_of)
     .bind(approval)
+    .bind(reverts.map(|o| o.id))
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::offboard::map_active)?;
@@ -740,7 +854,7 @@ async fn submit(core: &Core, who: Requester<'_>, n: NewOperation) -> ApiResult<O
 }
 
 /// Учётка AD — самого пользователя Pult.
-async fn is_own(db: &sqlx::PgPool, user: Uuid, account: Uuid) -> Result<bool, sqlx::Error> {
+pub(crate) async fn is_own(db: &sqlx::PgPool, user: Uuid, account: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND ad_account_id = $2)")
         .bind(user)
         .bind(account)
@@ -926,7 +1040,7 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
         tx.commit().await?;
         return crate::group_ops::execute(core, op, last_attempt).await;
     }
-    if matches!(kind, Kind::Move | Kind::Offboard) {
+    if matches!(kind, Kind::Move | Kind::Offboard | Kind::Reinstate) {
         tx.commit().await?;
         return crate::offboard::execute(core, op, last_attempt).await;
     }
@@ -943,7 +1057,7 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
         }
         // Прошлая попытка оборвалась на середине: пароль мог смениться, второй раз не сбрасываем.
         let msg = "Выполнение прервалось: пароль мог измениться. Проверьте учётку и запросите сброс заново.";
-        return finish(core, op, &c, Err(msg.to_string()), None).await;
+        return finish(core, op, &c, Err(msg.to_string()), None, None).await;
     }
     sqlx::query("UPDATE directory_operations SET status = 'running', started_at = now() WHERE id = $1")
         .bind(op)
@@ -952,11 +1066,11 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
     tx.commit().await?;
 
     match perform(core, &c).await {
-        Ok((applied, secret)) => finish(core, op, &c, Ok(applied), secret).await,
+        Ok((applied, secret)) => finish(core, op, &c, Ok(applied), secret, None).await,
         Err(Perform::Retry(e)) if last_attempt => {
             tracing::warn!(operation = %op, error = %e, "операция каталога: попытки исчерпаны");
             let msg = "Нет связи с контроллерами домена: попытки исчерпаны. Запросите операцию заново.";
-            finish(core, op, &c, Err(msg.to_string()), None).await
+            finish(core, op, &c, Err(msg.to_string()), None, Some(e.to_string())).await
         }
         Err(Perform::Retry(e)) => {
             // Нет связи с контроллерами: вернуть в очередь, задача повторится.
@@ -966,13 +1080,19 @@ pub async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Fin
                 .await?;
             Err(e)
         }
-        Err(Perform::Failed(msg)) => finish(core, op, &c, Err(msg), None).await,
+        Err(Perform::Failed(msg)) => finish(core, op, &c, Err(msg), None, None).await,
+        Err(Perform::FailedAd { msg, detail }) => finish(core, op, &c, Err(msg), None, Some(detail)).await,
     }
 }
 
 enum Perform {
     Retry(ApiError),
     Failed(String),
+    /// Ошибка AD: текст для операции (его видит каждый, кто видит операцию) и диагностика — только в аудит.
+    FailedAd {
+        msg: String,
+        detail: String,
+    },
 }
 
 impl From<ApiError> for Perform {
@@ -1026,7 +1146,8 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
     let mut cfg = dom.to_config(core)?;
     cfg.bind_dn = writer_dn;
     cfg.bind_password = core.secrets.decrypt(&sealed).map_err(ApiError::internal)?;
-    let pool = DcPool::new(cfg).map_err(|e| Perform::Failed(e.to_string()))?;
+    let pool = DcPool::new(cfg)
+        .map_err(|e| Perform::FailedAd { msg: crate::group_ops::public_error(&e), detail: e.to_string() })?;
     let password = match c.kind {
         Kind::ResetPassword => Some(temp_password()?),
         _ => None,
@@ -1041,7 +1162,16 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
         (Kind::Disable, _) => Change::SetEnabled(false),
         (Kind::ResetPassword, Some(p)) => Change::SetPassword { password: p, must_change: true },
         (Kind::ResetPassword, None) => return Err(Perform::Failed("нет пароля".into())),
-        (Kind::Create | Kind::GroupCreate | Kind::GroupUpdate | Kind::GroupDelete | Kind::Move | Kind::Offboard, _) => {
+        (
+            Kind::Create
+            | Kind::GroupCreate
+            | Kind::GroupUpdate
+            | Kind::GroupDelete
+            | Kind::Move
+            | Kind::Offboard
+            | Kind::Reinstate,
+            _,
+        ) => {
             return Err(Perform::Failed("нет учётки".into()));
         }
     };
@@ -1056,7 +1186,7 @@ async fn perform(core: &Core, c: &Claimed) -> Result<(pult_ad::Applied, Option<V
         Err(e @ AdError::Unavailable(_)) => {
             Err(Perform::Retry(ApiError::Unavailable { code: "ad_unavailable", message: e.to_string() }))
         }
-        Err(e) => Err(Perform::Failed(e.to_string())),
+        Err(e) => Err(Perform::FailedAd { msg: crate::group_ops::public_error(&e), detail: e.to_string() }),
     }
 }
 
@@ -1067,6 +1197,7 @@ async fn finish(
     c: &Claimed,
     result: Result<pult_ad::Applied, String>,
     secret: Option<Vec<u8>>,
+    error_detail: Option<String>,
 ) -> ApiResult<Finished> {
     let (before, after, changed, verified, error, controller) = match &result {
         Ok(a) => {
@@ -1084,7 +1215,8 @@ async fn finish(
                 | Kind::GroupUpdate
                 | Kind::GroupDelete
                 | Kind::Move
-                | Kind::Offboard => false,
+                | Kind::Offboard
+                | Kind::Reinstate => false,
             };
             let err = (!ok).then(|| "Повторное чтение из AD не подтвердило изменение.".to_string());
             (
@@ -1151,6 +1283,7 @@ async fn finish(
             "verified": verified,
             "controller": controller,
             "error": error,
+            "error_detail": error_detail,
         })),
     )
     .await?;

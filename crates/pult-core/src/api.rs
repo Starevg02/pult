@@ -729,7 +729,7 @@ async fn audit_csv(
 }
 
 /// Ячейка CSV: кавычки по необходимости и защита от формул в Excel (`=`, `+`, `-`, `@`).
-fn csv_cell(s: &str) -> String {
+pub fn csv_cell(s: &str) -> String {
     let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
     if s.contains([';', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }

@@ -413,6 +413,11 @@ function Shell({ me }: { me: Me }) {
     ...when(engineer, { to: "/assets", key: "assets" }),
     ...when(hd && can(me, "helpdesk.vault.use"), { to: "/vault", key: "vault" }),
     ...when(hd && can(me, "helpdesk.reports"), { to: "/reports", key: "reports" }),
+    // Только «Изменения AD» (без отчётов Helpdesk) — пункт «Отчёты» ведёт сразу туда.
+    ...when(
+      !(hd && can(me, "helpdesk.reports")) && on("directory") && (can(me, "directory.report") || can(me, "directory.manage")),
+      { to: "/reports/directory", key: "reports" },
+    ),
   ];
   const help: NavItem[] = [
     ...when(hd, { to: "/kb", key: "kb" }),

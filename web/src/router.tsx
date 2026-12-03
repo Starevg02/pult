@@ -4,6 +4,8 @@ import { LicensesPage } from "./pages/assets/CmdbParts";
 import { KbArticlePage, KbEditPage, KbNewPage, KbPage } from "./pages/kb/KbPages";
 import { CatalogPage } from "./pages/helpdesk/CatalogPage";
 import { ReportsPage } from "./pages/reports/ReportsPage";
+import { DirectoryReportPage } from "./pages/reports/DirectoryReportPage";
+import { useAdReportAllowed } from "./pages/helpdesk/directoryUtil";
 import { AssetTypesAdminPage, AutomationAdminPage, IntegrationsPage, SlaAdminPage, TemplatesAdminPage } from "./pages/admin/ServicePages";
 import { Layout, ModuleGate, NotFound, PageCrash, PermGate } from "./layout";
 import { adminGroups } from "./pages/admin/adminMenu";
@@ -76,6 +78,12 @@ const only = (module: ModuleKey, Page: () => React.ReactNode) =>
     );
   };
 
+/** «Изменения AD»: право `directory.report` или `directory.manage` (одного разрешения пути мало). */
+const adReport = (Page: () => React.ReactNode) =>
+  function AdReport() {
+    return useAdReportAllowed() ? <Page /> : <NotFound />;
+  };
+
 const kbNew = createRoute({
   getParentRoute: () => rootRoute,
   path: "/kb/new",
@@ -133,6 +141,7 @@ const routeTree = rootRoute.addChildren([
   page("/licenses", only("helpdesk", LicensesPage)),
   page("/objects/$kind/$id", only("helpdesk", ObjectPage)),
   page("/reports", only("helpdesk", ReportsPage)),
+  page("/reports/directory", only("directory", adReport(DirectoryReportPage))),
   page("/computers", only("remote", ComputersPage)),
   page("/computers/$id", only("remote", DevicePage)),
   page("/directory/groups", only("directory", GroupsPage)),

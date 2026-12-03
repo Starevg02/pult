@@ -11,6 +11,7 @@ import { Delivery, StepActions } from "../access/Delivery";
 import { accessTone, groupName, KIND_KEY, KIND_PERM, useRetry } from "./directoryUtil";
 import { dyn, type Tone } from "./helpdeskUtil";
 import { MoveDialog, OffboardDialog } from "./offboard";
+import { RevertButton, RevertInfo } from "./revert";
 
 /** Операции над самой группой: в списке показывается её DN. */
 const GROUP_OBJECT: string[] = ["group.create", "group.update", "group.delete"];
@@ -481,7 +482,7 @@ export function Operations({ d }: { d: TicketDetail }) {
           <li key={o.id}>
             <div className="flex items-center gap-2">
               <span className="min-w-0 flex-1 truncate">
-                {dyn(t, `directory.kind.${KIND_KEY[o.kind] ?? "unknown"}`)} · <span className="font-mono text-xs">{o.login}</span>
+                <span className="text-xs text-muted">{t("revert.number", { n: o.number })}</span> {dyn(t, `directory.kind.${KIND_KEY[o.kind] ?? "unknown"}`)} · <span className="font-mono text-xs">{o.login}</span>
               </span>
               <Badge tone={opTone[o.status] ?? "muted"}>{dyn(t, `directory.status.${o.status}`)}</Badge>
             </div>
@@ -498,13 +499,15 @@ export function Operations({ d }: { d: TicketDetail }) {
               {o.requested_by_name ?? ""} {formatDate(o.created_at, i18n.language)}
               {o.changed === false && ` · ${t("directory.unchanged")}`}
             </div>
+            <RevertInfo o={o} />
             {o.error && <div className="text-xs text-bad">{o.error}</div>}
+            <RevertButton o={o} />
             {o.has_password && o.requested_by === me?.user_id && (
               <Button className="mt-1" onClick={() => setShown(o.id)}>
                 {t("directory.showPassword")}
               </Button>
             )}
-            {(o.kind === "user.create" || o.kind === "group.create") && o.status === "failed" && o.approval !== "rejected" && (o.requested_by === me?.user_id || can(me, KIND_PERM[o.kind])) && (
+            {(o.kind === "user.create" || o.kind === "group.create") && o.status === "failed" && !o.reverted_by && o.approval !== "rejected" && (o.requested_by === me?.user_id || can(me, KIND_PERM[o.kind])) && (
               <RetryButton id={o.id} number={n} />
             )}
           </li>
