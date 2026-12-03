@@ -12,6 +12,9 @@ pub mod cmdb;
 mod egress;
 pub mod extensions;
 pub mod files;
+pub mod hr;
+pub mod hr_api;
+pub mod hr_csv;
 pub mod import;
 pub mod integrations;
 pub mod inventory;
@@ -79,6 +82,8 @@ pub fn permissions() -> Vec<Permission> {
         assist::USE,
         scenario::MANAGE,
         scenario::RUN,
+        hr_api::EVENTS,
+        hr_api::MANAGE,
     ]
 }
 

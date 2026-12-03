@@ -49,20 +49,29 @@ where
 /// (`""` внутри кавычек — одна кавычка, перевод строки внутри кавычек — часть значения),
 /// BOM в начале и пустые строки пропускаются.
 pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    parse_csv_lines(text).into_iter().map(|(_, r)| r).collect()
+}
+
+/// То же с номером строки файла, где запись начинается (с единицы).
+pub(crate) fn parse_csv_lines(text: &str) -> Vec<(usize, Vec<String>)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let first = text.lines().next().unwrap_or("");
     let delim = if first.matches(';').count() > first.matches(',').count() { ';' } else { ',' };
     let (mut rows, mut row, mut cell) = (Vec::new(), Vec::new(), String::new());
     let mut quoted = false;
+    let (mut line, mut start) = (1, 1);
     let mut chars = text.chars().peekable();
-    let mut end_row = |row: &mut Vec<String>, cell: &mut String| {
+    let mut end_row = |start: usize, row: &mut Vec<String>, cell: &mut String| {
         row.push(std::mem::take(cell));
         let r = std::mem::take(row);
         if !(r.len() == 1 && r[0].trim().is_empty()) {
-            rows.push(r);
+            rows.push((start, r));
         }
     };
     while let Some(c) = chars.next() {
+        if c == '\n' || (c == '\r' && chars.peek() != Some(&'\n')) {
+            line += 1;
+        }
         // NUL и прочие управляющие символы база не примет — отбрасываем; табуляция и перевод строки остаются.
         if c.is_control() && !matches!(c, '\t' | '\n' | '\r') {
             continue;
@@ -86,14 +95,16 @@ pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
         } else if c == '\n' || c == '\r' {
             if c == '\r' && chars.peek() == Some(&'\n') {
                 chars.next();
+                line += 1;
             }
-            end_row(&mut row, &mut cell);
+            end_row(start, &mut row, &mut cell);
+            start = line;
         } else {
             cell.push(c);
         }
     }
     if !cell.is_empty() || !row.is_empty() {
-        end_row(&mut row, &mut cell);
+        end_row(start, &mut row, &mut cell);
     }
     rows
 }

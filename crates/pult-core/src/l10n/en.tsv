@@ -1495,3 +1495,81 @@ AD: учётка {login} отключена, доступ остался ({name}
 Дата неизвестна.	The date is unknown.
 Сверка доступа уже идёт. Повторите через минуту.	The access reconciliation is already running. Try again in a minute.
 Ресурс только что проверили. Повторите через минуту.	This resource has just been checked. Try again in a minute.
+В ФИО — только буквы, пробел, дефис, точка и апостроф.	Names may contain only letters, spaces, hyphens, periods and apostrophes.
+В запросе — от 1 до {MAX_EVENTS} событий.	A request may contain 1 to {MAX_EVENTS} events.
+В справочнике уже есть сотрудник с такими ФИО: подтвердите, что это другой человек.	The directory already has an employee with this name: confirm that this is another person.
+В файле больше {MAX_CSV_ROWS} строк.	The file has more than {MAX_CSV_ROWS} rows.
+В файле нет колонки «{need}».	The file has no “{need}” column.
+В файле нет строк.	The file has no rows.
+В форме категории сценария нет поля «{key}».	The form of the scenario's category has no “{key}” field.
+Вид	Type
+Вид события — hire, dismissal или transfer.	The event type is hire, dismissal or transfer.
+Временный	Temporary
+В колонках «Временный» и «Отменено» — да или нет.	The “Temporary” and “Cancelled” columns take yes or no.
+Да	Yes
+Дата	Date
+Дата окончания	End date
+Дата окончания раньше даты выхода.	The end date is before the start date.
+Дата события — в виде ГГГГ-ММ-ДД.	The event date must be in YYYY-MM-DD format.
+Дата события — не дальше {DAYS_BACK} дней назад и {DAYS_AHEAD} дней вперёд.	The event date may be at most {DAYS_BACK} days in the past and {DAYS_AHEAD} days ahead.
+Журнал кадровых событий хранится от 30 до 3650 дней.	The HR event log is kept for 30 to 3650 days.
+Заявка события уже закрыта.	The event's ticket is already closed.
+Заявку создал кадровый источник. Ничего не изменится, пока шаги сценария не согласованы.	The ticket was created by the HR source. Nothing changes until the scenario steps are approved.
+Кадровая система изменила событие, но изменения в AD уже начаты. Новые данные (дата {}) не применены: решите, что сделать.	The HR system changed the event, but changes in AD have already started. The new data (date {}) was not applied: decide what to do.
+Кадровая система изменила событие: данные заявки обновлены, сценарий и согласования — заново.	The HR system changed the event: the ticket data is updated, the scenario and approvals start over.
+Кадровая система отменила событие, но изменения в AD уже начаты. Ничего не откатывается: решите, что сделать, и отмените сценарий, если он ещё идёт.	The HR system cancelled the event, but changes in AD have already started. Nothing is rolled back: decide what to do and cancel the scenario if it is still running.
+Кадровая система отменила событие. Закройте заявку, если она больше не нужна.	The HR system cancelled the event. Close the ticket if it is no longer needed.
+Кадровое событие изменилось, отменено или требует ручного разбора.	The HR event was changed or cancelled, or needs manual review.
+Кадровые события: журнал, разбор, загрузка CSV	HR events: log, review, CSV upload
+Кадровые события: настройки, ключи кадровой системы, подтверждение массовых событий	HR events: settings, HR system keys, confirming bulk events
+Ключ события	Event key
+Ключ события повторяется.	The event key is repeated.
+Ключ события — до 100 букв, цифр и знаков «-_./:#».	The event key is up to 100 letters, digits and “-_./:#” characters.
+Колонка «{k}» повторяется.	The “{k}” column is repeated.
+Неверный табельный номер руководителя.	The manager's employee number is invalid.
+Неверный формат события.	The event format is invalid.
+Неизвестная колонка «{}».	Unknown column “{}”.
+Нет	No
+Отменено	Cancelled
+Отменённое событие пришло снова.	A cancelled event arrived again.
+Перевод	Transfer
+Перевод: {name}	Transfer: {name}
+По этому табельному номеру уже есть незавершённое событие того же вида.	There is already an unfinished event of this type for this employee number.
+Подразделение и должность — до 200 знаков, кабинет — до 50.	Department and position are up to 200 characters, room up to 50.
+Предел кадровых событий — от 1 до 1000 в сутки.	The HR event limit is 1 to 1000 per day.
+Приём	Hire
+Приём кадровых событий выключен.	Receiving HR events is turned off.
+Приём: {name}	New employee: {name}
+Разобранное событие изменилось.	An event that was already reviewed has changed.
+Руководитель не найден: укажите его.	The manager was not found: select one.
+Слишком много запросов: подождите минуту.	Too many requests: wait a minute.
+Служебная или привилегированная учётка либо суперадминистратор: подайте заявку вручную.	A service or privileged account, or a superadministrator: submit the ticket manually.
+Событие изменилось, а его заявка уже закрыта: после подтверждения создастся новая.	The event changed, but its ticket is already closed: a new one is created after you confirm.
+Событие изменилось, а сценарий заявки отменил инженер.	The event changed, but an engineer cancelled the ticket's scenario.
+Событие успело измениться.	The event has changed in the meantime.
+Сотрудник в архиве.	The employee is archived.
+Сотрудник не найден или в архиве.	The employee was not found or is archived.
+Сценарий «{}» прекращён: кадровое событие изменилось, отменено или требует ручного разбора. Дальше ничего не меняется. {summary}	Scenario “{}” stopped: the HR event was changed or cancelled, or needs manual review. Nothing else will change. {summary}
+Табельный номер	Employee number
+Табельный номер не связан с сотрудником: укажите сотрудника.	The employee number is not linked to an employee: select the employee.
+Табельный номер руководителя	Manager employee number
+Табельный номер уже связан с сотрудником: подтвердите, что это новый приём.	The employee number is already linked to an employee: confirm that this is a new hire.
+Табельный номер — до 50 букв, цифр и знаков «-_./:#».	The employee number is up to 50 letters, digits and “-_./:#” characters.
+Типовой сценарий этого события удалён.	The shipped scenario for this event was deleted.
+У временного сотрудника укажите дату окончания.	Specify the end date for a temporary employee.
+У подразделения «{dep}» нет одного подходящего профиля учётки: настройте профили.	Department “{dep}” does not have exactly one matching account profile: set up the profiles.
+У сотрудника несколько табельных номеров: подтвердите, что событие касается учётки.	The employee has several employee numbers: confirm that the event concerns the account.
+Увольнение	Dismissal
+Увольнение: {name}	Employee leaving: {name}
+Укажите название ключа (до 100 знаков) и срок до 730 дней.	Specify a key name (up to 100 characters) and a lifetime of up to 730 days.
+Укажите подразделение и должность.	Specify the department and position.
+Файл не прочитан.	The file could not be read.
+Число значений не совпадает с заголовком: проверьте разделители и кавычки.	The number of values does not match the header: check the delimiters and quotes.
+Это не CSV в UTF-8 или Windows-1251.	This is not a CSV file in UTF-8 or Windows-1251.
+Этому событию такой выбор не нужен.	This event does not need that selection.
+Фамилия или имя в событии и в справочнике разные: подтвердите, что это тот же сотрудник.	The first or last name in the event differs from the directory: confirm that this is the same employee.
+В подразделении, должности или кабинете — управляющие или невидимые символы.	The department, position or room contains control or invisible characters.
+База данных недоступна: повторите запрос целиком.	The database is unavailable: repeat the whole request.
+Сбой на сервере: повторите это событие.	Server failure: send this event again.
+Табельный номер вручную связан с другим сотрудником: новая учётка с ним не связана.	The employee number was linked to another employee by a person: the new account is not linked to it.
+Ждущих событий теперь {n}: подтвердите заново.	{n} events are waiting now: confirm again.

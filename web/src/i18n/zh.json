@@ -306,6 +306,11 @@
         "scenario_published": "已发布包含 AD 或访问步骤的场景",
         "ad_events": "新的 AD 事件",
         "ad_events_held": "AD 事件超过上限：未创建工单",
+        "hr_review": "人事事件需要处理",
+        "hr_held": "人事事件超过上限：未创建工单",
+        "hr_late": "人事事件在工作开始后发生变化",
+        "hr_waiting": "人事事件等待处理已超过一周",
+        "hr_key_owner": "人事系统密钥的创建者已停用",
         "access_reconcile": "AD 中存在未通过 Pult 授予的访问权限"
       },
       "system": {
@@ -362,7 +367,8 @@
       "accessRobot": "执行机器人",
       "printers": "打印机和组",
       "scenarios": "机器人场景",
-      "adTriggers": "AD 事件"
+      "adTriggers": "AD 事件",
+      "hrEvents": "人事事件"
     },
     "ad": {
       "title": "Active Directory：同步",
@@ -680,7 +686,8 @@
       "accessRobot": "审批后自动授予、停止、限额、最近操作。",
       "printers": "来自“设备”的打印机：队列、PRN-… 组、AD 核对、导出。",
       "scenarios": "机器人在工单中的步骤：AD 账户、访问权限、审批、检查清单；可通过模板、表单和规则启动。",
-      "adTriggers": "账户已过期、长期未用或被手动停用：记入报告或创建需审批的工单。与 AD 核对访问权限。"
+      "adTriggers": "账户已过期、长期未用或被手动停用：记入报告或创建需审批的工单。与 AD 核对访问权限。",
+      "hrEvents": "来自人事系统或 CSV 的入职、离职和调岗：审批后按预置场景处理的工单。"
     },
     "directory": {
       "title": "Active Directory：变更",
@@ -3052,7 +3059,8 @@
       "template": "通过模板",
       "form": "通过目录表单",
       "rule": "通过规则",
-      "trigger": "由触发器"
+      "trigger": "由触发器",
+      "hr": "由人事事件"
     },
     "passwordExpired": "密码已过期——请手动重置。",
     "targetHint": "员工或取值来自表单或工单的 AD 和访问步骤，之前必须有“审批”步骤（第二位工程师或以固定值指定的主管）：否则申请人可以自行选择要修改谁的账户。不经审批只能为申请人本人授予访问权限——仍由资源所有者审批，所有者批准后机器人立即授予，即使自动授予已关闭。收件人、审批人和通知文本只能是固定值。",
@@ -3201,5 +3209,88 @@
     "disabled": "已停用",
     "since": "发现于 {{date}}",
     "others": "不在员工账户中的其他成员（嵌套组、计算机、其他账户）：{{n}}。"
+  },
+  "hr": {
+    "intro": "来自人事系统或文件的入职、离职和调岗会变成带预置场景的工单。未经审批，机器人不做任何更改。",
+    "off": "事件接收已关闭：照常通过表单提交工单。",
+    "notReady": "暂时无法启动的场景",
+    "enabled": "接收人事事件（API 和 CSV）",
+    "maxPerDay": "每天同类工单数",
+    "maxPerDayHint": "超过此数量时，在管理员确认之前不创建工单。",
+    "retention": "日志保留天数",
+    "retentionHint": "日志包含姓名：不要保留超过所需时间。",
+    "keys": "人事系统密钥",
+    "keysHint": "密钥只能提交事件。签发者不能审批这些工单的步骤。",
+    "keyDead": "已失效",
+    "keyOwnerOff": "创建者已停用",
+    "keyUntil": "有效期至 {{date}}",
+    "keyUsed": "最近请求 {{date}}",
+    "keyUnused": "尚未使用",
+    "keyName": "名称",
+    "keyDays": "有效期（天）",
+    "keyCreate": "签发密钥",
+    "keyReady": "人事系统密钥",
+    "keyOnce": "请立即复制密钥：之后不再显示。",
+    "revoke": "吊销",
+    "revokeConfirm": "吊销密钥“{{name}}”？人事系统将无法再用它提交事件。",
+    "journal": "事件日志",
+    "event": "事件",
+    "employee": "员工",
+    "statusLabel": "状态",
+    "received": "接收时间",
+    "date": "日期",
+    "anyKind": "所有事件",
+    "anyStatus": "任何状态",
+    "empty": "没有事件。",
+    "number": "工号 {{n}}",
+    "kind": {
+      "hire": "入职",
+      "dismissal": "离职",
+      "transfer": "调岗"
+    },
+    "source": {
+      "api": "人事系统",
+      "csv": "文件"
+    },
+    "status": {
+      "new": "检查中",
+      "review": "需要处理",
+      "held": "等待确认",
+      "ticket": "工单",
+      "cancelled": "已取消",
+      "dismissed": "已处理（无工单）"
+    },
+    "late": {
+      "cancelled": "更改开始后被取消：由工程师决定。",
+      "changed": "更改开始后又有变动：新数据未应用。"
+    },
+    "release": "创建工单（{{kind}}）：{{n}}",
+    "releaseConfirm": "{{kind}}：有 {{n}} 个事件等待确认。您是否已确认这不是人事系统的错误？",
+    "resolve": "处理",
+    "dismiss": "不创建工单",
+    "whose": "工号 {{n}} 属于谁",
+    "whoseHint": "Pult 会记住关联：后续事件将自动找到该员工。",
+    "linked": "当前：{{name}}",
+    "manager": "主管",
+    "confirm": "已核对：全部正确",
+    "resolveHint": "处理事件的人不能审批其工单的步骤。",
+    "recheck": "重新检查",
+    "csv": "上传 CSV",
+    "csvHint": "UTF-8 或 Windows-1251，分隔符为“;”或“,”，最多 1000 行、1 MB。先检查，不创建任何内容。列（可省略不需要的列）：",
+    "csvDone": "文件已接收。有错误的行已跳过。",
+    "csvChanged": "文件在检查后已更改：请重新检查。",
+    "csvApply": "接收行数：{{n}}",
+    "resultLabel": "结果",
+    "result": {
+      "accepted": "新事件",
+      "unchanged": "已接收过",
+      "updated": "将更改事件",
+      "cancelled": "取消",
+      "too_late": "更改已开始",
+      "conflict": "该键属于另一个事件",
+      "not_found": "没有可取消的事件",
+      "invalid": "错误",
+      "failed": "故障，请重试"
+    }
   }
 }

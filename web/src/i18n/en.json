@@ -308,6 +308,11 @@
         "scenario_published": "A scenario with AD or access steps was published",
         "ad_events": "New AD events",
         "ad_events_held": "Too many AD events: tickets were not created",
+        "hr_review": "HR events need review",
+        "hr_held": "Too many HR events: tickets were not created",
+        "hr_late": "An HR event changed after the work had started",
+        "hr_waiting": "HR events have been waiting for a decision for more than a week",
+        "hr_key_owner": "The creator of an HR system key is disabled",
         "access_reconcile": "AD has access that was not granted via Pult"
       },
       "system": {
@@ -364,7 +369,8 @@
       "accessRobot": "Access robot",
       "printers": "Printers and groups",
       "scenarios": "Robot scenarios",
-      "adTriggers": "AD events"
+      "adTriggers": "AD events",
+      "hrEvents": "HR events"
     },
     "ad": {
       "title": "Active Directory: sync",
@@ -682,7 +688,8 @@
       "accessRobot": "Automatic granting after approval, stop button, hourly limit, recent actions.",
       "printers": "Printers from Assets: queues, PRN-… groups, AD check, export.",
       "scenarios": "Robot steps on a ticket: AD accounts, access, approvals, checklist; started by template, form or rule.",
-      "adTriggers": "Account expired, unused or disabled by hand: a report line or a ticket with approval. Access reconciliation with AD."
+      "adTriggers": "Account expired, unused or disabled by hand: a report line or a ticket with approval. Access reconciliation with AD.",
+      "hrEvents": "Hires, dismissals and transfers from the HR system or CSV: tickets with a shipped scenario after approval."
     },
     "directory": {
       "title": "Active Directory: changes",
@@ -3068,7 +3075,8 @@
       "template": "by template",
       "form": "by catalog form",
       "rule": "by rule",
-      "trigger": "by a trigger"
+      "trigger": "by a trigger",
+      "hr": "by an HR event"
     },
     "passwordExpired": "The password has expired — reset it manually.",
     "targetHint": "AD and access steps whose person or values come from the form or the ticket need an earlier “Approval” step (second engineer or a manager set as a value): otherwise the requester would choose whose account to change. Without approval you can only grant access to the requester — the resource owner still approves it, and the robot grants right after that even if automatic granting is off. Recipients, approvers and notification text are values only.",
@@ -3217,5 +3225,88 @@
     "disabled": "disabled",
     "since": "noticed {{date}}",
     "others": "Other members not found among employee accounts (nested groups, computers, other accounts): {{n}}."
+  },
+  "hr": {
+    "intro": "Hires, dismissals and transfers from the HR system or a file become tickets with a shipped scenario. The robot changes nothing without approval.",
+    "off": "Receiving events is off: tickets are submitted through the form as usual.",
+    "notReady": "Scenarios that will not start yet",
+    "enabled": "Receive HR events (API and CSV)",
+    "maxPerDay": "Tickets of one type per day",
+    "maxPerDayHint": "If there are more events, no tickets are created until an administrator confirms.",
+    "retention": "Keep the log, days",
+    "retentionHint": "The log contains names: do not keep it longer than needed.",
+    "keys": "HR system keys",
+    "keysHint": "A key can only submit events. Whoever issued it cannot approve the steps of those tickets.",
+    "keyDead": "inactive",
+    "keyOwnerOff": "creator disabled",
+    "keyUntil": "until {{date}}",
+    "keyUsed": "last request {{date}}",
+    "keyUnused": "not used yet",
+    "keyName": "Name",
+    "keyDays": "Lifetime, days",
+    "keyCreate": "Issue a key",
+    "keyReady": "HR system key",
+    "keyOnce": "Copy the key now: it is not shown again.",
+    "revoke": "Revoke",
+    "revokeConfirm": "Revoke the key “{{name}}”? The HR system will no longer be able to submit events with it.",
+    "journal": "Event log",
+    "event": "Event",
+    "employee": "Employee",
+    "statusLabel": "Status",
+    "received": "Received",
+    "date": "Date",
+    "anyKind": "All events",
+    "anyStatus": "Any status",
+    "empty": "No events.",
+    "number": "employee no. {{n}}",
+    "kind": {
+      "hire": "Hire",
+      "dismissal": "Dismissal",
+      "transfer": "Transfer"
+    },
+    "source": {
+      "api": "HR system",
+      "csv": "file"
+    },
+    "status": {
+      "new": "Checking",
+      "review": "Needs review",
+      "held": "Awaiting confirmation",
+      "ticket": "Ticket",
+      "cancelled": "Cancelled",
+      "dismissed": "Closed without a ticket"
+    },
+    "late": {
+      "cancelled": "Cancelled after changes had started: an engineer decides.",
+      "changed": "Changed after changes had started: the new data was not applied."
+    },
+    "release": "Create tickets ({{kind}}): {{n}}",
+    "releaseConfirm": "{{kind}}: {{n}} events are waiting for confirmation. Have you checked that this is not an HR system error?",
+    "resolve": "Review",
+    "dismiss": "No ticket",
+    "whose": "Whose employee number is {{n}}",
+    "whoseHint": "Pult remembers the link: later events will find the employee themselves.",
+    "linked": "Now: {{name}}",
+    "manager": "Manager",
+    "confirm": "Checked: everything is correct",
+    "resolveHint": "Whoever reviewed the event cannot approve the steps of its ticket.",
+    "recheck": "Check again",
+    "csv": "Upload CSV",
+    "csvHint": "UTF-8 or Windows-1251, “;” or “,” as the delimiter, up to 1000 rows and 1 MB. The file is checked first; nothing is created. Columns (leave out the ones you do not need):",
+    "csvDone": "The file is accepted. Rows with errors were skipped.",
+    "csvChanged": "The file changed after the check: check it again.",
+    "csvApply": "Accept rows: {{n}}",
+    "resultLabel": "Result",
+    "result": {
+      "accepted": "new",
+      "unchanged": "already received",
+      "updated": "changes the event",
+      "cancelled": "cancellation",
+      "too_late": "changes already started",
+      "conflict": "the key belongs to another event",
+      "not_found": "nothing to cancel",
+      "invalid": "error",
+      "failed": "failure, try again"
+    }
   }
 }

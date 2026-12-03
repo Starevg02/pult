@@ -267,9 +267,13 @@ impl TriggerSettings {
     }
 }
 
-/// Сценарий годится триггеру: категория и поля её формы.
-async fn check_scenario(db: &PgPool, id: Uuid) -> ApiResult<(Uuid, Vec<FormField>)> {
-    let no = |m: &str| Err(ApiError::bad_request("invalid_scenario", m));
+fn no<T>(m: &str) -> ApiResult<T> {
+    Err(ApiError::bad_request("invalid_scenario", m))
+}
+
+/// Сценарий можно запустить без человека: включён, автор активен, перед шагами AD — согласование, есть своя форма.
+/// Категория и поля её формы.
+pub(crate) async fn launchable(db: &PgPool, id: Uuid) -> ApiResult<(Uuid, Vec<FormField>)> {
     type Row = (bool, Option<bool>, Value, Option<Uuid>, Option<Value>, Option<String>);
     let row: Option<Row> = sqlx::query_as(
         "SELECT c.is_active, u.is_active, v.steps, k.id, k.form_schema, k.code
@@ -296,7 +300,12 @@ async fn check_scenario(db: &PgPool, id: Uuid) -> ApiResult<(Uuid, Vec<FormField
     let (Some(category), Some(form), true) = (category, form, code.as_deref() != Some(crate::access::CATEGORY)) else {
         return no("У сценария нет своей категории с формой.");
     };
-    let form: Vec<FormField> = serde_json::from_value(form).map_err(ApiError::internal)?;
+    Ok((category, serde_json::from_value(form).map_err(ApiError::internal)?))
+}
+
+/// Сценарий годится триггеру: в форме — «Сотрудник», остальное триггер заполнит сам.
+async fn check_scenario(db: &PgPool, id: Uuid) -> ApiResult<(Uuid, Vec<FormField>)> {
+    let (category, form) = launchable(db, id).await?;
     let Some(person) = form.iter().position(|f| f.kind == "person") else {
         return no("В форме категории сценария нет поля «Сотрудник».");
     };
@@ -535,7 +544,7 @@ async fn fact_gone(
         if own {
             return Ok(());
         }
-        scenario::abandon(tx, run, lang).await?;
+        scenario::abandon(tx, run, lang, false).await?;
     }
     let open: bool =
         sqlx::query_scalar("SELECT status NOT IN ('resolved', 'closed', 'canceled') FROM tickets WHERE id = $1")
@@ -593,27 +602,31 @@ pub(crate) async fn guard_operation(core: &Core, op: Uuid, last_attempt: bool) -
     .fetch_optional(&core.db)
     .await?;
     let Some(step) = key.and_then(|k| scenario::step_of(&k)) else { return Ok(()) };
-    let run: Option<Uuid> = sqlx::query_scalar(
-        "SELECT r.id FROM scenario_run_steps s JOIN scenario_runs r ON r.id = s.run_id
-          WHERE s.id = $1 AND r.source = 'trigger'",
+    let run: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT r.id, r.source = 'hr' FROM scenario_run_steps s JOIN scenario_runs r ON r.id = s.run_id
+          WHERE s.id = $1 AND r.source IN ('trigger', 'hr')",
     )
     .bind(step)
     .fetch_optional(&core.db)
     .await?;
-    let Some(run) = run else { return Ok(()) };
-    let error = match fact_holds(core, run).await {
+    let Some((run, hr)) = run else { return Ok(()) };
+    let holds = if hr { crate::hr::holds(core, run).await } else { fact_holds(core, run).await };
+    let mut gone = false;
+    let error = match holds {
         Ok(true) => return Ok(()),
-        Ok(false) => "Событие AD больше не актуально.",
+        Ok(false) => {
+            gone = true;
+            scenario::gone_reason(hr)
+        }
         Err(ApiError::Unavailable { .. }) if last_attempt => {
             "Нет связи с контроллерами домена: попытки исчерпаны. Запросите операцию заново."
         }
         Err(e) => return Err(e),
     };
-    let gone = error == "Событие AD больше не актуально.";
     let lang = l10n::default_lang(&core.db).await;
     let mut tx = core.db.begin().await?;
     if gone {
-        scenario::abandon(&mut tx, run, lang).await?;
+        scenario::abandon(&mut tx, run, lang, hr).await?;
     }
     sqlx::query(
         "UPDATE directory_operations SET status = 'failed', error = $2, finished_at = now()
@@ -747,7 +760,7 @@ async fn create_ticket(core: &Core, id: Uuid, by: Option<&CurrentUser>) -> ApiRe
             channel: "monitoring".into(),
             form_answers: answers(&form, person, &today),
             system: true,
-            trigger: Some(TriggerStart { event: id, scenario, by: by.map(|u| u.user_id) }),
+            trigger: Some(TriggerStart { event: id, scenario, by: by.map(|u| u.user_id), hr: None }),
             ..Default::default()
         },
     )

@@ -11,6 +11,7 @@ pub const SLA: &str = "helpdesk.sla";
 pub const WAITING: &str = "helpdesk.waiting";
 pub const RECURRING: &str = "helpdesk.recurring";
 pub const WEEKLY_REPORT: &str = "helpdesk.weekly_report";
+pub use crate::hr::JOB as HR_EVENTS;
 pub use crate::integrations::WEBHOOK_JOB as WEBHOOK;
 pub use crate::inventory::SYNC_JOB as NETBOX;
 pub use crate::reconcile::JOB as RECONCILE;
@@ -38,6 +39,8 @@ pub fn definitions() -> Vec<JobDefinition> {
         // События AD — после очередной синхронизации (она раз в 5 минут); сверка доступа — ночью.
         JobDefinition { name: TRIGGERS, schedule: Some("7-59/15 * * * *") },
         JobDefinition { name: RECONCILE, schedule: Some("37 4 * * *") },
+        // Кадровые события — сразу после приёма; по расписанию — связи новых сотрудников и очистка журнала.
+        JobDefinition { name: HR_EVENTS, schedule: Some("3-59/10 * * * *") },
     ]
 }
 

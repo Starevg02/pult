@@ -14,6 +14,21 @@ automatically.
 
 ### Русский
 
+**Источник кадровых событий** (ADR-0008, этап Р5)
+
+- **«Кадровые события»** (права `helpdesk.hr.events` и `helpdesk.hr.manage`, по умолчанию выключено): приём,
+  увольнение и перевод приходят из кадровой системы по API или из CSV и становятся заявками с типовым сценарием.
+  Робот ничего не меняет без согласования; без источника всё работает как раньше.
+- Ключ кадровой системы умеет только подавать события: со сроком, отзывом и ограничением частоты. Токены API
+  по-прежнему только читают. Сценарий, группы и OU источник не выбирает, второго
+  инженера его руководитель не заменяет.
+- Повтор события не создаёт вторую заявку. Сотрудник находится по табельному номеру, а не по ФИО; сомнения,
+  служебные, привилегированные учётки и суперадминистраторы — на разбор человеку.
+- Событий больше суточного предела — заявки ждут подтверждения администратора. Отмена и перенос даты останавливают
+  сценарий, который ещё ничего не менял; если изменения начаты — запись в заявке и уведомление, без отката.
+- CSV: UTF-8 и Windows-1251, проверка с ошибками по строкам до применения.
+- Миграция `20261214000000_hr_events.sql`. Подробно — `docs/hr-events.md`.
+
 **Исправлено: отключение и включение учётки через Pult**
 
 - Учётку отключили через Pult (или её состояние обновилось при просмотре карточки) — сотрудник оставался в
@@ -250,6 +265,22 @@ automatically.
 - Миграция `20261211000000_directory_revert`.
 
 ### English
+
+**HR event source** (ADR-0008, stage R5)
+
+- **“HR events”** (`helpdesk.hr.events` and `helpdesk.hr.manage` permissions, off by default): hires, dismissals and
+  transfers arrive from the HR system through the API or from a CSV file and become tickets with a shipped scenario.
+  The robot changes nothing without approval; without a source everything works as before.
+- The HR system key can only submit events: it has a lifetime, can be revoked and is rate limited. API tokens are
+  still read-only. The source does not choose the scenario, groups or OU, and the manager
+  it names does not replace the second engineer.
+- A repeated event does not create a second ticket. An employee is found by employee number, not by name; doubts,
+  service and privileged accounts and superadministrators go to a person for review.
+- When there are more events than the daily limit, tickets wait for an administrator to confirm. A cancellation or a
+  date change stops a scenario that has not changed anything yet; if changes have started, there is a ticket comment
+  and a notification, with no rollback.
+- CSV: UTF-8 and Windows-1251, checked with errors per row before it is applied.
+- Migration `20261214000000_hr_events.sql`. Details: `docs/hr-events.md`.
 
 **Fixed: disabling and enabling an account through Pult**
 
@@ -494,6 +525,16 @@ automatically.
 - Migration `20261211000000_directory_revert`.
 
 ### 中文
+
+**人事事件来源**（ADR-0008，R5 阶段）
+
+- **“人事事件”**（权限 `helpdesk.hr.events` 和 `helpdesk.hr.manage`，默认关闭）：入职、离职和调岗通过 API 从人事系统传入，
+  或来自 CSV 文件，并成为带预置场景的工单。未经审批，机器人不会更改任何内容；没有来源时，一切照旧。
+- 人事系统密钥只能提交事件：有有效期、可吊销并限制频率。API 令牌仍为只读。来源不能选择场景、组或 OU，其指定的主管也不能代替第二位工程师。
+- 重复的事件不会创建第二个工单。员工按工号而非姓名查找；存疑情况、服务账户、特权账户和超级管理员由人工处理。
+- 事件超过每日上限时，工单等待管理员确认。取消或改期会停止尚未进行任何更改的场景；如更改已开始，则在工单中记录并发送通知，不会回滚。
+- CSV：UTF-8 和 Windows-1251，应用前逐行检查错误。
+- 迁移 `20261214000000_hr_events.sql`。详见 `docs/hr-events.md`。
 
 **修复：通过 Pult 停用和启用账户**
 

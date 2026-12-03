@@ -278,6 +278,16 @@ pub fn registry(api: &ApiState) -> Result<Registry, RegistryError> {
         }
     })?;
     let st = api.clone();
+    r.handle(helpdesk_jobs::HR_EVENTS, move |_| {
+        let st = st.clone();
+        async move {
+            if helpdesk_on(&st.core).await {
+                pult_helpdesk::hr::tick(&st.core).await?;
+            }
+            Ok(())
+        }
+    })?;
+    let st = api.clone();
     r.handle(helpdesk_jobs::RECONCILE, move |_| {
         let st = st.clone();
         async move {
@@ -420,6 +430,7 @@ mod tests {
                 "helpdesk.ad_triggers",
                 "helpdesk.auto_close",
                 "helpdesk.files_gc",
+                "helpdesk.hr_events",
                 "helpdesk.netbox_sync",
                 "helpdesk.orphans",
                 "helpdesk.recurring",
@@ -440,6 +451,6 @@ mod tests {
         assert!(s.contains(&(PRUNE.to_string(), PRUNE_SCHEDULE.to_string())));
         assert!(s.contains(&("ad.sync.incremental".to_string(), "*/5 * * * *".to_string())));
         // Вебхук — по событию, без расписания.
-        assert_eq!(s.len(), 23, "у каждой периодической задачи — расписание");
+        assert_eq!(s.len(), 24, "у каждой периодической задачи — расписание");
     }
 }

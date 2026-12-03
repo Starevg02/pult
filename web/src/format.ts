@@ -58,3 +58,13 @@ export function formatShort(iso: string, lang: string): string {
   if (days < 6) return d.toLocaleDateString(intlTag(lang), { weekday: "short" });
   return d.toLocaleDateString(intlTag(lang), { day: "numeric", month: "short", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "2-digit" }) });
 }
+
+/** Файл → base64 без префикса `data:…;base64,`. */
+export function toBase64(b: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
+    r.onerror = () => reject(r.error ?? new Error("read"));
+    r.readAsDataURL(b);
+  });
+}

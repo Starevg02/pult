@@ -296,7 +296,11 @@ pub struct FormField {
 /// Проверяет ответы по схеме категории; посторонние поля отбрасываются.
 /// Поля формы «сотрудник»: выбранный есть в справочнике и не в архиве. По ним сценарий выбирает, чью учётку
 /// менять, — несуществующий или уволенный сотрудник не подходит.
-async fn check_people(tx: &mut Transaction<'_, Postgres>, schema: &[FormField], answers: &Value) -> ApiResult<()> {
+pub(crate) async fn check_people(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &[FormField],
+    answers: &Value,
+) -> ApiResult<()> {
     let ids: Vec<Uuid> = schema
         .iter()
         .filter(|f| f.kind == "person")
@@ -388,7 +392,7 @@ pub struct NewTicket {
     /// проверяются, выключенные категория и площадка заменяются пустыми, запрос доступа не открывается —
     /// иначе ответ заявителя или запуск регламента терялся бы из-за правки справочников.
     pub system: bool,
-    /// Заявка триггера по событию AD ([`crate::triggers`]).
+    /// Заявка по событию AD ([`crate::triggers`]) или кадровому событию ([`crate::hr`]).
     pub trigger: Option<TriggerStart>,
 }
 
@@ -400,6 +404,14 @@ pub struct TriggerStart {
     pub scenario: Uuid,
     /// Кто создал заявку кнопкой; пусто — сама задача.
     pub by: Option<Uuid>,
+    /// Кадровое событие: проверенная версия данных. Пусто — событие AD.
+    pub hr: Option<i32>,
+}
+
+impl TriggerStart {
+    fn source(&self) -> &'static str {
+        if self.hr.is_some() { "hr" } else { "trigger" }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -686,7 +698,10 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
     .fetch_one(&mut *tx)
     .await?;
     if let Some(tr) = n.trigger {
-        crate::triggers::claim(&mut tx, tr, t.id).await?;
+        match tr.hr {
+            Some(revision) => crate::hr::claim(&mut tx, tr.event, revision, t.id).await?,
+            None => crate::triggers::claim(&mut tx, tr, t.id).await?,
+        }
     }
     attach(&mut tx, t.id, None, &n.files, n.files_owner).await?;
     event(&mut tx, t.id, who.user, "created", Value::Null, json!({"channel": n.channel})).await?;
@@ -737,7 +752,7 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
     match n.trigger {
         // Отказ сценария — отказ заявки: событие останется строкой отчёта, а не заявкой без действий.
         Some(tr) => {
-            crate::scenario::start(&mut tx, &t, tr.scenario, "trigger", tr.by, None).await?;
+            crate::scenario::start(&mut tx, &t, tr.scenario, tr.source(), tr.by, None).await?;
         }
         None => crate::scenario::auto_start(&mut tx, &t, n.template_id).await?,
     }

@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ok, type Me, type MyCard, type WallMode } from "../../api/client";
+import { toBase64 } from "../../format";
 import { IconCamera } from "../../icons";
 import { toast } from "../../toast";
 import { Button, Card, ErrorBox, Field, Select, Spinner } from "../../ui";
@@ -53,15 +54,6 @@ async function squareImage(file: File): Promise<Blob> {
 async function isGif(f: File): Promise<boolean> {
   const head = new TextDecoder("latin1").decode(await f.slice(0, 6).arrayBuffer());
   return head === "GIF87a" || head === "GIF89a";
-}
-
-function toBase64(b: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
-    r.onerror = () => reject(new Error("read"));
-    r.readAsDataURL(b);
-  });
 }
 
 export function ColleagueProfile({ me }: { me: Me }) {

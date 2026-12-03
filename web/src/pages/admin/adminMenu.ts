@@ -25,6 +25,7 @@ export const adminGroups = [
       { to: "/admin/access-robot", key: "accessRobot", perm: "helpdesk.access.resources", module: "helpdesk" },
       { to: "/admin/scenarios", key: "scenarios", perm: "helpdesk.scenario.manage", module: "helpdesk" },
       { to: "/admin/ad-triggers", key: "adTriggers", perm: "directory.manage", also: "directory.report", module: "helpdesk" },
+      { to: "/admin/hr-events", key: "hrEvents", perm: "helpdesk.hr.events", also: "helpdesk.hr.manage", module: "helpdesk" },
       { to: "/admin/printers", key: "printers", perm: "helpdesk.assets.manage", module: "helpdesk" },
     ],
   },

@@ -41,6 +41,7 @@ import { GroupsPage } from "./pages/directory/GroupsPage";
 import { AccessResourcesPage, AccessRobotPage, PrintersPage } from "./pages/admin/AccessAdminPages";
 import { ScenariosAdminPage } from "./pages/admin/ScenariosPage";
 import { AdTriggersPage } from "./pages/admin/AdTriggersPage";
+import { HrEventsPage } from "./pages/admin/HrEventsPage";
 import { ComputersPage, DevicePage } from "./pages/remote/RemotePages";
 import { RemoteAdminPage } from "./pages/admin/RemoteAdminPage";
 
@@ -50,6 +51,8 @@ const PERMS: Record<string, string> = {
   ...Object.fromEntries(adminGroups.flatMap((g) => g.items.map((i) => [i.to, i.perm]))),
   // Смотреть события может и `directory.report` — проверяет `adEvents`.
   "/admin/ad-triggers": "",
+  // Настройки — и без права на журнал: проверяет `hrEvents`.
+  "/admin/hr-events": "",
   "/desk": "helpdesk.ticket.work",
   "/problems": "helpdesk.ticket.work",
   "/changes": "helpdesk.ticket.work",
@@ -93,6 +96,13 @@ const adEvents = (Page: () => React.ReactNode) =>
   function AdEvents() {
     const me = useMe().data;
     return can(me, "directory.report") || can(me, "directory.manage") ? <Page /> : <NotFound />;
+  };
+
+/** «Кадровые события»: журнал или настройки. */
+const hrEvents = (Page: () => React.ReactNode) =>
+  function HrEvents() {
+    const me = useMe().data;
+    return can(me, "helpdesk.hr.events") || can(me, "helpdesk.hr.manage") ? <Page /> : <NotFound />;
   };
 
 const kbNew = createRoute({
@@ -171,6 +181,7 @@ const routeTree = rootRoute.addChildren([
   page("/admin/access-robot", only("helpdesk", AccessRobotPage)),
   page("/admin/scenarios", only("helpdesk", ScenariosAdminPage)),
   page("/admin/ad-triggers", only("helpdesk", adEvents(AdTriggersPage))),
+  page("/admin/hr-events", only("helpdesk", hrEvents(HrEventsPage))),
   page("/admin/printers", only("helpdesk", PrintersPage)),
   page("/admin/helpdesk", only("helpdesk", HelpdeskAdminPage)),
   page("/admin/users", UsersPage),

@@ -884,6 +884,143 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/helpdesk/hr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Кадровые события: настройки, готовность сценариев, ключи. */
+        get: operations["hr_status"];
+        /** Сохранить настройки кадровых событий. */
+        put: operations["put_hr_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/hr/csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Проверить CSV с кадровыми событиями или принять его строки без ошибок. */
+        post: operations["hr_csv"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/hr/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Журнал кадровых событий: сначала ждущие человека, затем новые сверху. */
+        get: operations["list_hr_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/hr/events/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Подтвердить все события вида, остановленные защитой от лавины: по ним создадутся заявки. */
+        post: operations["release_hr_events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/hr/events/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Разобрано без заявки. */
+        post: operations["dismiss_hr_event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/hr/events/{id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Разобрать событие: указать сотрудника, руководителя или подтвердить сомнение. Заявку создаст следующая проверка. */
+        post: operations["resolve_hr_event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/hr/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Выпустить ключ кадровой системы: только подавать события. */
+        post: operations["create_hr_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/helpdesk/hr/keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Отозвать ключ кадровой системы. */
+        delete: operations["revoke_hr_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/helpdesk/printers": {
         parameters: {
             query?: never;
@@ -3846,6 +3983,23 @@ export interface paths {
         get: operations["list_groups"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/hr/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Принять кадровые события. Ключ — `Authorization: Bearer pult_hr_…` со страницы «Кадровые события». */
+        post: operations["submit_events"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8694,6 +8848,235 @@ export interface components {
             /** Format: int32 */
             minutes?: number | null;
         };
+        HrCsv: {
+            applied: boolean;
+            /** @description Что проверено: вернуть в `confirm`. */
+            hash: string;
+            rows: components["schemas"]["HrCsvRow"][];
+        };
+        HrCsvInput: {
+            /** @description `hash` проверки, которую человек подтвердил. Пусто или файл с тех пор изменился — только проверить. */
+            confirm?: string | null;
+            /** @description Файл в base64: UTF-8 или Windows-1251, до 1 МБ и 1000 строк. */
+            file: string;
+        };
+        HrCsvRow: {
+            date: string;
+            event_id: string;
+            /** @description `hire`, `dismissal`, `transfer`; пусто — отмена или ошибка. */
+            kind?: string | null;
+            /** @description Номер строки файла. */
+            line: number;
+            message?: string | null;
+            name: string;
+            /** @description Как у API (`accepted`, `unchanged`, `invalid`…); при проверке — что будет. */
+            result: string;
+        };
+        HrEvent: {
+            date: string;
+            department: string;
+            employee_id: string;
+            end_date: string;
+            event_id: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            /** @description Пришло после начала изменений в AD: `cancelled` или `changed`. */
+            late?: string | null;
+            manager_id: string;
+            name: string;
+            /** @description Причину снимает подтверждение. */
+            needs_confirm: boolean;
+            /** Format: uuid */
+            person_id?: string | null;
+            person_name?: string | null;
+            position: string;
+            /** @description Почему ждёт разбора. */
+            reason?: string | null;
+            /** Format: date-time */
+            received_at: string;
+            room: string;
+            /** @description `api`, `csv`. */
+            source: string;
+            status: string;
+            /** Format: int64 */
+            ticket_number?: number | null;
+        };
+        /** @description Кадровое событие. Лишние поля не читаются и не хранятся. */
+        HrEventInput: {
+            /**
+             * @description Событие отменено: достаточно ключа.
+             * @default false
+             */
+            cancelled: boolean;
+            /**
+             * @description `ГГГГ-ММ-ДД`: дата выхода, последний рабочий день или дата перевода.
+             * @default
+             */
+            date: string;
+            /**
+             * @description Подразделение, как в справочнике (приём, перевод).
+             * @default
+             */
+            department: string;
+            /**
+             * @description Табельный номер.
+             * @default
+             */
+            employee_id: string;
+            /**
+             * @description Последний рабочий день временного сотрудника.
+             * @default
+             */
+            end_date: string;
+            /**
+             * @description Ключ события в кадровой системе: повтор не создаёт вторую заявку.
+             * @default
+             */
+            event_id: string;
+            /** @default  */
+            first_name: string;
+            /**
+             * @description `hire`, `dismissal`, `transfer`.
+             * @default
+             */
+            kind: string;
+            /** @default  */
+            last_name: string;
+            /**
+             * @description Табельный номер руководителя (приём, перевод).
+             * @default
+             */
+            manager_id: string;
+            /** @default  */
+            middle_name: string;
+            /** @default  */
+            position: string;
+            /** @default  */
+            room: string;
+            /** @default false */
+            temporary: boolean;
+        };
+        HrEvents: {
+            items: components["schemas"]["HrEvent"][];
+            /** Format: int64 */
+            total: number;
+        };
+        /** @description Сколько событий ждёт подтверждения администратора. */
+        HrHeld: {
+            /** Format: int64 */
+            dismissal: number;
+            /** Format: int64 */
+            hire: number;
+            /** Format: int64 */
+            transfer: number;
+        };
+        HrKeyCreated: {
+            /** Format: uuid */
+            id: string;
+            /** @description Показывается один раз. */
+            key: string;
+        };
+        HrKeyInput: {
+            /**
+             * Format: int32
+             * @description Срок: от 1 до 730 дней.
+             */
+            days: number;
+            name: string;
+        };
+        HrKeyView: {
+            created_by_name?: string | null;
+            /** @description Отозван или истёк. */
+            dead: boolean;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_used_at?: string | null;
+            name: string;
+            /** @description Создатель отключён: ключ работает, решите, нужен ли он. */
+            owner_disabled: boolean;
+        };
+        HrRelease: {
+            /** @description Сколько событий подтвердил человек; на сервере другое число — отказ `held_changed`. */
+            count: number;
+            /** @description `hire`, `dismissal`, `transfer`. */
+            kind: string;
+        };
+        /** @description Разбор события; всё пусто — проверить ещё раз. */
+        HrResolve: {
+            /** @description Подтвердить показанную причину. */
+            confirm?: boolean;
+            /**
+             * Format: uuid
+             * @description Руководитель (приём, перевод).
+             */
+            manager_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Чей это табельный номер (увольнение, перевод).
+             */
+            person_id?: string | null;
+        };
+        /** @description Итог по событию — источнику. Личных данных и причин разбора здесь нет. */
+        HrResult: {
+            event_id: string;
+            /** @description Что не так в данных. */
+            message?: string | null;
+            /**
+             * @description `accepted` — принято, `unchanged` — уже было, `updated` — данные заменены, `cancelled` — отменено,
+             *     `too_late` — в AD уже начали менять: решит инженер, `conflict` — под этим ключом другое событие,
+             *     `not_found` — отменять нечего (придёт позже — заявки не будет), `invalid` — ошибка в данных,
+             *     `failed` — сбой на сервере: повторите это событие.
+             */
+            result: string;
+        };
+        /** @description Типовой сценарий вида события. */
+        HrScenario: {
+            /** @description `onboarding`, `temporary`, `offboarding`, `transfer`. */
+            code: string;
+            name: string;
+            /** @description Почему не запустится; пусто — готов. */
+            problem?: string | null;
+        };
+        HrSettings: {
+            /**
+             * @description Принимать события (API и CSV). По умолчанию выключено.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Больше заявок одного вида за сутки — события ждут подтверждения администратора.
+             * @default 10
+             */
+            max_per_day: number;
+            /**
+             * Format: int32
+             * @description Сколько дней хранить журнал.
+             * @default 365
+             */
+            retention_days: number;
+        };
+        HrStatus: {
+            held: components["schemas"]["HrHeld"];
+            /** @description Без права на настройки — пусто. */
+            keys: components["schemas"]["HrKeyView"][];
+            /** Format: int64 */
+            review: number;
+            scenarios: components["schemas"]["HrScenario"][];
+            settings: components["schemas"]["HrSettings"];
+        };
+        HrSubmit: {
+            /** @description До 100 событий. */
+            events: components["schemas"]["HrEventInput"][];
+        };
+        HrSubmitted: {
+            /** @description По одному итогу на событие, в том же порядке. */
+            results: components["schemas"]["HrResult"][];
+        };
         ImpactedAsset: {
             /**
              * Format: int32
@@ -13303,6 +13686,211 @@ export interface operations {
         };
     };
     delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    hr_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HrStatus"];
+                };
+            };
+        };
+    };
+    put_hr_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HrSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HrStatus"];
+                };
+            };
+        };
+    };
+    hr_csv: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HrCsvInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HrCsv"];
+                };
+            };
+        };
+    };
+    list_hr_events: {
+        parameters: {
+            query?: {
+                /** @description `hire`, `dismissal`, `transfer`. */
+                kind?: string | null;
+                /** @description `new`, `review`, `held`, `ticket`, `cancelled`, `dismissed`. */
+                status?: string | null;
+                /** @description По умолчанию 50, не больше 200. */
+                limit?: number | null;
+                offset?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HrEvents"];
+                };
+            };
+        };
+    };
+    release_hr_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HrRelease"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    dismiss_hr_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resolve_hr_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HrResolve"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_hr_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HrKeyInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HrKeyCreated"];
+                };
+            };
+        };
+    };
+    revoke_hr_key: {
         parameters: {
             query?: never;
             header?: never;
@@ -18385,6 +18973,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Group"][];
+                };
+            };
+        };
+    };
+    submit_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HrSubmit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HrSubmitted"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

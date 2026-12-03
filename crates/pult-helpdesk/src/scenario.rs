@@ -1793,7 +1793,7 @@ pub(crate) async fn start(
             "Пользователь, от имени которого действует сценарий (автор версии), отключён: сохраните сценарий заново.",
         ));
     }
-    // Вручную — не второй незавершённый запуск; шаблоном, формой и правилом — вообще не повторно: правило по
+    // Вручную и по кадровому событию (сменилась дата) — не второй незавершённый запуск; шаблоном, формой и правилом — вообще не повторно: правило по
     // изменённой заявке не перезапускает выполненный или отменённый сценарий.
     let again: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM scenario_runs WHERE ticket_id = $1 AND scenario_id = $2
@@ -1801,7 +1801,7 @@ pub(crate) async fn start(
     )
     .bind(t.id)
     .bind(scenario)
-    .bind(source != "manual")
+    .bind(!matches!(source, "manual" | "hr"))
     .fetch_one(&mut **tx)
     .await?;
     if again {
@@ -1809,7 +1809,7 @@ pub(crate) async fn start(
     }
     let steps: Vec<StepDef> = serde_json::from_value(steps).map_err(ApiError::internal)?;
     // Сценарий могли изменить после проверки триггера: решает версия, которая запускается.
-    if source == "trigger" && !gated(&steps) {
+    if matches!(source, "trigger" | "hr") && !gated(&steps) {
         return Err(ApiError::bad_request("scenario_not_gated", NOT_GATED));
     }
     let run: Uuid = sqlx::query_scalar(
@@ -2356,11 +2356,17 @@ async fn run_step(core: &Core, id: Uuid, attempt: i32) -> ApiResult<()> {
         tx.commit().await?;
         return Ok(());
     }
-    // Событие AD, по которому создана заявка, ещё верно? Между заявкой и согласованием учётку могли продлить.
-    if st.source == "trigger" && writes(kind) && !crate::triggers::fact_holds(core, st.run_id).await? {
+    // Событие, по которому создана заявка, ещё верно? Между заявкой и согласованием учётку могли продлить.
+    let hr = st.source == "hr";
+    let holds = match st.source.as_str() {
+        "trigger" if writes(kind) => crate::triggers::fact_holds(core, st.run_id).await?,
+        "hr" if writes(kind) => crate::hr::holds(core, st.run_id).await?,
+        _ => true,
+    };
+    if !holds {
         let mut tx = core.db.begin().await?;
         if lock_step(&mut tx, id).await?.is_some_and(|s| s.current(attempt)) {
-            abandon(&mut tx, st.run_id, lang).await?;
+            abandon(&mut tx, st.run_id, lang, hr).await?;
         }
         tx.commit().await?;
         return Ok(());
@@ -2478,6 +2484,12 @@ async fn excluded(db: &PgPool, st: &StepRow, t: &TicketCtx, r: &Resolver<'_>) ->
         sqlx::query_scalar("SELECT id FROM users WHERE person_id = ANY($1)").bind(&persons).fetch_all(db).await?;
     users.extend(t.requester_user_id);
     users.extend(st.started_by);
+    // Кто подавал и разбирал кадровое событие заявки.
+    let involved: Vec<Uuid> = sqlx::query_scalar("SELECT unnest(involved) FROM hr_events WHERE ticket_id = $1")
+        .bind(st.ticket_id)
+        .fetch_all(db)
+        .await?;
+    users.extend(involved);
     users.push(st.acting_user);
     users.sort_unstable();
     users.dedup();
@@ -3817,20 +3829,36 @@ pub async fn cancel(core: &Core, user: &CurrentUser, run: Uuid) -> ApiResult<()>
     Ok(())
 }
 
-/// Событие AD, по которому запущен сценарий, больше не верно: запуск прекращается, дальше ничего не меняется.
+/// Почему запуск прекращён: событие AD или кадровое (`hr`) больше не верно.
+pub(crate) fn gone_reason(hr: bool) -> &'static str {
+    if hr {
+        "Кадровое событие изменилось, отменено или требует ручного разбора."
+    } else {
+        "Событие AD больше не актуально."
+    }
+}
+
+/// Событие, по которому запущен сценарий, больше не верно: запуск прекращается, дальше ничего не меняется.
 /// `false` — запуск уже завершён.
-pub(crate) async fn abandon(tx: &mut Transaction<'_, Postgres>, run: Uuid, lang: Lang) -> ApiResult<bool> {
+pub(crate) async fn abandon(tx: &mut Transaction<'_, Postgres>, run: Uuid, lang: Lang, hr: bool) -> ApiResult<bool> {
     let r = lock_run(tx, run).await?;
     if !r.active() {
         return Ok(false);
     }
     let summary = progress(tx, run, lang).await?;
-    let why = tr_to(lang, "Событие AD больше не актуально.").into_owned();
+    let why = tr_to(lang, gone_reason(hr)).into_owned();
     withdraw(tx, run, &why, None).await?;
-    let line = format!(
-        "Сценарий «{}» прекращён: событие AD, по которому создана заявка, больше не актуально. Дальше ничего не меняется. {summary}",
-        r.name
-    );
+    let line = if hr {
+        format!(
+            "Сценарий «{}» прекращён: кадровое событие изменилось, отменено или требует ручного разбора. Дальше ничего не меняется. {summary}",
+            r.name
+        )
+    } else {
+        format!(
+            "Сценарий «{}» прекращён: событие AD, по которому создана заявка, больше не актуально. Дальше ничего не меняется. {summary}",
+            r.name
+        )
+    };
     say(tx, r.ticket_id, lang, &tr_to(lang, &line)).await?;
     let status = json!({"scenario": r.name, "status": "cancelled"});
     tickets::event(tx, r.ticket_id, None, "scenario", Value::Null, status).await?;
@@ -3845,6 +3873,50 @@ pub(crate) async fn abandon(tx: &mut Transaction<'_, Postgres>, run: Uuid, lang:
     let t: T = sqlx::query_as(&tickets::select_t("WHERE id = $1")).bind(r.ticket_id).fetch_one(&mut **tx).await?;
     tickets::ping(tx, &t).await?;
     Ok(true)
+}
+
+/// Прекратить запуски заявки по кадровому событию, если они ещё ничего не меняли. Запущенные людьми не трогаются.
+/// `None` — уже начали менять AD или доступ (или сценарий выполнен): ничего не прекращается. Иначе — был ли
+/// незавершённый запуск.
+pub(crate) async fn stop_unwritten(
+    tx: &mut Transaction<'_, Postgres>,
+    ticket: Uuid,
+    lang: Lang,
+) -> ApiResult<Option<bool>> {
+    let runs: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, status FROM scenario_runs WHERE ticket_id = $1 AND source = 'hr' ORDER BY id FOR UPDATE",
+    )
+    .bind(ticket)
+    .fetch_all(&mut **tx)
+    .await?;
+    let ids: Vec<Uuid> = runs.iter().map(|(id, _)| *id).collect();
+    // Блокировка строк: начнётся ли операция, решается до или после этой транзакции, но не во время.
+    let ops: Vec<bool> = sqlx::query_scalar(
+        "SELECT o.started_at IS NOT NULL OR o.status IN ('running', 'done') FROM directory_operations o
+          WHERE o.robot AND o.idempotency_key LIKE ANY(
+                SELECT $2 || s.id || ':%' FROM scenario_run_steps s WHERE s.run_id = ANY($1)) FOR UPDATE",
+    )
+    .bind(&ids)
+    .bind(KEY_PREFIX)
+    .fetch_all(&mut **tx)
+    .await?;
+    let grants: Vec<bool> = sqlx::query_scalar(
+        "SELECT q.dispatched_at IS NOT NULL OR q.status IN ('done', 'revoked') FROM access_requests q
+          WHERE q.scenario_step_id IN (SELECT id FROM scenario_run_steps WHERE run_id = ANY($1))
+             OR (q.revoke_step_id IN (SELECT id FROM scenario_run_steps WHERE run_id = ANY($1))
+                 AND (q.dispatched_at IS NOT NULL OR q.status = 'revoked')) FOR UPDATE",
+    )
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    if runs.iter().any(|(_, s)| s == "done") || ops.contains(&true) || grants.contains(&true) {
+        return Ok(None);
+    }
+    let mut stopped = false;
+    for id in ids {
+        stopped |= abandon(tx, id, lang, true).await?;
+    }
+    Ok(Some(stopped))
 }
 
 /// Снять всё, что запуск ещё не сделал. `by` — кто отменил; пусто — сам Pult.

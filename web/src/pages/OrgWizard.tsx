@@ -6,6 +6,7 @@ import { useId, useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ok, type InstallLanguageResult, type Modules, type OrgSettings } from "../api/client";
 import { Logo } from "../auth";
+import { toBase64 } from "../format";
 import { asLang, LANGUAGES, setLanguage, type Lang } from "../i18n";
 import { Button, Card, ErrorBox, Field, Input, Select } from "../ui";
 import { Categories } from "./admin/HelpdeskAdminPage";
@@ -24,16 +25,6 @@ function useSaveOrg(onSaved?: () => void) {
       qc.setQueryData(["org"], o);
       onSaved?.();
     },
-  });
-}
-
-/** Файл → base64 без префикса `data:…;base64,`. */
-function toBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
-    r.onerror = () => reject(r.error ?? new Error("read"));
-    r.readAsDataURL(file);
   });
 }
 

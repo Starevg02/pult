@@ -24,6 +24,11 @@ type CountPayload = { count?: number };
 const COUNT_LINK = {
   "helpdesk.ad_events": "/admin/ad-triggers",
   "helpdesk.ad_events_held": "/admin/ad-triggers",
+  "helpdesk.hr_review": "/admin/hr-events",
+  "helpdesk.hr_held": "/admin/hr-events",
+  "helpdesk.hr_late": "/admin/hr-events",
+  "helpdesk.hr_waiting": "/admin/hr-events",
+  "helpdesk.hr_key_owner": "/admin/hr-events",
   "helpdesk.access_reconcile": "/access/reconciliation",
 } as const;
 const countLink = (kind: string) => (kind in COUNT_LINK ? COUNT_LINK[kind as keyof typeof COUNT_LINK] : null);
