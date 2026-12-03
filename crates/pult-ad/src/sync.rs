@@ -5,7 +5,7 @@
 //!   поэтому при смене DC вызывающий код делает полную синхронизацию — для этого в
 //!   [`SyncBatch`] есть `controller`.
 
-use crate::{errors::AdError, pool::DcPool};
+use crate::{errors::AdError, pool::DcPool, write::filetime_to_unix};
 use ldap3::{
     Ldap, Scope, SearchEntry,
     adapters::{Adapter, EntriesOnly, PagedResults},
@@ -30,6 +30,10 @@ const ATTRS: &[&str] = &[
     "userAccountControl",
     "uSNChanged",
     "whenChanged",
+    "whenCreated",
+    "accountExpires",
+    "lastLogonTimestamp",
+    "adminCount",
 ];
 
 const COMPUTER_FILTER: &str = "(objectCategory=computer)";
@@ -66,6 +70,14 @@ pub struct AdAccount {
     pub is_enabled: bool,
     pub usn_changed: u64,
     pub when_changed: Option<String>,
+    /// `whenCreated` как в AD (`20260101120000.0Z`).
+    pub when_created: Option<String>,
+    /// Срок действия, секунды Unix; `None` — бессрочно.
+    pub account_expires: Option<i64>,
+    /// `lastLogonTimestamp`, секунды Unix: точность — до 14 дней; `None` — входа не было.
+    pub last_logon: Option<i64>,
+    /// `adminCount = 1`: привилегированная учётка.
+    pub protected: bool,
 }
 
 /// Результат одного прохода синхронизации.
@@ -256,6 +268,10 @@ fn account_from(e: SearchEntry) -> Option<AdAccount> {
         is_enabled: uac & UAC_ACCOUNT_DISABLE == 0,
         usn_changed: one("uSNChanged").and_then(|s| s.parse().ok()).unwrap_or(0),
         when_changed: one("whenChanged"),
+        when_created: one("whenCreated"),
+        account_expires: one("accountExpires").and_then(|s| s.parse().ok()).and_then(filetime_to_unix),
+        last_logon: one("lastLogonTimestamp").and_then(|s| s.parse().ok()).and_then(filetime_to_unix),
+        protected: one("adminCount").is_some_and(|s| s.trim() == "1"),
     })
 }
 
@@ -304,6 +320,31 @@ mod tests {
         let acc = account_from(SearchEntry { dn: "CN=Иванов,OU=Users,DC=x".into(), attrs, bin_attrs: bin }).unwrap();
         assert!(!acc.is_enabled);
         assert_eq!(acc.user_account_control, 514);
+        assert_eq!((acc.account_expires, acc.last_logon, acc.protected), (None, None, false));
+    }
+
+    #[test]
+    fn expiry_and_logon_attributes() {
+        let mut attrs = HashMap::new();
+        for (k, v) in [
+            ("sAMAccountName", "ivanov"),
+            ("accountExpires", "134116992000000000"),
+            ("lastLogonTimestamp", "134116992010000000"),
+            ("whenCreated", "20260101120000.0Z"),
+            ("adminCount", "1"),
+        ] {
+            attrs.insert(k.to_string(), vec![v.to_string()]);
+        }
+        let mut bin = HashMap::new();
+        bin.insert("objectGUID".to_string(), vec![vec![0u8; 16]]);
+        let e = SearchEntry { dn: "CN=x".into(), attrs: attrs.clone(), bin_attrs: bin.clone() };
+        let acc = account_from(e).unwrap();
+        assert_eq!((acc.account_expires, acc.last_logon), (Some(1_767_225_600), Some(1_767_225_601)));
+        assert!(acc.protected);
+        // «Никогда» — и 0, и максимальное значение.
+        attrs.insert("accountExpires".to_string(), vec!["9223372036854775807".to_string()]);
+        let acc = account_from(SearchEntry { dn: "CN=x".into(), attrs, bin_attrs: bin }).unwrap();
+        assert_eq!(acc.account_expires, None);
     }
 
     #[test]

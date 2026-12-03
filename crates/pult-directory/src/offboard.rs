@@ -60,6 +60,10 @@ pub struct MoveSpec {
     /// DN учётки при запросе.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from_dn: String,
+    /// Откуда операция начала переносить (DN прямо перед записью): по нему повтор после обрыва узнаёт, что
+    /// перенос сделан ею самой.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub started_from: String,
     /// Откат возврата из архива: перенос обратно в архивную OU (ставит только откат, право
     /// `directory.user.restore`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -567,7 +571,7 @@ pub(crate) async fn execute(core: &Core, op: Uuid, last_attempt: bool) -> ApiRes
         ticket_number: row.ticket_number,
     };
     let r = match kind {
-        Kind::Move => perform_move(core, &c).await,
+        Kind::Move => perform_move(core, op, &mut c).await,
         Kind::Reinstate => perform_reinstate(core, op, &mut c).await,
         _ => perform_offboard(core, op, &mut c).await,
     };
@@ -641,7 +645,23 @@ async fn read(pool: &DcPool, dn: &str) -> Result<AccountState, Perform> {
     }
 }
 
-async fn perform_move(core: &Core, c: &Claim) -> Result<Done, Perform> {
+/// Запомнить, откуда переносится учётка (только у выполняющейся операции).
+async fn save_move(db: &sqlx::PgPool, op: Uuid, c: &mut Claim, from: &str) -> Result<(), Perform> {
+    if let Some(m) = &mut c.params.move_to {
+        m.started_from = from.to_string();
+    }
+    sqlx::query(
+        "UPDATE directory_operations SET params = jsonb_set(params, '{move_to,started_from}', to_jsonb($2::text))
+          WHERE id = $1 AND status = 'running'",
+    )
+    .bind(op)
+    .bind(from)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn perform_move(core: &Core, op: Uuid, c: &mut Claim) -> Result<Done, Perform> {
     let m = c.params.move_to.clone().ok_or_else(|| failed("нет параметров переноса"))?;
     let grants = grants_now(core, c).await?;
     let s: DirectorySettings = settings::load(&core.db).await?;
@@ -652,14 +672,30 @@ async fn perform_move(core: &Core, c: &Claim) -> Result<Done, Perform> {
     if ops::authorize(&grants, &s, Kind::Move, source, None, &c.params).is_err() {
         return Err(failed(NO_RIGHT));
     }
-    let moved: Moved = pool.move_account(&m.guid, &m.to_ou, &service).await.map_err(ad_failed)?;
+    let there = parent_is(&current, &m.to_ou);
+    if !there {
+        save_move(&core.db, op, c, &current).await?;
+    }
+    let moved: Moved = match pool.move_account(&m.guid, &m.to_ou, &service).await {
+        Ok(v) => v,
+        Err(e) => {
+            let e = ad_failed(e);
+            // AD отказал: переноса не было — если потом учётку перенесут вручную, повтор не припишет его себе.
+            if matches!(e, Perform::Failed(_)) {
+                save_move(&core.db, op, c, "").await?;
+            }
+            return Err(e);
+        }
+    };
     let after = read(&pool, &moved.after).await?;
     let verified = parent_is(&after.dn, &m.to_ou);
+    // Уже на месте, а прошлый запуск начинал переносить: перенос сделан им (обрыв до записи итога).
+    let resumed = there && !m.started_from.is_empty();
     Ok(Done {
         controller: moved.controller,
-        before: json!({"dn": moved.before}),
+        before: json!({"dn": if resumed { m.started_from } else { moved.before }}),
         after,
-        changed: moved.moved,
+        changed: moved.moved || resumed,
         verified,
     })
 }

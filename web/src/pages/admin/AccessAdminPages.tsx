@@ -23,6 +23,7 @@ import { dyn, type Tone } from "../helpdesk/helpdeskUtil";
 import { PersonPicker } from "../helpdesk/NewTicketPage";
 import { TicketLink } from "../helpdesk/parts";
 import { fullName } from "../phonebookUtil";
+import { ReconciliationLink } from "../access/ReconciliationPage";
 import { NewGroupFields } from "../directory/GroupsPage";
 import { emptyGroup, useRetry } from "../helpdesk/directoryUtil";
 
@@ -77,6 +78,7 @@ export function AccessResourcesPage() {
   return (
     <div className="mx-auto max-w-4xl">
       <PageHeader title={t("admin.menu.accessResources")}>
+        <ReconciliationLink />
         <Button onClick={() => setImporting(true)}>{t("admin.access.import")}</Button>
         <Button variant="primary" onClick={() => setEdit(blank)}>
           {t("common.add")}

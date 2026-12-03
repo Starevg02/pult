@@ -51,6 +51,7 @@ function Stat({ label, value }: { label: string; value: number }) {
 /** Страница отчёта; доступ проверяет маршрут ([`useAdReportAllowed`]) и сервер. */
 export function DirectoryReportPage() {
   const { t, i18n } = useTranslation();
+  const helpdesk = useModule("helpdesk");
   const [from, setFrom] = useState(() => {
     const d = new Date();
     return iso(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 29, 12));
@@ -95,6 +96,11 @@ export function DirectoryReportPage() {
   return (
     <div>
       <PageHeader title={t("adReport.title")}>
+        {helpdesk && (
+          <Link to="/admin/ad-triggers" className="text-sm text-accent hover:underline">
+            {t("admin.menu.adTriggers")}
+          </Link>
+        )}
         <Button disabled={csv.isPending} onClick={() => csv.mutate()}>
           CSV
         </Button>

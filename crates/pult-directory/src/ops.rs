@@ -598,7 +598,7 @@ fn names_account(bind: &str, dn: &str, upn: Option<&str>, sam: &str) -> bool {
 }
 
 /// Учётка — служебная учётка Pult (чтения или записи) какого-либо домена: по DN, UPN или `sAMAccountName`.
-pub(crate) async fn is_service(db: &sqlx::PgPool, account: Uuid, dn: &str) -> Result<bool, sqlx::Error> {
+pub async fn is_service(db: &sqlx::PgPool, account: Uuid, dn: &str) -> Result<bool, sqlx::Error> {
     let rows: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT bind_dn, writer_bind_dn FROM ad_domains").fetch_all(db).await?;
     let names: Option<(Option<String>, String)> =
@@ -1291,6 +1291,35 @@ async fn finish(
     Ok(Finished { view: view(&core.db, op).await?, fresh: true })
 }
 
+/// Учётка в AD прямо сейчас: для проверки перед записью. В справочник не пишется — отключение и включение
+/// должна увидеть синхронизация.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveAccount {
+    pub enabled: bool,
+    pub expires_at: Option<OffsetDateTime>,
+    pub last_logon: Option<OffsetDateTime>,
+}
+
+/// Прочитать учётку из AD по `objectGUID`. Нет такой — `None`; нет связи — ошибка, а не ответ.
+pub async fn live_account(core: &Core, account: Uuid) -> ApiResult<Option<LiveAccount>> {
+    let Some(dom) = domain::current(&core.db).await? else {
+        return Err(ApiError::bad_request("ad_not_configured", "Домен AD не настроен."));
+    };
+    let guid: String = sqlx::query_scalar("SELECT object_guid::text FROM ad_accounts WHERE id = $1")
+        .bind(account)
+        .fetch_one(&core.db)
+        .await?;
+    let pool = DcPool::new(dom.to_config(core)?).map_err(ApiError::internal)?;
+    let unavailable = |e: AdError| ApiError::Unavailable { code: "ad_unavailable", message: e.to_string() };
+    let Some(l) = pool.account_by_guid(&guid).await.map_err(unavailable)? else { return Ok(None) };
+    let st = pool.account_state(&l.dn).await.map_err(unavailable)?;
+    Ok(st.map(|s| LiveAccount {
+        enabled: s.is_enabled(),
+        expires_at: s.expires().and_then(ts),
+        last_logon: ts(s.last_logon),
+    }))
+}
+
 pub(crate) async fn store_state(
     ex: impl sqlx::PgExecutor<'_>,
     account: Uuid,
@@ -1298,7 +1327,11 @@ pub(crate) async fn store_state(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE ad_accounts SET user_account_control = $2, is_enabled = $3, lockout_time = $4, pwd_last_set = $5,
-                last_logon = $6, state_read_at = now() WHERE id = $1",
+                last_logon = greatest(last_logon, $6), state_read_at = now(),
+                account_expires_at = $7, is_protected = $8,
+                enabled_at = CASE WHEN $3 AND NOT is_enabled THEN now() ELSE enabled_at END,
+                disabled_at = CASE WHEN $3 THEN NULL WHEN is_enabled THEN now() ELSE disabled_at END
+          WHERE id = $1",
     )
     .bind(account)
     .bind(i32::try_from(s.user_account_control).unwrap_or(i32::MAX))
@@ -1306,6 +1339,8 @@ pub(crate) async fn store_state(
     .bind(ts(s.lockout_time))
     .bind(ts(s.pwd_last_set))
     .bind(ts(s.last_logon))
+    .bind(s.expires().and_then(ts))
+    .bind(s.protected)
     .execute(ex)
     .await?;
     Ok(())

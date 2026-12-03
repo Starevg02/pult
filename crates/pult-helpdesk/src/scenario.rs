@@ -262,7 +262,8 @@ impl StepKind {
         const GROUPS: &[ParamSpec] = &[PERSON, p("groups", Ty::Groups, true)];
         // Выдача — всегда после согласования владельцем ресурса; срок — до этой даты (робот заберёт сам).
         const GRANT: &[ParamSpec] = &[PERSON, p("resources", Ty::Resources, true), p("until", Ty::Date, false)];
-        const REVOKE: &[ParamSpec] = &[PERSON, p("resources", Ty::Resources, false)];
+        // Без ресурсов — выданное по этой заявке; `all` — всё, что выдано сотруднику.
+        const REVOKE: &[ParamSpec] = &[PERSON, p("resources", Ty::Resources, false), p("all", Ty::Bool, false)];
         // Сотрудник не задан или без учётки в справочнике — все принтеры кабинета пунктом чек-листа.
         const PRINTERS: &[ParamSpec] = &[p("person", Ty::Person, false), p("room", Ty::Text, true)];
         const APPROVAL: &[ParamSpec] = &[
@@ -518,6 +519,7 @@ fn const_only(kind: StepKind, name: &str) -> bool {
         (StepKind::Notify, "to" | "manager" | "role" | "text")
             | (StepKind::Approval, "approver" | "resource")
             | (StepKind::AccountExpires, "never")
+            | (StepKind::Revoke, "all")
     )
 }
 
@@ -659,9 +661,29 @@ pub fn validate(steps: &[StepDef], form: &[FormField]) -> Result<(), String> {
                 "Шаг {n}: пароль новой учётки выдаётся после шага «Создать учётку AD» — поставьте его раньше."
             ));
         }
+        if kind == StepKind::Revoke
+            && has("resources")
+            && matches!(d.params.get("all"), Some(Source::Const { value: Value::Bool(true) }))
+        {
+            return Err(format!("Шаг {n}: либо список ресурсов, либо «Весь выданный доступ» — не вместе."));
+        }
         created |= kind == StepKind::CreateUser;
     }
     Ok(())
+}
+
+/// Перед первым шагом, который меняет AD или доступ, есть согласование ([`gate`]): такой сценарий может запускать
+/// триггер.
+pub(crate) fn gated(steps: &[StepDef]) -> bool {
+    let mut approved = false;
+    for d in steps {
+        let Some(kind) = StepKind::parse(&d.kind) else { return false };
+        if writes(kind) && !approved {
+            return false;
+        }
+        approved |= gate(kind, d);
+    }
+    true
 }
 
 /// Шаг затрагивает больше объектов, чем порог: нужно отдельное согласование.
@@ -797,6 +819,8 @@ struct Resolver<'a> {
     tz: String,
     /// Запуск и позиция шага (при выполнении): по ним находится «новая учётка». В предпросмотре — пусто.
     run: Option<(Uuid, i32)>,
+    /// Шаг «Весь выданный доступ»: запросы, состав которых закреплён при согласовании.
+    frozen: Option<Vec<Uuid>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -843,7 +867,7 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        Ok(Self { t, vars, tz: cfg.timezone, run: None })
+        Ok(Self { t, vars, tz: cfg.timezone, run: None, frozen: None })
     }
 
     /// Поле формы `key` заполнено (у флажка — «да»): условие шага.
@@ -1098,6 +1122,8 @@ enum Plan {
     Revoke {
         person: Option<Uuid>,
         resources: Vec<Uuid>,
+        /// «Весь выданный доступ»: ровно эти запросы.
+        requests: Option<Vec<Uuid>>,
         found: Vec<String>,
     },
     /// Принтеры кабинета: ресурсы-группы — выдачей доступа (`grant`), остальные — строками пункта чек-листа.
@@ -1164,8 +1190,14 @@ impl Plan {
 
 /// Какие выданные доступы забирает шаг: `$1` — сотрудник, `$2` — ресурсы (пусто — все), `$3` — заявка. Без
 /// списка ресурсов — только выданное по этой заявке.
+/// `$4` — «Весь выданный доступ»: ровно эти запросы.
 const REVOKE_SCOPE: &str = "q.person_id = $1
-       AND CASE WHEN cardinality($2::uuid[]) = 0 THEN q.ticket_id = $3 ELSE q.resource_id = ANY($2) END";
+       AND CASE WHEN $4::uuid[] IS NOT NULL THEN q.id = ANY($4)
+                WHEN cardinality($2::uuid[]) = 0 THEN q.ticket_id = $3 ELSE q.resource_id = ANY($2) END";
+
+const APPROVAL_TEXT: &str = "Нужно согласование шага сценария.";
+pub(crate) const NOT_GATED: &str =
+    "В сценарии нет согласования инженером или руководителем перед изменением AD или доступа.";
 
 const OUT_OF_RANGE: &str = "Дата вне допустимого диапазона.";
 
@@ -1411,6 +1443,17 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
             // сотруднику.
             let person = try_p!(p.person_of(db, "person").await?);
             let ids = p.ids("resources");
+            // «Весь выданный доступ» — то, что видел согласующий; согласования не было — выданное сейчас.
+            let requests = match (p.flag("all"), &p.r.frozen) {
+                (false, _) => None,
+                (true, Some(f)) => Some(f.clone()),
+                (true, None) => Some(
+                    sqlx::query_scalar("SELECT id FROM access_requests WHERE person_id = $1 AND status = 'done'")
+                        .bind(person)
+                        .fetch_all(db)
+                        .await?,
+                ),
+            };
             let found: Vec<String> = match person {
                 Some(person) => {
                     sqlx::query_scalar(&format!(
@@ -1420,12 +1463,13 @@ async fn plan(db: &PgPool, kind: StepKind, p: &P<'_>) -> ApiResult<Result<Plan, 
                     .bind(person)
                     .bind(&ids)
                     .bind(p.r.t.id)
+                    .bind(&requests)
                     .fetch_all(db)
                     .await?
                 }
                 None => Vec::new(),
             };
-            Plan::Revoke { person, resources: ids, found }
+            Plan::Revoke { person, resources: ids, requests, found }
         }
         StepKind::RoomPrinters => {
             let room = try_p!(p.req_text("room"));
@@ -1764,6 +1808,10 @@ pub(crate) async fn start(
         return Ok(None);
     }
     let steps: Vec<StepDef> = serde_json::from_value(steps).map_err(ApiError::internal)?;
+    // Сценарий могли изменить после проверки триггера: решает версия, которая запускается.
+    if source == "trigger" && !gated(&steps) {
+        return Err(ApiError::bad_request("scenario_not_gated", NOT_GATED));
+    }
     let run: Uuid = sqlx::query_scalar(
         "INSERT INTO scenario_runs (scenario_id, version, ticket_id, source, started_by, acting_user, current_step)
          VALUES ($1, $2, $3, $4, $5, $6, 1) RETURNING id",
@@ -2110,12 +2158,14 @@ struct StepRow {
     acting_user: Uuid,
     started_by: Option<Uuid>,
     run_status: String,
+    /// Чем запущен сценарий: `manual`, `template`, `form`, `rule`, `trigger`.
+    source: String,
     scenario_name: String,
 }
 
 const STEP_SQL: &str = "SELECT s.id, s.run_id, s.position, s.kind, s.title, s.params, s.status, s.attempt, s.approval,
         s.approver_kind, s.checklist_item_id, s.wait_until, s.result, s.run_if, r.ticket_id, r.acting_user, r.started_by,
-        r.status AS run_status, c.name AS scenario_name
+        r.status AS run_status, r.source, c.name AS scenario_name
    FROM scenario_run_steps s JOIN scenario_runs r ON r.id = s.run_id JOIN scenarios c ON c.id = r.scenario_id";
 
 /// Заблокировать шаг. Порядок везде один: сначала запуск, потом шаг.
@@ -2149,10 +2199,76 @@ impl StepRow {
         matches!(self.status.as_str(), "running" | "waiting")
     }
 
+    /// Закреплённый состав «Весь выданный доступ».
+    fn frozen(&self) -> Option<Vec<Uuid>> {
+        frozen(self.result.as_ref())
+    }
+
     /// Шаг выполняется этой попыткой, запуск не отменён и не остановлен.
     fn current(&self, attempt: i32) -> bool {
         self.status == "running" && self.attempt == attempt && matches!(self.run_status.as_str(), "running" | "waiting")
     }
+}
+
+fn frozen(result: Option<&Value>) -> Option<Vec<Uuid>> {
+    serde_json::from_value(result?.get("revoke")?.clone()).ok()
+}
+
+/// Закрепить состав шагов «Весь выданный доступ» запуска с позиции `from`: согласующий видит, что заберут, а
+/// выданное позже останется. Уже закреплённое не меняется. Возвращает текст для согласования.
+async fn freeze_revokes(db: &PgPool, run: Uuid, from: i32, r: &Resolver<'_>, lang: Lang) -> ApiResult<String> {
+    type Row = (Uuid, Value, Option<Value>, Option<String>);
+    let steps: Vec<Row> = sqlx::query_as(
+        "SELECT id, params, result, run_if FROM scenario_run_steps
+          WHERE run_id = $1 AND position >= $2 AND kind = 'access.revoke' AND status NOT IN ('done', 'skipped')
+          ORDER BY position",
+    )
+    .bind(run)
+    .bind(from)
+    .fetch_all(db)
+    .await?;
+    let mut out = String::new();
+    for (id, params, result, when) in steps {
+        let defs: BTreeMap<String, Source> = serde_json::from_value(params).unwrap_or_default();
+        let p = P { defs: &defs, r };
+        if !p.flag("all") || when.is_some_and(|k| !r.filled(&k)) {
+            continue;
+        }
+        let ids = match (frozen(result.as_ref()), p.person_of(db, "person").await?) {
+            (Some(ids), _) => ids,
+            (None, Ok(Some(person))) => {
+                let ids: Vec<Uuid> =
+                    sqlx::query_scalar("SELECT id FROM access_requests WHERE person_id = $1 AND status = 'done'")
+                        .bind(person)
+                        .fetch_all(db)
+                        .await?;
+                sqlx::query(
+                    "UPDATE scenario_run_steps
+                        SET result = coalesce(result, '{}'::jsonb) || jsonb_build_object('revoke', $2::jsonb) WHERE id = $1",
+                )
+                .bind(id)
+                .bind(json!(ids))
+                .execute(db)
+                .await?;
+                ids
+            }
+            (None, _) => continue,
+        };
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT r.name FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
+              WHERE q.id = ANY($1) ORDER BY r.name",
+        )
+        .bind(&ids)
+        .fetch_all(db)
+        .await?;
+        out.push(' ');
+        out.push_str(&if names.is_empty() {
+            tr_to(lang, "Выданного через Pult доступа нет.").into_owned()
+        } else {
+            tr_to(lang, &format!("Будет забран доступ: {}.", names.join(", "))).into_owned()
+        });
+    }
+    Ok(out)
 }
 
 /// Ошибка, при которой шаг повторит задача: AD или база недоступны.
@@ -2240,6 +2356,16 @@ async fn run_step(core: &Core, id: Uuid, attempt: i32) -> ApiResult<()> {
         tx.commit().await?;
         return Ok(());
     }
+    // Событие AD, по которому создана заявка, ещё верно? Между заявкой и согласованием учётку могли продлить.
+    if st.source == "trigger" && writes(kind) && !crate::triggers::fact_holds(core, st.run_id).await? {
+        let mut tx = core.db.begin().await?;
+        if lock_step(&mut tx, id).await?.is_some_and(|s| s.current(attempt)) {
+            abandon(&mut tx, st.run_id, lang).await?;
+        }
+        tx.commit().await?;
+        return Ok(());
+    }
+    r.frozen = st.frozen();
     let p = P { defs: &defs, r: &r };
     // Смена профиля при повторе — список операций первого выполнения: профили и справочник могли измениться,
     // а сделанное найдётся по ключам (вид и группа).
@@ -2284,8 +2410,12 @@ async fn run_step(core: &Core, id: Uuid, attempt: i32) -> ApiResult<()> {
         let before = run_objects(&core.db, st.run_id, st.position).await?;
         let total = before + pl.objects();
         if exceeds(total, s.mass_threshold) {
-            return ask_mass(core, &st, attempt, pl.objects(), before, &excluded(&core.db, &st, &t, &r).await?, lang)
-                .await;
+            let list = match kind {
+                StepKind::Revoke => freeze_revokes(&core.db, st.run_id, st.position, &r, lang).await?,
+                _ => String::new(),
+            };
+            let ex = excluded(&core.db, &st, &t, &r).await?;
+            return ask_mass(core, &st, attempt, pl.objects(), before, &list, &ex, lang).await;
         }
     }
     let basis = format!("Заявка #{}: сценарий «{}», шаг {} «{}».", t.number, st.scenario_name, st.position, st.label());
@@ -2309,12 +2439,16 @@ async fn run_step(core: &Core, id: Uuid, attempt: i32) -> ApiResult<()> {
             run_ops(core, &st, &t, ops, true, basis, lang).await
         }
         Plan::Create(inp) => run_create(core, &st, &t, *inp, basis, lang).await,
-        other => {
-            let ex = if matches!(other, Plan::Approval { .. }) {
-                excluded(&core.db, &st, &t, &r).await?
-            } else {
-                Vec::new()
-            };
+        mut other => {
+            let mut ex = Vec::new();
+            if let Plan::Approval { text, .. } = &mut other {
+                ex = excluded(&core.db, &st, &t, &r).await?;
+                let list = freeze_revokes(&core.db, st.run_id, st.position, &r, lang).await?;
+                if !list.is_empty() {
+                    let body = text.take().unwrap_or_else(|| tr_to(lang, APPROVAL_TEXT).into_owned());
+                    *text = Some(body + &list);
+                }
+            }
             let mut tx = core.db.begin().await?;
             let Some(st) = lock_step(&mut tx, id).await?.filter(|s| s.current(attempt)) else {
                 return Ok(());
@@ -2360,6 +2494,11 @@ fn group_slot(kind: Kind, group: &str) -> String {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{}{h:016x}", if kind == Kind::RemoveMember { "r" } else { "a" })
+}
+
+/// Шаг, которому принадлежит операция каталога с этим ключом.
+pub(crate) fn step_of(key: &str) -> Option<Uuid> {
+    key.strip_prefix(KEY_PREFIX)?.split(':').next()?.parse().ok()
 }
 
 /// Неудавшаяся (не отклонённая) операция шага на этом месте — последняя по времени.
@@ -2516,12 +2655,15 @@ async fn fail_now(core: &Core, id: Uuid, attempt: i32, msg: String, lang: Lang) 
 }
 
 /// Массовый шаг (порог — на шаг и на весь запуск): ждёт отдельного согласования второго инженера.
+/// `list` — что затронет (для отзыва — ресурсы).
+#[allow(clippy::too_many_arguments)]
 async fn ask_mass(
     core: &Core,
     st: &StepRow,
     attempt: i32,
     n: usize,
     before: usize,
+    list: &str,
     excluded: &[Uuid],
     lang: Lang,
 ) -> ApiResult<()> {
@@ -2546,7 +2688,7 @@ async fn ask_mass(
     } else {
         format!("Шаг затрагивает объектов: {n} — больше порога, нужно согласование второго инженера.")
     };
-    let text = tr_to(lang, &text).into_owned();
+    let text = tr_to(lang, &text).into_owned() + list;
     wait_approval(&mut tx, &st, "mass", None, &text, excluded, lang).await?;
     tx.commit().await?;
     Ok(())
@@ -2575,14 +2717,16 @@ async fn run_local(
             let error = tr_to(lang, "Новая учётка не связана с сотрудником справочника: доступ выдаётся сотруднику. Укажите сотрудника в шаге «Создать учётку AD» или выдайте доступ вручную.").into_owned();
             finish(tx, st, Done::Failed { error, terminal: false }, lang).await
         }
-        Plan::Revoke { person: Some(person), resources, .. } => revoke(tx, st, person, &resources, lang).await,
+        Plan::Revoke { person: Some(person), resources, requests, .. } => {
+            revoke(tx, st, person, &resources, requests.as_deref(), lang).await
+        }
         Plan::Revoke { person: None, .. } => {
             let text = tr_to(lang, "выданного доступа нет — забирать нечего.").into_owned();
             finish(tx, st, Done::Ok { text, result: None }, lang).await
         }
         Plan::Printers { person, room, grant, manual } => printers(tx, st, person, &room, &grant, &manual, lang).await,
         Plan::Approval { approver, person, text } => {
-            let body = text.unwrap_or_else(|| tr_to(lang, "Нужно согласование шага сценария.").into_owned());
+            let body = text.unwrap_or_else(|| tr_to(lang, APPROVAL_TEXT).into_owned());
             wait_approval(tx, st, &approver, person, &body, excluded, lang).await
         }
         Plan::Checklist { title, password } => {
@@ -2768,17 +2912,34 @@ async fn revoke(
     st: &StepRow,
     person: Uuid,
     resources: &[Uuid],
+    requests: Option<&[Uuid]>,
     lang: Lang,
 ) -> ApiResult<()> {
+    // «Весь выданный доступ» после согласования: выданное позже не трогается — видно в ленте.
+    if let Some(known) = requests {
+        let later: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT r.name FROM access_requests q JOIN access_resources r ON r.id = q.resource_id
+              WHERE q.person_id = $1 AND q.status = 'done' AND q.id <> ALL($2) ORDER BY r.name",
+        )
+        .bind(person)
+        .bind(known)
+        .fetch_all(&mut **tx)
+        .await?;
+        if !later.is_empty() {
+            let text = format!("выдано после запроса согласования и остаётся: {}.", later.join(", "));
+            say(tx, st.ticket_id, lang, &step_line(st, lang, &tr_to(lang, &text))).await?;
+        }
+    }
     let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT q.id FROM access_requests q
           WHERE q.pending IS NULL AND q.status = 'done'
-            AND (({REVOKE_SCOPE} AND q.revoke_step_id IS NULL) OR q.revoke_step_id = $4)
+            AND (({REVOKE_SCOPE} AND q.revoke_step_id IS NULL) OR q.revoke_step_id = $5)
           FOR UPDATE" // SAFE: константа
     ))
     .bind(person)
     .bind(resources)
     .bind(st.ticket_id)
+    .bind(requests)
     .bind(st.id)
     .fetch_all(&mut **tx)
     .await?;
@@ -3031,7 +3192,7 @@ enum Done {
 }
 
 /// Комментарий робота в ленте заявки (внутренний).
-async fn say(tx: &mut Transaction<'_, Postgres>, ticket: Uuid, lang: Lang, text: &str) -> ApiResult<()> {
+pub(crate) async fn say(tx: &mut Transaction<'_, Postgres>, ticket: Uuid, lang: Lang, text: &str) -> ApiResult<()> {
     let note = NewComment {
         body: text.to_string(),
         internal: true,
@@ -3530,6 +3691,12 @@ struct RunRow {
     name: String,
 }
 
+impl RunRow {
+    fn active(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "waiting" | "stopped")
+    }
+}
+
 async fn lock_run(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> ApiResult<RunRow> {
     sqlx::query_as(
         "SELECT r.ticket_id, r.status, t.number, c.name FROM scenario_runs r
@@ -3621,54 +3788,11 @@ pub async fn cancel(core: &Core, user: &CurrentUser, run: Uuid) -> ApiResult<()>
     let lang = l10n::default_lang(&core.db).await;
     let mut tx = core.db.begin().await?;
     let r = lock_run(&mut tx, run).await?;
-    if !matches!(r.status.as_str(), "running" | "waiting" | "stopped") {
+    if !r.active() {
         return Err(ApiError::bad_request("not_running", "Сценарий уже завершён."));
     }
-    sqlx::query("UPDATE scenario_runs SET status = 'cancelled', finished_at = now() WHERE id = $1")
-        .bind(run)
-        .execute(&mut *tx)
-        .await?;
-    let items: Vec<Option<Uuid>> = sqlx::query_scalar(
-        "UPDATE scenario_run_steps SET status = 'cancelled', finished_at = coalesce(finished_at, now())
-          WHERE run_id = $1 AND status IN ('pending', 'queued', 'running', 'waiting', 'failed')
-          RETURNING checklist_item_id",
-    )
-    .bind(run)
-    .fetch_all(&mut *tx)
-    .await?;
-    let items: Vec<Uuid> = items.into_iter().flatten().collect();
-    sqlx::query("DELETE FROM ticket_checklist_items WHERE id = ANY($1) AND done_at IS NULL")
-        .bind(&items)
-        .execute(&mut *tx)
-        .await?;
     let why = tr_to(lang, "Сценарий отменён.").into_owned();
-    let steps: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM scenario_run_steps WHERE run_id = $1").bind(run).fetch_all(&mut *tx).await?;
-    withdraw_grants(&mut tx, &steps, &why).await?;
-    // Операции AD запуска, которые ещё не начались (ждут согласования каталога или очереди), не выполняются.
-    // Ждущая согласования снимается как отказ отменившего: «ждёт» и «согласование pending» — одно и то же.
-    let patterns: Vec<String> = steps.iter().map(|s| format!("{KEY_PREFIX}{s}:%")).collect();
-    sqlx::query(
-        "UPDATE directory_operations SET status = 'failed', error = $2, finished_at = now(),
-                approval = CASE WHEN status = 'approval' THEN 'rejected' ELSE approval END,
-                decided_by = CASE WHEN status = 'approval' THEN $3 ELSE decided_by END,
-                decided_at = CASE WHEN status = 'approval' THEN now() ELSE decided_at END,
-                decision_comment = CASE WHEN status = 'approval' THEN $2 ELSE decision_comment END
-          WHERE robot AND status IN ('approval', 'queued') AND idempotency_key LIKE ANY($1)",
-    )
-    .bind(&patterns)
-    .bind(&why)
-    .bind(user.user_id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE access_requests SET pending = NULL, revoke_step_id = NULL
-          WHERE revoke_step_id IN (SELECT id FROM scenario_run_steps WHERE run_id = $1)
-            AND pending = 'revoke' AND dispatched_at IS NULL",
-    )
-    .bind(run)
-    .execute(&mut *tx)
-    .await?;
+    withdraw(&mut tx, run, &why, Some(user.user_id)).await?;
     let name = tickets::user_name(&mut tx, user.user_id).await?.unwrap_or_default();
     let line = format!("Сценарий «{}» отменён: {name}.", r.name);
     say(&mut tx, r.ticket_id, lang, &tr_to(lang, &line)).await?;
@@ -3690,6 +3814,87 @@ pub async fn cancel(core: &Core, user: &CurrentUser, run: Uuid) -> ApiResult<()>
     )
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Событие AD, по которому запущен сценарий, больше не верно: запуск прекращается, дальше ничего не меняется.
+/// `false` — запуск уже завершён.
+pub(crate) async fn abandon(tx: &mut Transaction<'_, Postgres>, run: Uuid, lang: Lang) -> ApiResult<bool> {
+    let r = lock_run(tx, run).await?;
+    if !r.active() {
+        return Ok(false);
+    }
+    let summary = progress(tx, run, lang).await?;
+    let why = tr_to(lang, "Событие AD больше не актуально.").into_owned();
+    withdraw(tx, run, &why, None).await?;
+    let line = format!(
+        "Сценарий «{}» прекращён: событие AD, по которому создана заявка, больше не актуально. Дальше ничего не меняется. {summary}",
+        r.name
+    );
+    say(tx, r.ticket_id, lang, &tr_to(lang, &line)).await?;
+    let status = json!({"scenario": r.name, "status": "cancelled"});
+    tickets::event(tx, r.ticket_id, None, "scenario", Value::Null, status).await?;
+    audit::record(
+        &mut **tx,
+        &Actor::system(),
+        Entry::new("helpdesk.scenario.cancel", AuditSource::Job)
+            .object("scenario_run", run)
+            .details(json!({"ticket": r.number, "reason": "fact_gone"})),
+    )
+    .await?;
+    let t: T = sqlx::query_as(&tickets::select_t("WHERE id = $1")).bind(r.ticket_id).fetch_one(&mut **tx).await?;
+    tickets::ping(tx, &t).await?;
+    Ok(true)
+}
+
+/// Снять всё, что запуск ещё не сделал. `by` — кто отменил; пусто — сам Pult.
+async fn withdraw(tx: &mut Transaction<'_, Postgres>, run: Uuid, why: &str, by: Option<Uuid>) -> ApiResult<()> {
+    sqlx::query("UPDATE scenario_runs SET status = 'cancelled', finished_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(&mut **tx)
+        .await?;
+    let items: Vec<Option<Uuid>> = sqlx::query_scalar(
+        "UPDATE scenario_run_steps SET status = 'cancelled', finished_at = coalesce(finished_at, now())
+          WHERE run_id = $1 AND status IN ('pending', 'queued', 'running', 'waiting', 'failed')
+          RETURNING checklist_item_id",
+    )
+    .bind(run)
+    .fetch_all(&mut **tx)
+    .await?;
+    let items: Vec<Uuid> = items.into_iter().flatten().collect();
+    sqlx::query("DELETE FROM ticket_checklist_items WHERE id = ANY($1) AND done_at IS NULL")
+        .bind(&items)
+        .execute(&mut **tx)
+        .await?;
+    let steps: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM scenario_run_steps WHERE run_id = $1")
+        .bind(run)
+        .fetch_all(&mut **tx)
+        .await?;
+    withdraw_grants(tx, &steps, why).await?;
+    // Операции AD запуска, которые ещё не начались (ждут согласования каталога или очереди), не выполняются.
+    // Ждущая согласования снимается как отказ отменившего: «ждёт» и «согласование pending» — одно и то же.
+    let patterns: Vec<String> = steps.iter().map(|s| format!("{KEY_PREFIX}{s}:%")).collect();
+    sqlx::query(
+        "UPDATE directory_operations SET status = 'failed', error = $2, finished_at = now(),
+                approval = CASE WHEN status = 'approval' THEN 'rejected' ELSE approval END,
+                decided_by = CASE WHEN status = 'approval' THEN $3 ELSE decided_by END,
+                decided_at = CASE WHEN status = 'approval' THEN now() ELSE decided_at END,
+                decision_comment = CASE WHEN status = 'approval' THEN $2 ELSE decision_comment END
+          WHERE robot AND status IN ('approval', 'queued') AND idempotency_key LIKE ANY($1)",
+    )
+    .bind(&patterns)
+    .bind(why)
+    .bind(by)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE access_requests SET pending = NULL, revoke_step_id = NULL
+          WHERE revoke_step_id IN (SELECT id FROM scenario_run_steps WHERE run_id = $1)
+            AND pending = 'revoke' AND dispatched_at IS NULL",
+    )
+    .bind(run)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -3935,7 +4140,8 @@ pub struct StepPreview {
 
 /// Предпросмотр шагов по заявке от имени `acting`: те же значения параметров, права и предпросмотр создания
 /// учётки, что при выполнении; ничего не пишет. `only` — показать лишь эти позиции (согласующему — его шаг),
-/// `viewer` — кто смотрит (по нему считается лимит предпросмотров каталога).
+/// `viewer` — кто смотрит (по нему считается лимит предпросмотров каталога), `run` — начатый запуск.
+#[allow(clippy::too_many_arguments)]
 async fn preview_steps(
     core: &Core,
     ticket: Uuid,
@@ -3944,10 +4150,16 @@ async fn preview_steps(
     acting: Uuid,
     viewer: Uuid,
     only: Option<&[i32]>,
+    run: Option<Uuid>,
 ) -> ApiResult<Vec<StepPreview>> {
     let lang = l10n::lang();
     let t = ticket_ctx(&core.db, ticket).await?;
-    let r = Resolver::new(&core.db, &t, scenario).await?;
+    let results: Vec<(i32, Option<Value>)> =
+        sqlx::query_as("SELECT position, result FROM scenario_run_steps WHERE run_id = $1")
+            .bind(run)
+            .fetch_all(&core.db)
+            .await?;
+    let mut r = Resolver::new(&core.db, &t, scenario).await?;
     let robot_g = rbac::robot_grants(&core.db).await?;
     let user_g = rbac::load_grants(&core.db, acting).await?;
     let g = rbac::robot_grants_for(&core.db, acting).await?;
@@ -4005,6 +4217,7 @@ async fn preview_steps(
             let line = format!("Условие: поле формы «{key}» заполнено — шаг выполнится.");
             pv.summary.push(tr_to(lang, &line).into_owned());
         }
+        r.frozen = results.iter().find(|(n, _)| *n == position).and_then(|(_, v)| frozen(v.as_ref()));
         let p = P { defs: &d.params, r: &r };
         match plan(&core.db, kind, &p).await? {
             Err(m) => pv.warnings.push(tr_to(lang, &m).into_owned()),
@@ -4430,7 +4643,7 @@ async fn preview(
         }
         (None, None) => return Err(ApiError::bad_request("invalid_scenario", "Укажите сценарий или шаги.")),
     };
-    Ok(Json(preview_steps(&core, t.id, &name, &steps, user.user_id, user.user_id, None).await?))
+    Ok(Json(preview_steps(&core, t.id, &name, &steps, user.user_id, user.user_id, None, None).await?))
 }
 
 /// Сценарии заявки: шаги, статусы.
@@ -4515,7 +4728,7 @@ async fn run_preview(
     if user.grants.has(&perm::WORK) {
         // Инженер, которому видна заявка, видит весь сценарий.
         access::visible(&core, &Who::from_user(&user), number).await?;
-        return Ok(Json(preview_steps(&core, ticket, &name, &steps, acting, user.user_id, None).await?));
+        return Ok(Json(preview_steps(&core, ticket, &name, &steps, acting, user.user_id, None, Some(id)).await?));
     }
     // Согласующий-руководитель или владелец ресурса — только шаги, которые ждут его решения.
     let mine: Vec<i32> = sqlx::query_scalar(
@@ -4531,7 +4744,7 @@ async fn run_preview(
     if mine.is_empty() {
         return Err(ApiError::Forbidden);
     }
-    Ok(Json(preview_steps(&core, ticket, &name, &steps, acting, user.user_id, Some(&mine)).await?))
+    Ok(Json(preview_steps(&core, ticket, &name, &steps, acting, user.user_id, Some(&mine), Some(id)).await?))
 }
 
 /// Согласование шага сценария.
@@ -4853,7 +5066,7 @@ mod tests {
             created_at: OffsetDateTime::UNIX_EPOCH,
             category_id: None,
         };
-        let r = Resolver { t: &t, vars: BTreeMap::new(), tz: "UTC".into(), run: None };
+        let r = Resolver { t: &t, vars: BTreeMap::new(), tz: "UTC".into(), run: None, frozen: None };
         assert!(r.filled("yes") && r.filled("room"));
         assert!(!r.filled("no") && !r.filled("empty") && !r.filled("none") && !r.filled("missing"));
     }

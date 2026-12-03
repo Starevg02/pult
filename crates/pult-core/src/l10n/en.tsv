@@ -1449,3 +1449,49 @@ OU учётки	Account OU
 Операция изменилась, пока готовился откат, — повторите запрос.	The operation changed while the revert was being prepared — try again.
 Группа заменена: в AD под этим именем уже другая группа (другой objectGUID) — откат её не тронет.	The group was replaced: AD now has a different group under this name (different objectGUID) — the revert will not touch it.
 Группы ресурсов «Запроса доступа» не возвращаются — запросите доступ заново: {}.	Groups of “Access request” resources are not restored — request access again: {}.
+Забрать доступ, выданный через Pult	Revoke access granted via Pult
+Отключён в AD: забрать доступ	Disabled in AD: revoke access
+Сценарий триггера: согласование инженером, затем робот забирает всё, что выдано сотруднику через Pult.	Trigger scenario: approval by an engineer, then the robot revokes everything granted to the employee via Pult.
+Учётку отключили в AD, а доступ остался.	The account was disabled in AD but access remains.
+Забрать весь доступ: {{field.who}}.	Revoke all access: {{field.who}}.
+Учётка не используется: отключить	Unused account: disable
+Сценарий триггера: согласование инженером, затем робот отключает учётку и забирает доступ.	Trigger scenario: approval by an engineer, then the robot disables the account and revokes access.
+Учётка истекла или давно не используется.	The account has expired or has not been used for a long time.
+Отключить учётку и забрать доступ: {{field.who}}.	Disable the account and revoke access: {{field.who}}.
+Порог «не входили» — от 14 до 3650 дней.	The “no sign-in” threshold must be 14 to 3650 days.
+Предел заявок триггеров — от 1 до 1000 в сутки.	The trigger ticket limit must be 1 to 1000 per day.
+Сверка доступа — раз в 1–90 дней.	Access reconciliation must run every 1–90 days.
+У сценария нет автора или он отключён: откройте и сохраните сценарий.	The scenario has no author or the author is disabled: open and save the scenario.
+В сценарии нет согласования инженером или руководителем перед изменением AD или доступа.	The scenario has no engineer or manager approval before changing AD or access.
+У сценария нет своей категории с формой.	The scenario has no category of its own with a form.
+В форме категории сценария нет поля «Сотрудник».	The scenario category form has no “Employee” field.
+В форме категории сценария есть обязательные поля, которые триггер не заполнит.	The scenario category form has required fields that the trigger cannot fill in.
+Выберите сценарий этого триггера в настройках.	Choose a scenario for this trigger in the settings.
+Учётка не связана с сотрудником справочника.	The account is not linked to an employee in the directory.
+AD: учётка {login} истекла ({name})	AD: account {login} has expired ({name})
+AD: учётка {login} давно не используется ({name})	AD: account {login} has not been used for a long time ({name})
+AD: учётка {login} отключена, доступ остался ({name})	AD: account {login} is disabled but access remains ({name})
+Срок учётки вышел, но она не отключена.	The account has expired but is not disabled.
+Учёткой давно не пользовались.	The account has not been used for a long time.
+Учётку отключили в AD, а доступ, выданный через Pult, остался.	The account was disabled in AD, but access granted via Pult remains.
+Срок учётки: {d}.	Account expiry: {d}.
+Последний вход: {d} (точность — до 14 дней).	Last sign-in: {d} (accurate to within 14 days).
+Отключена: {d} (когда это заметил Pult).	Disabled: {d} (when Pult noticed it).
+Заявку создал триггер. Ничего не изменится, пока шаги сценария не согласованы.	This ticket was created by a trigger. Nothing changes until the scenario steps are approved.
+По событию уже есть заявка, или его больше нет.	The event already has a ticket or no longer exists.
+Для заявки выберите сценарий.	Choose a scenario for the ticket.
+Шаг {n}: либо список ресурсов, либо «Весь выданный доступ» — не вместе.	Step {n}: either a resource list or “All granted access”, not both.
+Событие AD больше не актуально.	The AD event is no longer relevant.
+Событие AD больше не актуально: срок учётки изменили или её отключили.	The AD event is no longer relevant: the account expiry date was changed or the account was disabled.
+Событие AD больше не актуально: в учётку вошли, её отключили или изменили порог.	The AD event is no longer relevant: someone signed in, the account was disabled, or the threshold was changed.
+Событие AD больше не актуально: учётку снова включили.	The AD event is no longer relevant: the account was enabled again.
+Сценарий «{}» прекращён: событие AD, по которому создана заявка, больше не актуально. Дальше ничего не меняется. {summary}	Scenario “{}” stopped: the AD event behind this ticket is no longer relevant. Nothing else will be changed. {summary}
+Выданного через Pult доступа нет.	There is no access granted via Pult.
+Будет забран доступ: {}.	Access to be revoked: {}.
+выдано после запроса согласования и остаётся: {}.	granted after the approval request and kept: {}.
+Внутренняя ошибка: подробности — в журнале сервера.	Internal error: see the server log for details.
+Учётка пропала из выборки AD: такое событие — только отчёт.	The account is missing from the AD selection: this event is report-only.
+Последний вход: не было.	Last sign-in: never.
+Дата неизвестна.	The date is unknown.
+Сверка доступа уже идёт. Повторите через минуту.	The access reconciliation is already running. Try again in a minute.
+Ресурс только что проверили. Повторите через минуту.	This resource has just been checked. Try again in a minute.

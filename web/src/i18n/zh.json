@@ -263,6 +263,7 @@
     "empty": "暂无通知。",
     "unread": "未读",
     "markRead": "标为已读",
+    "count": "新增：{{n}}",
     "kind": {
       "ad": {
         "sync_failed": "AD 同步失败"
@@ -302,7 +303,10 @@
         "access_failed": "机器人未能授予或收回访问",
         "scenario": "工单中的机器人场景",
         "scenario_approval": "场景步骤等待审批",
-        "scenario_published": "已发布包含 AD 或访问步骤的场景"
+        "scenario_published": "已发布包含 AD 或访问步骤的场景",
+        "ad_events": "新的 AD 事件",
+        "ad_events_held": "AD 事件超过上限：未创建工单",
+        "access_reconcile": "AD 中存在未通过 Pult 授予的访问权限"
       },
       "system": {
         "backup_failed": "备份失败"
@@ -357,7 +361,8 @@
       "extensions": "扩展",
       "accessRobot": "执行机器人",
       "printers": "打印机和组",
-      "scenarios": "机器人场景"
+      "scenarios": "机器人场景",
+      "adTriggers": "AD 事件"
     },
     "ad": {
       "title": "Active Directory：同步",
@@ -674,7 +679,8 @@
       "extensions": "按清单接入的外部服务：API 权限、Webhook、菜单链接。",
       "accessRobot": "审批后自动授予、停止、限额、最近操作。",
       "printers": "来自“设备”的打印机：队列、PRN-… 组、AD 核对、导出。",
-      "scenarios": "机器人在工单中的步骤：AD 账户、访问权限、审批、检查清单；可通过模板、表单和规则启动。"
+      "scenarios": "机器人在工单中的步骤：AD 账户、访问权限、审批、检查清单；可通过模板、表单和规则启动。",
+      "adTriggers": "账户已过期、长期未用或被手动停用：记入报告或创建需审批的工单。与 AD 核对访问权限。"
     },
     "directory": {
       "title": "Active Directory：变更",
@@ -2961,7 +2967,8 @@
       "office": "办公室（AD 中）",
       "old_profile": "原配置文件",
       "until": "访问期限（至）",
-      "room": "办公室"
+      "room": "办公室",
+      "all": "全部已授予的访问权限"
     },
     "choice": {
       "manager": "主管",
@@ -3044,7 +3051,8 @@
       "manual": "手动",
       "template": "通过模板",
       "form": "通过目录表单",
-      "rule": "通过规则"
+      "rule": "通过规则",
+      "trigger": "由触发器"
     },
     "passwordExpired": "密码已过期——请手动重置。",
     "targetHint": "员工或取值来自表单或工单的 AD 和访问步骤，之前必须有“审批”步骤（第二位工程师或以固定值指定的主管）：否则申请人可以自行选择要修改谁的账户。不经审批只能为申请人本人授予访问权限——仍由资源所有者审批，所有者批准后机器人立即授予，即使自动授予已关闭。收件人、审批人和通知文本只能是固定值。",
@@ -3101,5 +3109,97 @@
       "rejected": "已拒绝",
       "pending": "排队或执行中"
     }
+  },
+  "adTriggers": {
+    "intro": "Pult 在每次同步后检查账户。不会静默更改任何内容：事件要么记入报告，要么创建工单，机器人等待审批。",
+    "paused": "已暂停",
+    "blocked": {
+      "no_domain": "未配置 AD 域。",
+      "sync_failed": "上次 AD 同步失败——同步成功后再处理事件。",
+      "sync_partial": "尚未读取所有账户的新信息——完整同步后再处理事件。",
+      "sync_stale": "已超过一小时没有 AD 同步。"
+    },
+    "heldBadge": "等待决定：{{n}}",
+    "heldHint": "事件数超过每日上限。请确认这不是 AD 故障，并逐一处理。",
+    "kind": {
+      "expired": "账户已过期",
+      "inactive": "长期未登录",
+      "disabled": "在 AD 中被手动停用",
+      "missing": "不在 AD 查询结果中"
+    },
+    "kindHint": {
+      "expired": "账户已过期，但尚未停用。",
+      "inactive": "已启用但无人使用的账户。",
+      "disabled": "账户并非通过 Pult 停用，但通过 Pult 授予的访问权限仍然存在。不在 AD 查询结果中的账户单独列出，仅出现在报告中。"
+    },
+    "mode": {
+      "off": "关闭",
+      "report": "仅报告",
+      "ticket": "需审批的工单"
+    },
+    "scenario": "工单场景",
+    "scenarioHint": "场景中 AD 步骤之前必须有审批。请先保存并启用内置场景。",
+    "inactiveDays": "未登录天数",
+    "inactiveDaysHint": "AD 保存的登录日期误差不超过 14 天——会加到阈值上。",
+    "maxPerDay": "每天最多工单数",
+    "maxPerDayHint": "事件更多时不创建工单，管理员只收到一条警告。",
+    "reconcile": "与 AD 核对访问权限",
+    "reconcileHint": "资源负责人可看到谁在 AD 中拥有未通过 Pult 授予的访问权限。只读取 AD。",
+    "reconcileDays": "每隔几天",
+    "events": "发现的事件",
+    "event": "事件",
+    "anyKind": "所有事件",
+    "anyStatus": "除历史外的全部",
+    "statusLabel": "状态",
+    "status": {
+      "new": "正在创建工单",
+      "report": "报告",
+      "held": "等待决定",
+      "ticket": "工单",
+      "dismissed": "已处理",
+      "baseline": "启用前已存在"
+    },
+    "empty": "没有事件。",
+    "detected": "发现时间",
+    "account": "账户",
+    "noPerson": "通讯录中没有",
+    "since": {
+      "expired": "到期：{{date}}",
+      "inactive": "上次登录：{{date}}",
+      "disabled": "停用：{{date}}"
+    },
+    "sinceUnknown": {
+      "expired": "到期日期未知",
+      "inactive": "从未登录",
+      "disabled": "停用日期未知",
+      "missing": "已删除或被筛选器排除；日期未知"
+    },
+    "gone": "自 {{date}} 起已不再如此",
+    "createTicket": "创建工单",
+    "dismiss": "已处理",
+    "dismissAll": "全部标记为已处理：{{n}}",
+    "dismissAllConfirm": "将符合当前筛选条件的事件标记为已处理：{{n}}？不会创建工单。"
+  },
+  "reconcile": {
+    "title": "与 AD 核对访问权限",
+    "linkCount": "未通过 Pult 的访问权限：{{n}}",
+    "intro": "谁通过 AD 组拥有资源访问权限，但并非通过 Pult 授予。只统计组的直接成员：不展开嵌套组，也看不到账户的主要组。",
+    "empty": "没有可核对的内容。",
+    "extra": "未通过 Pult：{{n}}",
+    "clean": "没有差异",
+    "never": "尚未检查",
+    "unchecked": "未检查",
+    "check": "立即检查",
+    "reason": {
+      "unavailable": "未检查：无法连接域。",
+      "not_found": "未检查：AD 中没有该组。",
+      "privileged": "未检查：该组为特权组。",
+      "too_many": "未检查：组成员过多。",
+      "error": "未检查：AD 未返回组成员。"
+    },
+    "stale": "以下为上次成功检查的结果。",
+    "disabled": "已停用",
+    "since": "发现于 {{date}}",
+    "others": "不在员工账户中的其他成员（嵌套组、计算机、其他账户）：{{n}}。"
   }
 }

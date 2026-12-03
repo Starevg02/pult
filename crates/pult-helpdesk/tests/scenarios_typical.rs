@@ -280,7 +280,9 @@ async fn acceptance() {
     .unwrap();
     assert_eq!(
         shipped,
-        ["offboarding", "onboarding", "temporary", "transfer"].map(|c| (c.to_string(), false, None, false)).to_vec()
+        ["access_cleanup", "account_disable", "offboarding", "onboarding", "temporary", "transfer"]
+            .map(|c| (c.to_string(), false, None, false))
+            .to_vec()
     );
 
     let new_ou = format!("OU=New,OU=Staff,{BASE_DN}");
@@ -845,6 +847,23 @@ async fn acceptance() {
     assert_eq!(statuses(&r)[7..], ["done", "waiting", "pending", "pending"], "ждёт окончания работы: {r}");
     tick(&core).await;
     assert_eq!(eng1.run(n).await["steps"][8]["status"], "waiting", "раньше даты не продолжает");
+    // Срок вышел, но учётку отключит сам сценарий — триггер «учётка истекла» её не трогает.
+    let event = || {
+        let core = core.clone();
+        async move {
+            sqlx::query(
+                "UPDATE ad_accounts SET account_expires_at = now() - interval '1 minute' WHERE sn = 'Временов'",
+            )
+            .execute(&core.db)
+            .await
+            .unwrap();
+            pult_helpdesk::triggers::tick(&core).await.unwrap()
+        }
+    };
+    let (code, b) = admin.put("/api/admin/directory/triggers", json!({"expired": {"mode": "report"}})).await;
+    assert_eq!((code, b["blocked"].clone()), (StatusCode::OK, Value::Null), "{b}");
+    pult_helpdesk::triggers::tick(&core).await.unwrap();
+    assert_eq!(event().await, 0, "срок поставил сценарий");
     sqlx::query("UPDATE scenario_run_steps SET wait_until = now() - interval '1 minute' WHERE id = $1::uuid")
         .bind(r["steps"][8]["id"].as_str().unwrap())
         .execute(&pool)

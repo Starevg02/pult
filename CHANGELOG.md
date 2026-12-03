@@ -14,6 +14,22 @@ automatically.
 
 ### Русский
 
+**Триггеры по событиям AD и сверка доступа** (ADR-0008, этап Р4)
+
+- **«События AD»** (право `directory.manage`, по умолчанию всё выключено): учётка истекла, давно не входили,
+  отключена в AD вручную, а доступ остался. Событие — строка отчёта или заявка со сценарием, где робот ждёт
+  согласования; молча не меняется ничего. Срок продлили или учётку включили, пока заявка ждала, — сценарий
+  прекращается: перед каждым изменением учётка читается из AD заново.
+- Один факт — одно событие. Включение триггера снимает точку отсчёта, неполная синхронизация не разбирается, выше
+  суточного предела — одно предупреждение вместо заявок. Сделанное Pult, служебные и привилегированные учётки — не
+  события.
+- **«Сверка доступа с AD»** — владелец ресурса видит, у кого доступ есть в группе AD, но не выдан через Pult. AD
+  только читается.
+- У шага «Забрать доступ» — «Весь выданный доступ»: согласующий видит список, выданное позже остаётся. Два новых типовых сценария для триггеров, выключены.
+- Миграция `20261212000000_ad_triggers.sql`; после обновления пройдёт одна полная синхронизация с AD. Подробно —
+  `docs/directory.md`.
+- Исправлено: перенос учётки, завершённый повтором после обрыва, виден в отчёте как выполненный и его можно вернуть.
+
 **Типовые сценарии робота** (ADR-0008, этап Р3)
 
 - **Поставляются выключенными** вместе с категориями каталога услуг (тоже выключены), тексты — на языке установки:
@@ -226,6 +242,21 @@ automatically.
 - Миграция `20261211000000_directory_revert`.
 
 ### English
+
+**AD event triggers and access reconciliation** (ADR-0008, stage R4)
+
+- **“AD events”** (`directory.manage` permission, everything is off by default): account expired, no sign-in for a
+  long time, disabled in AD by hand while access remains. An event is a report line or a ticket with a scenario where
+  the robot waits for approval; nothing changes silently. If the account is extended or enabled while the ticket is
+  waiting, the scenario stops: the account is read from AD again before every change.
+- One fact is one event. Enabling a trigger takes a baseline, an incomplete sync is not processed, and above the daily
+  limit there is one warning instead of tickets. Changes made by Pult, service accounts and privileged accounts are
+  not events.
+- **“Access reconciliation with AD”** — the resource owner sees who has access through the AD group that was not
+  granted via Pult. AD is only read.
+- The “Revoke access” step has “All granted access”: the approver sees the list, later grants are kept. Two new built-in scenarios for triggers, disabled.
+- Migration `20261212000000_ad_triggers.sql`; one full AD sync runs after the update. Details: `docs/directory.md`.
+- Fixed: an account move completed by a retry after an interruption is shown as done in the report and can be reverted.
 
 **Shipped robot scenarios** (ADR-0008, stage R3)
 
@@ -447,6 +478,18 @@ automatically.
 - Migration `20261211000000_directory_revert`.
 
 ### 中文
+
+**AD 事件触发器与访问权限核对**（ADR-0008，R4 阶段）
+
+- **“AD 事件”**（权限 `directory.manage`，默认全部关闭）：账户已过期、长期未登录、在 AD 中被手动停用但访问权限仍在。
+  事件要么记入报告，要么创建带场景的工单，由机器人等待审批；不会静默更改任何内容。
+  如果等待期间账户被延期或重新启用，场景会终止：每次更改前都会重新从 AD 读取账户。
+- 一个事实对应一个事件。启用触发器时记录基线，不处理不完整的同步，超过每日上限时只发一条警告而不创建工单。
+  Pult 自身的更改、服务账户和特权账户不算事件。
+- **“与 AD 核对访问权限”**——资源负责人可看到谁通过 AD 组拥有访问权限，但并非通过 Pult 授予。只读取 AD。
+- “收回访问权限”步骤新增“全部已授予的访问权限”：审批人可看到清单，之后授予的权限予以保留。新增两个供触发器使用的内置场景，默认停用。
+- 迁移 `20261212000000_ad_triggers.sql`；更新后会执行一次完整的 AD 同步。详见 `docs/directory.md`。
+- 修复：中断后由重试完成的账户移动，现在在报告中显示为已完成，并且可以撤销。
 
 **预置机器人场景**（ADR-0008，阶段 R3）
 

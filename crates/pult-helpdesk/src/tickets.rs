@@ -388,6 +388,18 @@ pub struct NewTicket {
     /// проверяются, выключенные категория и площадка заменяются пустыми, запрос доступа не открывается —
     /// иначе ответ заявителя или запуск регламента терялся бы из-за правки справочников.
     pub system: bool,
+    /// Заявка триггера по событию AD ([`crate::triggers`]).
+    pub trigger: Option<TriggerStart>,
+}
+
+/// Событие закрывается заявкой, и её сценарий запускается в той же транзакции: вторая заявка по событию не
+/// создастся. Категория сценария может быть выключена (в каталоге услуг её не видно).
+#[derive(Debug, Clone, Copy)]
+pub struct TriggerStart {
+    pub event: Uuid,
+    pub scenario: Uuid,
+    /// Кто создал заявку кнопкой; пусто — сама задача.
+    pub by: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -537,7 +549,7 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
         },
         None => n,
     };
-    let n = if n.system { system_fallbacks(&mut tx, n).await? } else { n };
+    let n = if n.system && n.trigger.is_none() { system_fallbacks(&mut tx, n).await? } else { n };
     let title: String = n.title.trim().chars().take(300).collect();
     if title.is_empty() {
         return Err(ApiError::bad_request("invalid_ticket", "Укажите тему."));
@@ -548,40 +560,43 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
     if assets.len() > crate::objects::MAX_TICKET_ASSETS {
         return Err(ApiError::bad_request("invalid_ticket", "Не больше 10 единиц оборудования."));
     }
-    let (kind, priority, answers, category_code): (String, String, Value, Option<String>) =
-        match (n.category_id, &n.kind) {
-            (Some(id), Some(k)) => {
-                let p: String =
-                    sqlx::query_scalar("SELECT default_priority FROM ticket_categories WHERE id = $1 AND is_active")
-                        .bind(id)
-                        .fetch_optional(&mut *tx)
-                        .await?
-                        .ok_or_else(|| ApiError::bad_request("invalid_ticket", "Категория не найдена."))?;
-                (k.clone(), p, json!({}), None)
-            }
-            (None, Some(k)) => (k.clone(), "normal".into(), json!({}), None),
-            (Some(id), None) => {
-                let row: Option<(String, String, Value, Option<String>)> = sqlx::query_as(
-                "SELECT kind, default_priority, form_schema, code FROM ticket_categories WHERE id = $1 AND is_active",
+    let (kind, priority, answers, category_code): (String, String, Value, Option<String>) = match (
+        n.category_id,
+        &n.kind,
+    ) {
+        (Some(id), Some(k)) => {
+            let p: String =
+                sqlx::query_scalar("SELECT default_priority FROM ticket_categories WHERE id = $1 AND is_active")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| ApiError::bad_request("invalid_ticket", "Категория не найдена."))?;
+            (k.clone(), p, json!({}), None)
+        }
+        (None, Some(k)) => (k.clone(), "normal".into(), json!({}), None),
+        (Some(id), None) => {
+            let row: Option<(String, String, Value, Option<String>)> = sqlx::query_as(
+                "SELECT kind, default_priority, form_schema, code FROM ticket_categories WHERE id = $1 AND (is_active OR $2)",
             )
             .bind(id)
+            .bind(n.trigger.is_some())
             .fetch_optional(&mut *tx)
             .await?;
-                let (k, p, schema, code) =
-                    row.ok_or_else(|| ApiError::bad_request("invalid_ticket", "Категория не найдена."))?;
-                let schema: Vec<FormField> = serde_json::from_value(schema).unwrap_or_default();
-                let a = if n.system {
-                    if n.form_answers.is_object() { n.form_answers.clone() } else { json!({}) }
-                } else {
-                    let a = validate_answers(&schema, &n.form_answers)
-                        .map_err(|m| ApiError::bad_request("invalid_ticket", m))?;
-                    check_people(&mut tx, &schema, &a).await?;
-                    a
-                };
-                (k, p, a, code)
-            }
-            (None, None) => ("incident".into(), "normal".into(), json!({}), None),
-        };
+            let (k, p, schema, code) =
+                row.ok_or_else(|| ApiError::bad_request("invalid_ticket", "Категория не найдена."))?;
+            let schema: Vec<FormField> = serde_json::from_value(schema).unwrap_or_default();
+            let a = if n.system {
+                if n.form_answers.is_object() { n.form_answers.clone() } else { json!({}) }
+            } else {
+                let a = validate_answers(&schema, &n.form_answers)
+                    .map_err(|m| ApiError::bad_request("invalid_ticket", m))?;
+                check_people(&mut tx, &schema, &a).await?;
+                a
+            };
+            (k, p, a, code)
+        }
+        (None, None) => ("incident".into(), "normal".into(), json!({}), None),
+    };
     // «Запрос доступа»: одна заявка — один ресурс из каталога.
     let resource = if category_code.as_deref() == Some(crate::access::CATEGORY) {
         Some(crate::access::check_resource(&mut tx, n.resource_id).await?)
@@ -670,6 +685,9 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
     .bind(device_id)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(tr) = n.trigger {
+        crate::triggers::claim(&mut tx, tr, t.id).await?;
+    }
     attach(&mut tx, t.id, None, &n.files, n.files_owner).await?;
     event(&mut tx, t.id, who.user, "created", Value::Null, json!({"channel": n.channel})).await?;
     match kind.as_str() {
@@ -716,7 +734,13 @@ pub async fn create(core: &Core, who: &Who, n: NewTicket) -> ApiResult<Created> 
     }
     crate::sla::apply(&mut tx, t.id).await?;
     // Сценарий робота шаблона или формы каталога услуг (ADR-0008, Р2) — после назначения исполнителя.
-    crate::scenario::auto_start(&mut tx, &t, n.template_id).await?;
+    match n.trigger {
+        // Отказ сценария — отказ заявки: событие останется строкой отчёта, а не заявкой без действий.
+        Some(tr) => {
+            crate::scenario::start(&mut tx, &t, tr.scenario, "trigger", tr.by, None).await?;
+        }
+        None => crate::scenario::auto_start(&mut tx, &t, n.template_id).await?,
+    }
     let assignee_name = match t.assignee_id {
         Some(u) => user_name(&mut tx, u).await?,
         None => None,

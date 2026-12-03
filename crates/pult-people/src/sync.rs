@@ -343,6 +343,15 @@ async fn release_login(
     Ok(())
 }
 
+/// Время AD (`20260101120000.0Z`, UTC).
+fn generalized_time(s: &str) -> Option<time::OffsetDateTime> {
+    let n = |from: usize, to: usize| s.get(from..to).and_then(|v| v.parse::<u16>().ok());
+    let small = |from: usize, to: usize| n(from, to).and_then(|v| u8::try_from(v).ok());
+    let month = time::Month::try_from(small(4, 6)?).ok()?;
+    let date = time::Date::from_calendar_date(i32::from(n(0, 4)?), month, small(6, 8)?).ok()?;
+    Some(date.with_hms(small(8, 10)?, small(10, 12)?, small(12, 14)?).ok()?.assume_utc())
+}
+
 /// Учётка в `ad_accounts`. Возвращает id, была ли она активна до этого и новая ли она.
 pub async fn upsert(
     tx: &mut Transaction<'_, Postgres>,
@@ -359,14 +368,24 @@ pub async fn upsert(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO ad_accounts (domain_id, object_guid, sam_account_name, upn, display_name, given_name, sn, mail, title,
                                   department, telephone_number, mobile, dn, user_account_control, is_enabled, is_missing,
-                                  usn_changed, when_changed, synced_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false, $16, $17, now())
+                                  usn_changed, when_changed, synced_at, account_expires_at, last_logon, ad_created_at,
+                                  is_protected, facts_at, enabled_seen_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false, $16, $17, now(), $18, $19, $20,
+                 $21, now(), CASE WHEN $15 THEN now() END)
          ON CONFLICT (object_guid) DO UPDATE SET
              sam_account_name = EXCLUDED.sam_account_name, upn = EXCLUDED.upn, display_name = EXCLUDED.display_name,
              given_name = EXCLUDED.given_name, sn = EXCLUDED.sn, mail = EXCLUDED.mail, title = EXCLUDED.title,
              department = EXCLUDED.department, telephone_number = EXCLUDED.telephone_number, mobile = EXCLUDED.mobile,
              dn = EXCLUDED.dn, user_account_control = EXCLUDED.user_account_control, is_enabled = EXCLUDED.is_enabled,
-             is_missing = false, usn_changed = EXCLUDED.usn_changed, when_changed = EXCLUDED.when_changed, synced_at = now()
+             is_missing = false, usn_changed = EXCLUDED.usn_changed, when_changed = EXCLUDED.when_changed, synced_at = now(),
+             account_expires_at = EXCLUDED.account_expires_at,
+             last_logon = greatest(ad_accounts.last_logon, EXCLUDED.last_logon),
+             ad_created_at = EXCLUDED.ad_created_at, is_protected = EXCLUDED.is_protected, facts_at = now(),
+             enabled_seen_at = coalesce(EXCLUDED.enabled_seen_at, ad_accounts.enabled_seen_at),
+             enabled_at = CASE WHEN EXCLUDED.is_enabled AND (ad_accounts.is_missing OR NOT ad_accounts.is_enabled)
+                               THEN now() ELSE ad_accounts.enabled_at END,
+             disabled_at = CASE WHEN EXCLUDED.is_enabled THEN NULL WHEN ad_accounts.is_enabled THEN now()
+                                ELSE ad_accounts.disabled_at END
          RETURNING id",
     )
     .bind(domain_id)
@@ -386,6 +405,10 @@ pub async fn upsert(
     .bind(a.is_enabled)
     .bind(i64::try_from(a.usn_changed).unwrap_or(i64::MAX))
     .bind(&a.when_changed)
+    .bind(a.account_expires.and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok()))
+    .bind(a.last_logon.and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok()))
+    .bind(a.when_created.as_deref().and_then(generalized_time))
+    .bind(a.protected)
     .fetch_one(&mut **tx)
     .await?;
     Ok(match prev {
@@ -794,7 +817,14 @@ pub async fn grant_role_to_group_once(
 
 #[cfg(test)]
 mod tests {
-    use super::mass_disable;
+    use super::{generalized_time, mass_disable};
+
+    #[test]
+    fn ad_time() {
+        assert_eq!(generalized_time("20260101000000.0Z").map(|t| t.unix_timestamp()), Some(1_767_225_600));
+        assert_eq!(generalized_time("20261301000000.0Z"), None);
+        assert_eq!(generalized_time("2026"), None);
+    }
 
     #[test]
     fn mass_disable_threshold() {

@@ -24,6 +24,7 @@ pub mod objects;
 pub mod pc_inventory;
 pub mod printers;
 pub mod public;
+pub mod reconcile;
 pub mod reports;
 pub mod robot;
 pub mod rules;
@@ -35,6 +36,7 @@ pub mod sla;
 pub mod starter;
 pub mod templates;
 pub mod tickets;
+pub mod triggers;
 pub mod vault;
 
 use pult_core::Permission;

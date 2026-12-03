@@ -1465,6 +1465,7 @@ async fn run_checklist_item(
 /// комментарий в ленте, запрос доступа «выдан»/«забран», пункт чек-листа выполнен. Итог пишется ровно один раз
 /// (`reported_at`): если задача упала после записи в AD, повтор допишет итог, но не продублирует его.
 pub async fn run_operation(core: &Core, op: Uuid, last_attempt: bool) -> ApiResult<Value> {
+    crate::triggers::guard_operation(core, op, last_attempt).await?;
     let f = ops::execute(core, op, last_attempt).await?;
     follow_up(core, &f.view).await?;
     serde_json::to_value(&f.view).map_err(ApiError::internal)

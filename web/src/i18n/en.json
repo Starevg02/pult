@@ -265,6 +265,7 @@
     "empty": "No notifications.",
     "unread": "Unread",
     "markRead": "Mark read",
+    "count": "New: {{n}}",
     "kind": {
       "ad": {
         "sync_failed": "AD synchronisation failed"
@@ -304,7 +305,10 @@
         "access_failed": "The robot could not grant or revoke access",
         "scenario": "Robot scenario on a ticket",
         "scenario_approval": "A scenario step awaits approval",
-        "scenario_published": "A scenario with AD or access steps was published"
+        "scenario_published": "A scenario with AD or access steps was published",
+        "ad_events": "New AD events",
+        "ad_events_held": "Too many AD events: tickets were not created",
+        "access_reconcile": "AD has access that was not granted via Pult"
       },
       "system": {
         "backup_failed": "Backup failed"
@@ -359,7 +363,8 @@
       "extensions": "Extensions",
       "accessRobot": "Access robot",
       "printers": "Printers and groups",
-      "scenarios": "Robot scenarios"
+      "scenarios": "Robot scenarios",
+      "adTriggers": "AD events"
     },
     "ad": {
       "title": "Active Directory: sync",
@@ -676,7 +681,8 @@
       "integrations": "API tokens and webhooks for external systems.",
       "accessRobot": "Automatic granting after approval, stop button, hourly limit, recent actions.",
       "printers": "Printers from Assets: queues, PRN-… groups, AD check, export.",
-      "scenarios": "Robot steps on a ticket: AD accounts, access, approvals, checklist; started by template, form or rule."
+      "scenarios": "Robot steps on a ticket: AD accounts, access, approvals, checklist; started by template, form or rule.",
+      "adTriggers": "Account expired, unused or disabled by hand: a report line or a ticket with approval. Access reconciliation with AD."
     },
     "directory": {
       "title": "Active Directory: changes",
@@ -2977,7 +2983,8 @@
       "office": "Room (in AD)",
       "old_profile": "Previous profile",
       "until": "Access until",
-      "room": "Room"
+      "room": "Room",
+      "all": "All granted access"
     },
     "choice": {
       "manager": "manager",
@@ -3060,7 +3067,8 @@
       "manual": "manually",
       "template": "by template",
       "form": "by catalog form",
-      "rule": "by rule"
+      "rule": "by rule",
+      "trigger": "by a trigger"
     },
     "passwordExpired": "The password has expired — reset it manually.",
     "targetHint": "AD and access steps whose person or values come from the form or the ticket need an earlier “Approval” step (second engineer or a manager set as a value): otherwise the requester would choose whose account to change. Without approval you can only grant access to the requester — the resource owner still approves it, and the robot grants right after that even if automatic granting is off. Recipients, approvers and notification text are values only.",
@@ -3117,5 +3125,97 @@
       "rejected": "Rejected",
       "pending": "Queued or running"
     }
+  },
+  "adTriggers": {
+    "intro": "Pult checks accounts after every sync. Nothing changes silently: an event is a report line or a ticket where the robot waits for approval.",
+    "paused": "Paused",
+    "blocked": {
+      "no_domain": "The AD domain is not configured.",
+      "sync_failed": "The last AD sync failed — events will be processed after a successful one.",
+      "sync_partial": "New details have not been read for all accounts yet — events will be processed after a full sync.",
+      "sync_stale": "There has been no AD sync for over an hour."
+    },
+    "heldBadge": "Awaiting a decision: {{n}}",
+    "heldHint": "There are more events than the daily limit. Check that this is not a failure in AD and decide on each one.",
+    "kind": {
+      "expired": "Account expired",
+      "inactive": "No sign-in for a long time",
+      "disabled": "Disabled in AD by hand",
+      "missing": "Missing from the AD selection"
+    },
+    "kindHint": {
+      "expired": "The account has expired but is not disabled.",
+      "inactive": "An enabled account nobody uses.",
+      "disabled": "The account was disabled outside Pult, but access granted via Pult remains. Accounts missing from the AD selection are listed separately, in the report only."
+    },
+    "mode": {
+      "off": "Off",
+      "report": "Report only",
+      "ticket": "Ticket with approval"
+    },
+    "scenario": "Ticket scenario",
+    "scenarioHint": "It must have an approval before the AD steps. Save and enable the built-in scenarios first.",
+    "inactiveDays": "No sign-in, days",
+    "inactiveDaysHint": "AD stores the sign-in date to within 14 days — these are added to the threshold.",
+    "maxPerDay": "Maximum tickets per day",
+    "maxPerDayHint": "With more events, no tickets are created and administrators get a single warning.",
+    "reconcile": "Reconcile access with AD",
+    "reconcileHint": "The resource owner sees who has access in AD that was not granted via Pult. AD is only read.",
+    "reconcileDays": "Every how many days",
+    "events": "Events found",
+    "event": "Event",
+    "anyKind": "All events",
+    "anyStatus": "All except history",
+    "statusLabel": "Status",
+    "status": {
+      "new": "Creating a ticket",
+      "report": "Report",
+      "held": "Awaiting a decision",
+      "ticket": "Ticket",
+      "dismissed": "Reviewed",
+      "baseline": "Before enabling"
+    },
+    "empty": "No events.",
+    "detected": "Found",
+    "account": "Account",
+    "noPerson": "Not in the directory",
+    "since": {
+      "expired": "expiry: {{date}}",
+      "inactive": "last sign-in: {{date}}",
+      "disabled": "disabled: {{date}}"
+    },
+    "sinceUnknown": {
+      "expired": "expiry date unknown",
+      "inactive": "never signed in",
+      "disabled": "date disabled unknown",
+      "missing": "deleted or excluded by the filter; date unknown"
+    },
+    "gone": "No longer true since {{date}}",
+    "createTicket": "Create a ticket",
+    "dismiss": "Reviewed",
+    "dismissAll": "Dismiss all: {{n}}",
+    "dismissAllConfirm": "Mark events matching the current filter as dismissed: {{n}}? No tickets are created."
+  },
+  "reconcile": {
+    "title": "Access reconciliation with AD",
+    "linkCount": "Access not via Pult: {{n}}",
+    "intro": "Who has access to a resource through its AD group that was not granted via Pult. Only direct group members count: nested groups are not expanded, and an account's primary group is not visible.",
+    "empty": "Nothing to reconcile.",
+    "extra": "Not via Pult: {{n}}",
+    "clean": "No differences",
+    "never": "Not checked yet",
+    "unchecked": "Not checked",
+    "check": "Check now",
+    "reason": {
+      "unavailable": "Not checked: the domain is unreachable.",
+      "not_found": "Not checked: the group does not exist in AD.",
+      "privileged": "Not checked: the group is privileged.",
+      "too_many": "Not checked: the group has too many members.",
+      "error": "Not checked: AD did not return the group members."
+    },
+    "stale": "Below is the last successful check.",
+    "disabled": "disabled",
+    "since": "noticed {{date}}",
+    "others": "Other members not found among employee accounts (nested groups, computers, other accounts): {{n}}."
   }
 }

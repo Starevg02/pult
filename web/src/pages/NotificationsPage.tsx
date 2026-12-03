@@ -19,6 +19,14 @@ type ChatPayload = { chat?: string; title?: string | null };
 type WallPayload = { wall?: string; title?: string };
 // Уведомление с текстом (отчёт об увольнении руководителю): заголовок и многострочный текст.
 type TextPayload = { title?: string; text?: string };
+// Сводные уведомления: сколько нового и где смотреть.
+type CountPayload = { count?: number };
+const COUNT_LINK = {
+  "helpdesk.ad_events": "/admin/ad-triggers",
+  "helpdesk.ad_events_held": "/admin/ad-triggers",
+  "helpdesk.access_reconcile": "/access/reconciliation",
+} as const;
+const countLink = (kind: string) => (kind in COUNT_LINK ? COUNT_LINK[kind as keyof typeof COUNT_LINK] : null);
 
 export function NotificationsPage() {
   const { t, i18n } = useTranslation();
@@ -46,6 +54,7 @@ export function NotificationsPage() {
             {q.data.items.map((n) => {
               // Переход по уведомлению — значит, его прочитали.
               const opened = n.read_at ? undefined : () => read.mutate([n.id]);
+              const list = countLink(n.kind);
               return (
               <li key={n.id} className="flex items-start gap-3 px-4 py-3 text-sm">
                 {!n.read_at && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" aria-label={t("notifications.unread")} />}
@@ -55,6 +64,10 @@ export function NotificationsPage() {
                     <TicketLink number={(n.payload as unknown as Required<TicketPayload>).number} className="truncate text-xs text-accent" onClick={opened}>
                       #{(n.payload as unknown as TicketPayload).number} {(n.payload as unknown as TicketPayload).title}
                     </TicketLink>
+                  ) : list ? (
+                    <Link to={list} className="block truncate text-xs text-accent" onClick={opened}>
+                      {t("notifications.count", { n: (n.payload as unknown as CountPayload).count ?? 0 })}
+                    </Link>
                   ) : typeof (n.payload as unknown as ChatPayload).chat === "string" ? (
                     <Link to="/chats/$id" params={{ id: String((n.payload as unknown as ChatPayload).chat) }} className="block truncate text-xs text-accent" onClick={opened}>
                       {(n.payload as unknown as ChatPayload).title ?? ""}

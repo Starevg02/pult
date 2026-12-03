@@ -2,11 +2,12 @@
 import type { Me, Modules } from "../../api/client";
 import { can } from "../../session";
 
-type AdminItem = { to: string; key: string; perm: string; module?: keyof Modules };
+/** `also` — другое разрешение, с которым раздел тоже открывается (только смотреть). */
+type AdminItem = { to: string; key: string; perm: string; also?: string; module?: keyof Modules };
 
 /** Разделы группы, доступные пользователю при включённых модулях. */
 export function visibleItems(items: readonly AdminItem[], me: Me | undefined, modules: Modules | undefined): AdminItem[] {
-  return items.filter((i) => can(me, i.perm) && (!i.module || (modules?.[i.module] ?? true)));
+  return items.filter((i) => (can(me, i.perm) || (!!i.also && can(me, i.also))) && (!i.module || (modules?.[i.module] ?? true)));
 }
 
 export const adminGroups = [
@@ -23,6 +24,7 @@ export const adminGroups = [
       { to: "/admin/access-resources", key: "accessResources", perm: "helpdesk.access.resources", module: "helpdesk" },
       { to: "/admin/access-robot", key: "accessRobot", perm: "helpdesk.access.resources", module: "helpdesk" },
       { to: "/admin/scenarios", key: "scenarios", perm: "helpdesk.scenario.manage", module: "helpdesk" },
+      { to: "/admin/ad-triggers", key: "adTriggers", perm: "directory.manage", also: "directory.report", module: "helpdesk" },
       { to: "/admin/printers", key: "printers", perm: "helpdesk.assets.manage", module: "helpdesk" },
     ],
   },

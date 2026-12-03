@@ -95,6 +95,8 @@ where
             .merge(crate::access::routes())
             .merge(crate::access_import::routes())
             .merge(crate::scenario::routes())
+            .merge(crate::triggers::routes())
+            .merge(crate::reconcile::routes())
             .merge(crate::printers::routes())
             .merge(crate::vault::routes())
             .merge(crate::assist::routes())

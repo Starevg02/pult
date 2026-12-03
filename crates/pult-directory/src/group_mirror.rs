@@ -10,7 +10,8 @@ use crate::{
     perm,
     zones::DirectorySettings,
 };
-use pult_ad::{AdError, DcPool, GroupState, dn::key as dn_key};
+pub use pult_ad::dn::key as dn_key;
+use pult_ad::{AdError, DcPool, GroupState};
 use pult_core::{ApiError, ApiResult, Core, CurrentUser, settings};
 use pult_people::domain;
 use serde::{Deserialize, Serialize};
@@ -174,6 +175,38 @@ pub(crate) async fn zone_groups(db: &sqlx::PgPool, s: &DirectorySettings) -> Res
             .fetch_all(db)
             .await?;
     Ok(dns.into_iter().filter(|d| s.in_group_ou(d)).collect())
+}
+
+/// Прямые участники группы: для сверки доступа.
+pub enum Membership {
+    Direct(Vec<String>),
+    /// Не прочитано: `unavailable` (нет связи с доменом), `not_found`, `privileged`, `too_many`, `error`.
+    Unchecked(&'static str),
+}
+
+/// Чтение групп без человека (фоновая задача): любая группа, только чтение.
+pub struct GroupReader(DcPool);
+
+impl GroupReader {
+    pub async fn new(core: &Core) -> ApiResult<Self> {
+        let Some(dom) = domain::current(&core.db).await? else {
+            return Err(ApiError::bad_request("ad_not_configured", "Домен AD не настроен."));
+        };
+        DcPool::new(dom.to_config(core)?).map(Self).map_err(ApiError::internal)
+    }
+
+    pub async fn members(&self, dn: &str) -> Membership {
+        match self.0.group_state(dn, Some(MEMBERS_LIMIT)).await {
+            Ok(None) => Membership::Unchecked("not_found"),
+            Ok(Some(g)) if g.privileged => Membership::Unchecked("privileged"),
+            Ok(Some(g)) if !g.members_read => Membership::Unchecked("too_many"),
+            Ok(Some(g)) => Membership::Direct(g.members),
+            Err(e) => {
+                tracing::warn!(group = dn, error = %e, "участники группы не прочитаны");
+                Membership::Unchecked(if matches!(e, AdError::Unavailable(_)) { "unavailable" } else { "error" })
+            }
+        }
+    }
 }
 
 /// Пул контроллеров с учёткой чтения и домен.
@@ -521,12 +554,11 @@ pub async fn members(core: &Core, who: &CurrentUser, q: &MembersQuery) -> ApiRes
     if !s.group_allowed(dn) {
         return Ok(empty);
     }
-    let Some(group): Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM ad_groups WHERE dn_key = $1 AND NOT is_missing AND NOT privileged LIMIT 1",
-    )
-    .bind(dn_key(dn))
-    .fetch_optional(&core.db)
-    .await?
+    let Some(group): Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM ad_groups WHERE dn_key = $1 AND NOT is_missing AND NOT privileged LIMIT 1")
+            .bind(dn_key(dn))
+            .fetch_optional(&core.db)
+            .await?
     else {
         return Ok(empty);
     };

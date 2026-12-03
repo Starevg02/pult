@@ -405,12 +405,14 @@ pub(crate) fn plan(o: &Orig, account: Option<Uuid>, s: &DirectorySettings, acces
         }
         Kind::Move => {
             let m = params.move_to.clone().unwrap_or_default();
-            if m.from_dn.is_empty() {
+            // Откуда перенос начался на самом деле; у прежних операций — DN при запросе.
+            let from = if m.started_from.is_empty() { &m.from_dn } else { &m.started_from };
+            if from.is_empty() {
                 return Err(nothing("Перенос не дошёл до AD — возвращать нечего."));
             }
-            let back_ou = parent_of(&m.from_dn);
+            let back_ou = parent_of(from);
             // Возврат из архива откатывается переносом обратно в архивную OU.
-            let to_archive = s.in_archive(&m.from_dn);
+            let to_archive = s.in_archive(from);
             Plan {
                 reverse: Reverse::Account {
                     kind: Kind::Move,

@@ -9,6 +9,7 @@ import { formatDate } from "../../format";
 import { Badge, Button, Card, Dialog, Empty, ErrorBox, Field, Input, PageHeader, Spinner } from "../../ui";
 import { accessTone, groupName, KIND_KEY, localDay, todayLocal, untilIso } from "../helpdesk/directoryUtil";
 import { Delivery, StepActions } from "./Delivery";
+import { ReconciliationLink } from "./ReconciliationPage";
 import { dyn } from "../helpdesk/helpdeskUtil";
 import { TicketLink } from "../helpdesk/parts";
 import { ChangeApprovals } from "../helpdesk/ItilPages";
@@ -152,6 +153,7 @@ export function MyAccessPage() {
   return (
     <div className="mx-auto max-w-5xl">
       <PageHeader title={t("access.mine")}>
+        <ReconciliationLink />
         <Link to="/tickets/new">
           <Button variant="primary">{t("access.request")}</Button>
         </Link>
@@ -181,7 +183,9 @@ export function ApprovalsPage() {
   const steps = useScenarioApprovals();
   return (
     <div className="mx-auto max-w-5xl space-y-4">
-      <PageHeader title={t("access.approvals")} />
+      <PageHeader title={t("access.approvals")}>
+        <ReconciliationLink />
+      </PageHeader>
       {q.error && <ErrorBox error={q.error} onRetry={() => void q.refetch()} />}
       {q.isPending && <Spinner />}
       {q.data && pending.length === 0 && changes.data?.every((c) => c.status !== "pending") && !accounts.data?.length && !steps.data?.length && <Empty>{t("access.approvalsEmpty")}</Empty>}

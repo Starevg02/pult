@@ -350,6 +350,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/directory/triggers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Триггеры AD: настройки, подходящие сценарии, состояние. */
+        get: operations["get_triggers"];
+        /** Сохранить настройки триггеров и сверки доступа. */
+        put: operations["put_triggers"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/directory/triggers/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** События AD, найденные триггерами: сначала ждущие решения, затем новые сверху. */
+        get: operations["list_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/directory/triggers/events/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Разобрать все события фильтра без заявок. Найденное после `as_of` остаётся. */
+        post: operations["dismiss_events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/directory/triggers/events/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Разобрано без заявки. */
+        post: operations["dismiss_event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/directory/triggers/events/{id}/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Создать заявку по событию вручную: сценарий триггера, шаги — после согласования другим человеком. */
+        post: operations["event_ticket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/engineers/candidates": {
         parameters: {
             query?: never;
@@ -2956,6 +3042,40 @@ export interface paths {
         get: operations["owned_access"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/access/reconciliation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Сверка доступа: владельцу — его ресурсы, ведущему каталог ресурсов — все. */
+        get: operations["reconciliation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/helpdesk/access/reconciliation/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Проверить ресурс сейчас (AD только читается). */
+        post: operations["check_resource"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8000,6 +8120,17 @@ export interface components {
             os_version?: string | null;
             serial_number?: string | null;
         };
+        /** @description «Разобрать все»: фильтр списка и время, когда его прочитали. */
+        DismissInput: {
+            /** Format: date-time */
+            as_of: string;
+            kind?: string | null;
+            status?: string | null;
+        };
+        Dismissed: {
+            /** Format: int64 */
+            count: number;
+        };
         /** @description Изменение домена в админке. Пароль и сертификат: не переданы — прежние. */
         DomainInput: {
             base_dn: string;
@@ -8126,6 +8257,11 @@ export interface components {
             error: string;
             /** @description Текст для пользователя. */
             message: string;
+        };
+        /** @description Номер созданной заявки. */
+        EventTicket: {
+            /** Format: int64 */
+            number: number;
         };
         /** @description Helper предъявляет одноразовый токен из ссылки `pult://connect?t=…`. */
         ExchangeRequest: {
@@ -9835,6 +9971,40 @@ export interface components {
             /** @description Создано заявок. */
             tickets: number;
         };
+        /** @description У кого доступ есть в AD, но не выдан через Pult. */
+        ReconcileItem: {
+            department?: string | null;
+            /** @description Учётка включена. */
+            enabled: boolean;
+            /** Format: date-time */
+            first_seen_at: string;
+            login: string;
+            /** Format: uuid */
+            person_id?: string | null;
+            person_name?: string | null;
+        };
+        Reconciliation: {
+            /**
+             * Format: date-time
+             * @description Последняя удачная проверка: список — на это время.
+             */
+            checked_at?: string | null;
+            items: components["schemas"]["ReconcileItem"][];
+            other_names: string[];
+            /**
+             * Format: int32
+             * @description Участники группы — не учётки справочника (вложенные группы, компьютеры): их состав не раскрыт.
+             */
+            others: number;
+            owner_name?: string | null;
+            /** @description Почему не проверено: `unavailable`, `not_found`, `privileged`, `too_many`, `error`. */
+            reason?: string | null;
+            /** Format: uuid */
+            resource_id: string;
+            resource_name: string;
+            /** @description `ok`, `unchecked` (группу не удалось прочитать) или `never` (ещё не проверяли). */
+            status: string;
+        };
         /**
          * @description Полная замена своих полей: у проблемы — причина, обходное решение, «известная ошибка»;
          *     у изменения — риск, план, откат и окно работ.
@@ -11221,6 +11391,130 @@ export interface components {
             /** @description `l1` или `l2`. */
             line: string;
         };
+        TriggerEvent: {
+            decided_by_name?: string | null;
+            /** Format: date-time */
+            detected_at: string;
+            /** @description Почему вместо заявки — строка отчёта. */
+            error?: string | null;
+            /**
+             * Format: date-time
+             * @description Факта больше нет.
+             */
+            gone_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description `expired`, `inactive`, `disabled`, `missing`. */
+            kind: string;
+            login: string;
+            /** Format: uuid */
+            person_id?: string | null;
+            person_name?: string | null;
+            /**
+             * Format: date-time
+             * @description Срок учётки, последний вход или отключение; пусто — неизвестно (у «не входили» — входов не было).
+             */
+            since?: string | null;
+            /** @description `baseline`, `new`, `report`, `held`, `ticket`, `dismissed`. */
+            status: string;
+            /** Format: int64 */
+            ticket_number?: number | null;
+        };
+        /** @description Страница событий. */
+        TriggerEvents: {
+            /**
+             * Format: date-time
+             * @description Время чтения: «Разобрать все» закроет только события не новее.
+             */
+            as_of: string;
+            items: components["schemas"]["TriggerEvent"][];
+            /**
+             * Format: int64
+             * @description Из них ждут решения (`report`, `held`).
+             */
+            open: number;
+            /**
+             * Format: int64
+             * @description Всего по фильтру.
+             */
+            total: number;
+        };
+        /** @enum {string} */
+        TriggerMode: "off" | "report" | "ticket";
+        TriggerRule: {
+            mode?: components["schemas"]["TriggerMode"];
+            /**
+             * Format: uuid
+             * @description Сценарий заявки: перед шагами AD — согласование, в форме его категории — поле «Сотрудник».
+             */
+            scenario_id?: string | null;
+        };
+        /** @description Сценарий для триггера. */
+        TriggerScenario: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @description Почему не подходит; пусто — подходит. */
+            problem?: string | null;
+        };
+        TriggerSettings: {
+            /**
+             * @description Отключён в AD вручную, а доступ, выданный через Pult, остался.
+             * @default {
+             *       "mode": "off",
+             *       "scenario_id": null
+             *     }
+             */
+            disabled: components["schemas"]["TriggerRule"];
+            /**
+             * @description Учётка истекла, но не отключена.
+             * @default {
+             *       "mode": "off",
+             *       "scenario_id": null
+             *     }
+             */
+            expired: components["schemas"]["TriggerRule"];
+            /**
+             * @description Не входили `inactive_days` дней.
+             * @default {
+             *       "mode": "off",
+             *       "scenario_id": null
+             *     }
+             */
+            inactive: components["schemas"]["TriggerRule"];
+            /**
+             * Format: int32
+             * @default 90
+             */
+            inactive_days: number;
+            /**
+             * Format: int64
+             * @description Больше заявок за сутки — вместо них одно предупреждение.
+             * @default 10
+             */
+            max_per_day: number;
+            /**
+             * @description Сверка: у кого доступ есть в AD, но не выдан через Pult ([`crate::reconcile`]).
+             * @default false
+             */
+            reconcile: boolean;
+            /**
+             * Format: int32
+             * @default 7
+             */
+            reconcile_days: number;
+        };
+        TriggerStatus: {
+            /** @description Почему события сейчас не разбираются: `no_domain`, `sync_failed`, `sync_partial`, `sync_stale`. */
+            blocked?: string | null;
+            /**
+             * Format: int64
+             * @description Ждут решения: сработала защита от лавины.
+             */
+            held: number;
+            scenarios: components["schemas"]["TriggerScenario"][];
+            settings: components["schemas"]["TriggerSettings"];
+        };
         /**
          * @description Тип параметра.
          * @enum {string}
@@ -12081,6 +12375,138 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_triggers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerStatus"];
+                };
+            };
+        };
+    };
+    put_triggers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TriggerSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerStatus"];
+                };
+            };
+        };
+    };
+    list_events: {
+        parameters: {
+            query?: {
+                /** @description `expired`, `inactive`, `disabled`, `missing`. */
+                kind?: string | null;
+                /** @description `report`, `held`, `ticket`, `dismissed`, `baseline`; пусто — все, кроме `baseline`. */
+                status?: string | null;
+                /** @description По умолчанию 100, не больше 500. */
+                limit?: number | null;
+                offset?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriggerEvents"];
+                };
+            };
+        };
+    };
+    dismiss_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DismissInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dismissed"];
+                };
+            };
+        };
+    };
+    dismiss_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    event_ticket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventTicket"];
+                };
             };
         };
     };
@@ -16757,6 +17183,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccessRequestView"][];
+                };
+            };
+        };
+    };
+    reconciliation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reconciliation"][];
+                };
+            };
+        };
+    };
+    check_resource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reconciliation"];
                 };
             };
         };

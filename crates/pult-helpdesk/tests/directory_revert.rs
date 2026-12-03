@@ -568,6 +568,22 @@ async fn acceptance() {
     // --- Перенос → обратно ---
     let mv = run(&mut eng1, "user.move", &kozlov_p, json!({"to_ou": new_ou}), key()).await;
     assert_eq!(mv["status"], "done", "{mv}");
+    // Обрыв между переносом в AD и записью итога: повтор видит учётку на месте, но перенос — его, и он обратим.
+    sqlx::query(
+        "UPDATE directory_operations SET status = 'running', started_at = now() - interval '1 hour', finished_at = NULL,
+                changed = NULL, before = NULL, after = NULL WHERE id = $1::uuid",
+    )
+    .bind(id(&mv))
+    .execute(&pool)
+    .await
+    .unwrap();
+    pult_helpdesk::access::run_operation(&core, id(&mv).parse().unwrap(), false).await.unwrap();
+    let mv = get(&mut eng1, &mv).await;
+    assert_eq!(
+        (mv["status"].as_str(), mv["changed"].as_bool(), mv["revertible"].as_bool()),
+        (Some("done"), Some(true), Some(true)),
+        "{mv}"
+    );
     let (uri, b) = revert(&mv, key());
     let (code, r) = eng1.post(&uri, b).await;
     assert_eq!((code, r["operation"]["kind"].as_str()), (StatusCode::OK, Some("user.move")), "{r}");

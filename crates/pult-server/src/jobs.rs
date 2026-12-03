@@ -264,6 +264,30 @@ pub fn registry(api: &ApiState) -> Result<Registry, RegistryError> {
         }
     })?;
     let st = api.clone();
+    r.handle(helpdesk_jobs::TRIGGERS, move |_| {
+        let st = st.clone();
+        async move {
+            if !helpdesk_on(&st.core).await {
+                return Ok(());
+            }
+            let n = pult_helpdesk::triggers::tick(&st.core).await?;
+            if n > 0 {
+                tracing::info!(count = n, "триггеры AD: новые события");
+            }
+            Ok(())
+        }
+    })?;
+    let st = api.clone();
+    r.handle(helpdesk_jobs::RECONCILE, move |_| {
+        let st = st.clone();
+        async move {
+            if helpdesk_on(&st.core).await {
+                pult_helpdesk::reconcile::tick(&st.core).await?;
+            }
+            Ok(())
+        }
+    })?;
+    let st = api.clone();
     r.handle(helpdesk_jobs::ACCESS_WEBHOOK, move |job| {
         let st = st.clone();
         async move {
@@ -390,8 +414,10 @@ mod tests {
                 "audit.verify",
                 "chat.blocked_sweep",
                 "directory.operation",
+                "helpdesk.access_reconcile",
                 "helpdesk.access_robot",
                 "helpdesk.access_webhook",
+                "helpdesk.ad_triggers",
                 "helpdesk.auto_close",
                 "helpdesk.files_gc",
                 "helpdesk.netbox_sync",
@@ -414,6 +440,6 @@ mod tests {
         assert!(s.contains(&(PRUNE.to_string(), PRUNE_SCHEDULE.to_string())));
         assert!(s.contains(&("ad.sync.incremental".to_string(), "*/5 * * * *".to_string())));
         // Вебхук — по событию, без расписания.
-        assert_eq!(s.len(), 21, "у каждой периодической задачи — расписание");
+        assert_eq!(s.len(), 23, "у каждой периодической задачи — расписание");
     }
 }

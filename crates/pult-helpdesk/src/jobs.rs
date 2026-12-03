@@ -13,8 +13,10 @@ pub const RECURRING: &str = "helpdesk.recurring";
 pub const WEEKLY_REPORT: &str = "helpdesk.weekly_report";
 pub use crate::integrations::WEBHOOK_JOB as WEBHOOK;
 pub use crate::inventory::SYNC_JOB as NETBOX;
+pub use crate::reconcile::JOB as RECONCILE;
 pub use crate::robot::{JOB as ACCESS_ROBOT, WEBHOOK_JOB as ACCESS_WEBHOOK};
 pub use crate::scenario::{JOB as SCENARIO, STEP_JOB as SCENARIO_STEP};
+pub use crate::triggers::JOB as TRIGGERS;
 
 pub fn definitions() -> Vec<JobDefinition> {
     vec![
@@ -33,6 +35,9 @@ pub fn definitions() -> Vec<JobDefinition> {
         // Сценарии: ожидания и очередь шагов; каждый шаг — своя задача.
         JobDefinition { name: SCENARIO, schedule: Some("* * * * *") },
         JobDefinition { name: SCENARIO_STEP, schedule: None },
+        // События AD — после очередной синхронизации (она раз в 5 минут); сверка доступа — ночью.
+        JobDefinition { name: TRIGGERS, schedule: Some("7-59/15 * * * *") },
+        JobDefinition { name: RECONCILE, schedule: Some("37 4 * * *") },
     ]
 }
 

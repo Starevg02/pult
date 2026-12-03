@@ -9,7 +9,7 @@ import { useAdReportAllowed } from "./pages/helpdesk/directoryUtil";
 import { AssetTypesAdminPage, AutomationAdminPage, IntegrationsPage, SlaAdminPage, TemplatesAdminPage } from "./pages/admin/ServicePages";
 import { Layout, ModuleGate, NotFound, PageCrash, PermGate } from "./layout";
 import { adminGroups } from "./pages/admin/adminMenu";
-import type { ModuleKey } from "./session";
+import { can, useMe, type ModuleKey } from "./session";
 import { AdPage } from "./pages/admin/AdPage";
 import { AdminHomePage } from "./pages/admin/AdminHomePage";
 import { HelpdeskAdminPage } from "./pages/admin/HelpdeskAdminPage";
@@ -35,10 +35,12 @@ import { ProfilePage } from "./pages/ProfilePage";
 import { UserPage } from "./pages/people/UserPage";
 import { FeedPage } from "./pages/people/FeedPage";
 import { ApprovalsPage, MyAccessPage } from "./pages/access/AccessPages";
+import { ReconciliationPage } from "./pages/access/ReconciliationPage";
 import { DirectoryAdminPage } from "./pages/admin/DirectoryPages";
 import { GroupsPage } from "./pages/directory/GroupsPage";
 import { AccessResourcesPage, AccessRobotPage, PrintersPage } from "./pages/admin/AccessAdminPages";
 import { ScenariosAdminPage } from "./pages/admin/ScenariosPage";
+import { AdTriggersPage } from "./pages/admin/AdTriggersPage";
 import { ComputersPage, DevicePage } from "./pages/remote/RemotePages";
 import { RemoteAdminPage } from "./pages/admin/RemoteAdminPage";
 
@@ -46,6 +48,8 @@ const rootRoute = createRootRoute({ component: Layout, notFoundComponent: NotFou
 // Нужное разрешение по пути: разделы настроек — из меню настроек, остальное — здесь.
 const PERMS: Record<string, string> = {
   ...Object.fromEntries(adminGroups.flatMap((g) => g.items.map((i) => [i.to, i.perm]))),
+  // Смотреть события может и `directory.report` — проверяет `adEvents`.
+  "/admin/ad-triggers": "",
   "/desk": "helpdesk.ticket.work",
   "/problems": "helpdesk.ticket.work",
   "/changes": "helpdesk.ticket.work",
@@ -82,6 +86,13 @@ const only = (module: ModuleKey, Page: () => React.ReactNode) =>
 const adReport = (Page: () => React.ReactNode) =>
   function AdReport() {
     return useAdReportAllowed() ? <Page /> : <NotFound />;
+  };
+
+/** «События AD»: те же права, модуль — Helpdesk (события становятся заявками). */
+const adEvents = (Page: () => React.ReactNode) =>
+  function AdEvents() {
+    const me = useMe().data;
+    return can(me, "directory.report") || can(me, "directory.manage") ? <Page /> : <NotFound />;
   };
 
 const kbNew = createRoute({
@@ -131,6 +142,7 @@ const routeTree = rootRoute.addChildren([
   page("/chats/$id", only("chat", ChatPage)),
   page("/profile", ProfilePage),
   page("/access", only("helpdesk", MyAccessPage)),
+  page("/access/reconciliation", only("helpdesk", ReconciliationPage)),
   page("/my-assets", only("helpdesk", MyAssetsPage)),
   page("/approvals", only("helpdesk", ApprovalsPage)),
   page("/kb", only("helpdesk", KbPage)),
@@ -158,6 +170,7 @@ const routeTree = rootRoute.addChildren([
   page("/admin/access-resources", only("helpdesk", AccessResourcesPage)),
   page("/admin/access-robot", only("helpdesk", AccessRobotPage)),
   page("/admin/scenarios", only("helpdesk", ScenariosAdminPage)),
+  page("/admin/ad-triggers", only("helpdesk", adEvents(AdTriggersPage))),
   page("/admin/printers", only("helpdesk", PrintersPage)),
   page("/admin/helpdesk", only("helpdesk", HelpdeskAdminPage)),
   page("/admin/users", UsersPage),

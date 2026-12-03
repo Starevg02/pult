@@ -453,7 +453,11 @@ async fn acceptance() {
     assert_eq!(a["before"]["dn"], json!(format!("CN=Петров Пётр,{users_ou}")), "{a}");
     assert_eq!(a["after"]["dn"], json!(petrov_new), "{a}");
     // Повтор после переноса (задача пережила запись в AD): учётка по objectGUID уже на месте — второго нет.
-    sqlx::query("UPDATE directory_operations SET status = 'queued', finished_at = NULL WHERE id = $1::uuid")
+    // Прежнее место операция не запомнила — «уже было так».
+    sqlx::query(
+        "UPDATE directory_operations SET status = 'queued', finished_at = NULL, params = params #- '{move_to,started_from}'
+          WHERE id = $1::uuid",
+    )
         .bind(id(&mv))
         .execute(&pool)
         .await
