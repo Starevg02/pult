@@ -117,14 +117,7 @@ pub(crate) enum GroupCheck {
 /// привилегированная: её участники получают права той группы. Вложенность — правилом
 /// `LDAP_MATCHING_RULE_IN_CHAIN`.
 pub(crate) async fn check_group(ldap: &mut Ldap, dn: &str) -> Result<GroupCheck, AdError> {
-    let attrs = vec!["objectSid", "adminCount", "sAMAccountName"];
-    let res = ldap.search(dn, Scope::Base, "(objectClass=group)", attrs.clone()).await.map_err(to_ad)?;
-    let entries = match res.success() {
-        Ok((rs, _)) => rs,
-        Err(ldap3::LdapError::LdapResult { result }) if result.rc == 32 => Vec::new(),
-        Err(e) => return Err(to_ad(e)),
-    };
-    let Some(e) = entries.into_iter().next().map(SearchEntry::construct) else {
+    let Some(e) = read_one(ldap, dn, "(objectClass=group)", CHECK_ATTRS).await? else {
         return Ok(GroupCheck::Missing);
     };
     match privileged(&e) {
@@ -132,19 +125,65 @@ pub(crate) async fn check_group(ldap: &mut Ldap, dn: &str) -> Result<GroupCheck,
         Some(true) => return Ok(GroupCheck::Privileged),
         Some(false) => {}
     }
-    // Группы, в которые эта входит (через любые промежуточные).
-    let filter = format!("(&(objectClass=group)(member:{IN_CHAIN}:={}))", crate::escape::filter_value(&e.dn));
-    let base = crate::dn::parts(&e.dn)
+    Ok(if in_privileged_group(ldap, &[&e.dn]).await? { GroupCheck::Privileged } else { GroupCheck::Normal })
+}
+
+/// Что нужно [`privileged`].
+const CHECK_ATTRS: &[&str] = &["objectSid", "adminCount", "sAMAccountName"];
+
+/// Один объект по DN (или `<SID=…>`); нет такого или не подходит под фильтр — `None`.
+async fn read_one(ldap: &mut Ldap, base: &str, filter: &str, attrs: &[&str]) -> Result<Option<SearchEntry>, AdError> {
+    let res = ldap.search(base, Scope::Base, filter, attrs.to_vec()).await.map_err(to_ad)?;
+    match res.success() {
+        Ok((rs, _)) => Ok(rs.into_iter().next().map(SearchEntry::construct)),
+        Err(ldap3::LdapError::LdapResult { result }) if result.rc == 32 => Ok(None),
+        Err(e) => Err(to_ad(e)),
+    }
+}
+
+/// Отказ: не понять, какая у учётки основная группа. Текст — в каталоге переводов (`l10n/en.tsv`).
+pub const NO_PRIMARY_GROUP: &str = "Не прочитана основная группа учётки (primaryGroupID) — Pult не сбрасывает ей пароль и не включает её. Проверьте права учётки записи на чтение.";
+
+/// SID основной группы: SID домена учётки и RID из `primaryGroupID`.
+fn primary_group_sid(account: &SearchEntry) -> Option<String> {
+    let rid: u32 = account.attrs.get("primaryGroupID")?.first()?.trim().parse().ok()?;
+    let sid = crate::group::sid_string(&crate::group::entry_sid(account)?)?;
+    Some(format!("{}-{rid}", sid.rsplit_once('-')?.0))
+}
+
+/// Учётка — участник привилегированной группы: прямо, через вложенные или через основную группу (её нет ни в
+/// `member`, ни в `memberOf`). `adminCount` у нового администратора появляется не сразу (SDProp — раз в час, в
+/// Samba AD его нет), поэтому смотрим на сами группы. Основная группа не прочитана — ошибка, а не «обычная».
+pub(crate) async fn privileged_account(ldap: &mut Ldap, dn: &str) -> Result<bool, AdError> {
+    let unknown = || AdError::Ldap { rc: 50, text: NO_PRIMARY_GROUP.into() };
+    let account = read_one(ldap, dn, "(objectClass=user)", &["objectSid", "primaryGroupID"]).await?;
+    let sid = account.as_ref().and_then(primary_group_sid).ok_or_else(unknown)?;
+    let group =
+        read_one(ldap, &format!("<SID={sid}>"), "(objectClass=group)", CHECK_ATTRS).await?.ok_or_else(unknown)?;
+    match privileged(&group) {
+        None => Err(unknown()),
+        Some(true) => Ok(true),
+        Some(false) => in_privileged_group(ldap, &[dn, &group.dn]).await,
+    }
+}
+
+/// Хотя бы один из объектов (группа или учётка) входит в привилегированную группу — прямо или через любые
+/// промежуточные.
+async fn in_privileged_group(ldap: &mut Ldap, dns: &[&str]) -> Result<bool, AdError> {
+    let members: String =
+        dns.iter().map(|d| format!("(member:{IN_CHAIN}:={})", crate::escape::filter_value(d))).collect();
+    let filter = format!("(&(objectClass=group)(|{members}))");
+    let base = crate::dn::parts(dns.first().copied().unwrap_or_default())
         .into_iter()
         .skip_while(|p| !p.to_ascii_lowercase().starts_with("dc="))
         .collect::<Vec<_>>()
         .join(",");
-    let (outer, _) =
-        ldap.search(&base, Scope::Subtree, &filter, attrs).await.and_then(|r| r.success()).map_err(to_ad)?;
-    if outer.into_iter().map(SearchEntry::construct).any(|o| privileged(&o) != Some(false)) {
-        return Ok(GroupCheck::Privileged);
-    }
-    Ok(GroupCheck::Normal)
+    let (outer, _) = ldap
+        .search(&base, Scope::Subtree, &filter, CHECK_ATTRS.to_vec())
+        .await
+        .and_then(|r| r.success())
+        .map_err(to_ad)?;
+    Ok(outer.into_iter().map(SearchEntry::construct).any(|o| privileged(&o) != Some(false)))
 }
 
 /// Группа есть и не привилегированная — иначе ошибка (ADR-0007: жёсткий запрет в коде, независимо от настроек
@@ -249,6 +288,18 @@ pub enum Change<'a> {
     /// Атрибуты из [`EDITABLE_ATTRS`]: значение — заменить, пустая строка — очистить.
     SetAttributes(&'a BTreeMap<String, String>),
     SetFlags(Flags),
+}
+
+impl Change<'_> {
+    /// После изменения учёткой можно войти, а раньше было нельзя: новый пароль, включение, другой срок действия.
+    /// Для администратора домена это захват домена, поэтому проверяются и сами группы ([`privileged_account`]).
+    fn opens_login(&self) -> bool {
+        match self {
+            Self::SetPassword { .. } | Self::SetEnabled(true) => true,
+            Self::SetFlags(f) => f.account_expires.is_some(),
+            _ => false,
+        }
+    }
 }
 
 /// Флаги учётки (`user.set_flags`); `None` — не менять.
@@ -533,6 +584,21 @@ impl DcPool {
         Ok(out)
     }
 
+    /// Учётка — участник привилегированной группы, хотя `adminCount` ещё нет (см. [`privileged_account`]).
+    pub async fn is_privileged_account(&self, dn: &str) -> Result<bool, AdError> {
+        let (_, out) = self
+            .with_service_conn(|mut ldap| {
+                let dn = dn.to_string();
+                async move {
+                    let out = privileged_account(&mut ldap, &dn).await?;
+                    let _ = ldap.unbind().await;
+                    Ok(out)
+                }
+            })
+            .await?;
+        Ok(out)
+    }
+
     /// Изменить учётку `dn`: прочитать, изменить (если ещё не так), прочитать снова — на одном DC.
     pub async fn apply(&self, dn: &str, change: Change<'_>) -> Result<Applied, AdError> {
         if matches!(change, Change::SetPassword { .. }) && self.cfg.tls != TlsMode::Ldaps {
@@ -551,7 +617,7 @@ impl DcPool {
                     // Делегирование на OU на такие учётки и так не действует (AdminSDHolder), но если права
                     // выданы шире, Pult всё равно не трогает администраторов домена: сброс пароля одному из них —
                     // захват домена.
-                    if before.protected {
+                    if before.protected || (change.opens_login() && privileged_account(&mut ldap, &before.dn).await?) {
                         return Err(AdError::Ldap { rc: 50, text: PROTECTED.into() });
                     }
                     let plan: Option<(String, Vec<Mod<Vec<u8>>>)> = match change {
@@ -705,6 +771,23 @@ mod tests {
             b.extend_from_slice(&s.to_le_bytes());
         }
         b
+    }
+
+    #[test]
+    fn primary_group_sid_uses_account_domain_and_requires_both_attributes() {
+        let mut account = SearchEntry {
+            dn: String::new(),
+            attrs: Default::default(),
+            bin_attrs: [("objectSid".into(), vec![sid(&[21, 100, 200, 300, 1234])])].into(),
+        };
+        assert_eq!(primary_group_sid(&account), None);
+        account.attrs.insert("primaryGroupID".into(), vec!["512".into()]);
+        assert_eq!(primary_group_sid(&account).as_deref(), Some("S-1-5-21-100-200-300-512"));
+        account.attrs.insert("primaryGroupID".into(), vec!["invalid".into()]);
+        assert_eq!(primary_group_sid(&account), None);
+        account.attrs.insert("primaryGroupID".into(), vec!["513".into()]);
+        account.bin_attrs.clear();
+        assert_eq!(primary_group_sid(&account), None);
     }
 
     #[test]

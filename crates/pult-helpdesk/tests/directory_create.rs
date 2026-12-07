@@ -604,6 +604,22 @@ async fn create_user_acceptance() {
     let n5 = dir.snapshot().into_iter().find(|u| u.sam == "n.novikov").unwrap();
     assert!(n5.password.is_none() && n5.uac & 2 != 0, "пароль не задан, учётка не включена");
 
+    // --- Между запусками учётку сделали администратором домена (основной группой, adminCount ещё нет) ---
+    dir.fail_passwords(true);
+    let belov = json!({"user": form("Белов", "Борис", "", &new_ou, json!([])), "basis": "Приём",
+                       "idempotency_key": "create-belov-1", "confirm": true});
+    let (_, op7) = eng2.post("/api/directory/users", belov).await;
+    assert_eq!(run(&op7).await["status"], "failed");
+    dir.fail_passwords(false);
+    dir.set_primary_group("b.belov", "Domain Admins");
+    let (code, e) = eng2.post(&format!("/api/directory/operations/{}/retry", id(&op7)), json!({})).await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{e}");
+    let r = run(&op7).await;
+    assert_eq!(r["status"], "failed", "{r}");
+    assert!(r["error"].as_str().unwrap().contains("привилегированная"), "{r}");
+    let b = dir.snapshot().into_iter().find(|u| u.sam == "b.belov").unwrap();
+    assert!(b.password.is_none() && b.uac & 2 != 0, "пароль не задан, учётка не включена");
+
     // --- Чужая учётка с тем же DN (наша исчезла): повтор не «доводит» её, а подбирает имена заново ---
     dir.fail_passwords(true);
     let orlov = json!({"user": form("Орлов", "Олег", "", &new_ou, json!([])), "basis": "Приём",

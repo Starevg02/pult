@@ -498,6 +498,7 @@ async fn acceptance() {
     let (_, v) = eng1.get(&format!("{OPS}/{}", id(&mv))).await;
     assert_eq!(v["status"], "failed", "{v}");
     assert!(v["error"].as_str().unwrap().contains("уже есть объект с таким именем"), "{v}");
+    assert_eq!(v["revertible"], false, "AD отклонил перенос — возвращать нечего: {v}");
     assert_eq!(moves(), 1);
     assert_eq!(dir.user_dn("kozlov"), Some(format!("CN=Козлов Козьма,{users_ou}")));
     // Привилегированная учётка — отказ сразу.

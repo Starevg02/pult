@@ -405,6 +405,10 @@ pub(crate) fn plan(o: &Orig, account: Option<Uuid>, s: &DirectorySettings, acces
         }
         Kind::Move => {
             let m = params.move_to.clone().unwrap_or_default();
+            // AD отклонил перенос (или до записи не дошло): в AD ничего не менялось.
+            if o.status == "failed" && after.is_none() && m.started_from.is_empty() {
+                return Err(nothing("Перенос не дошёл до AD — возвращать нечего."));
+            }
             // Откуда перенос начался на самом деле; у прежних операций — DN при запросе.
             let from = if m.started_from.is_empty() { &m.from_dn } else { &m.started_from };
             if from.is_empty() {
@@ -1048,6 +1052,14 @@ mod tests {
         let p = plan(&o, Some(Uuid::nil()), &s, &[]).unwrap();
         let Reverse::Account { params, .. } = &p.reverse else { panic!() };
         assert_eq!(params.flags.and_then(|f| f.account_expires), Some(Expiry { at: None }));
+        // Отклонённый перенос возвращать нечего; оборвавшийся (известно, откуда начал) — можно.
+        for (started, ok) in [("", false), ("CN=Иванов,OU=Users,DC=x", true)] {
+            let spec = json!({"move_to": {"to_ou": "OU=New,DC=x", "from_dn": "CN=Иванов,OU=Users,DC=x", "guid": "g",
+                                          "started_from": started}});
+            let mut o = orig("user.move", json!({}), json!({}), Some(spec));
+            (o.status, o.before, o.after) = ("failed".into(), None, None);
+            assert_eq!(plan(&o, Some(Uuid::nil()), &s, &[]).is_ok(), ok, "{started:?}");
+        }
         // Возврат из архива откатывается переносом в архив.
         let o = orig(
             "user.move",

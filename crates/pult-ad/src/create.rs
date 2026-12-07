@@ -19,7 +19,7 @@ use crate::{
     sync::entry_guid,
     write::{
         AccountState, EDITABLE_ATTRS, PROTECTED, RC_ALREADY_EXISTS, UAC_ACCOUNT_DISABLE, group_guard, modify,
-        read_state, replace, to_ad, unicode_pwd,
+        privileged_account, read_state, replace, to_ad, unicode_pwd,
     },
 };
 use ldap3::{Ldap, Mod, Scope, SearchEntry};
@@ -376,7 +376,10 @@ async fn steps(
         .await
         .map_err(|e| F::at(Stage::Add, true, e))?
         .ok_or_else(|| F::at(Stage::Add, false, missing()))?;
-    if st.protected {
+    // Повтор: между запусками учётку могли принять в администраторы домена (`adminCount` появляется не сразу).
+    let privileged =
+        st.protected || (!added && privileged_account(ldap, &st.dn).await.map_err(|e| F::at(Stage::Check, true, e))?);
+    if privileged {
         return Err(F::at(Stage::Check, true, AdError::Ldap { rc: 50, text: PROTECTED.into() }));
     }
     let dn = st.dn.clone();

@@ -199,13 +199,17 @@ fn job_unavailable(e: AdError) -> ApiError {
     ApiError::Unavailable { code: "ad_unavailable", message: e.to_string() }
 }
 
+/// Текст ошибки — свой (Pult пишет по-русски), а не диагностика контроллера. Смотрим на начало: в самой
+/// диагностике бывает кириллица — DN (`0000208D: NameErr: … best match of: 'OU=Отдел,DC=…'`).
+fn own_text(text: &str) -> bool {
+    text.split_whitespace().take(2).any(|w| w.starts_with(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')))
+}
+
 /// Текст ошибки AD для операции (его видит каждый, кто видит операцию): свои тексты Pult — как есть,
 /// диагностика контроллера (`0000202B: RefErr…`, имена DC) — общим текстом с кодом; целиком — в аудит.
 pub(crate) fn public_error(e: &AdError) -> String {
     match e {
-        AdError::Ldap { text, .. } if text.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')) => {
-            text.clone()
-        }
+        AdError::Ldap { text, .. } if own_text(text) => text.clone(),
         AdError::Ldap { rc, .. } => format!("AD отклонил операцию (код LDAP {rc})."),
         AdError::ServiceBind { rc, .. } => format!("Учётка записи не вошла в домен (код LDAP {rc})."),
         AdError::Unavailable(_) => "Нет связи с контроллерами домена.".to_string(),
@@ -1421,6 +1425,25 @@ pub mod api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_diagnostics_stay_hidden_even_with_cyrillic_dn() {
+        let msg = |text: &str| public_error(&AdError::Ldap { rc: 50, text: text.into() });
+        for own in [
+            pult_ad::write::PRIVILEGED_GROUP_CHANGE,
+            "группа CN=x,DC=corp,DC=local не найдена в AD",
+            "AD не ответил вовремя",
+        ] {
+            assert_eq!(msg(own), own);
+        }
+        for diag in [
+            "0000208D: NameErr: DSID-0310028B, problem 2001 (NO_OBJECT), data 0, best match of: 'OU=Отдел,DC=corp,DC=local'",
+            "00002098: Object CN=Иванов Иван,OU=Отдел,DC=corp,DC=local has no wp on name",
+            "Object CN=Иванов Иван,OU=Отдел,DC=corp,DC=local has no write dacl access",
+        ] {
+            assert_eq!(msg(diag), "AD отклонил операцию (код LDAP 50).");
+        }
+    }
 
     #[test]
     fn group_types() {

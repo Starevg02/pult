@@ -1041,6 +1041,19 @@ async fn acceptance() {
     let lost = get(&mut eng1, &r["operation"]).await;
     let error = lost["error"].as_str().unwrap();
     assert!(error.contains("запросите «Вернуть» у увольнения ещё раз") && !error.contains("Повторить"), "{error}");
+    // Уволенный остался администратором домена (основной группой): возврат не включает его и ничего не меняет.
+    dir.add_privileged_group("Domain Admins", 512);
+    dir.set_primary_group("orlov", "Domain Admins");
+    let (uri, b) = revert(&off, key());
+    let (code, r) = eng1.post(&uri, b).await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    pump(&core).await;
+    let re = get(&mut eng1, &r["operation"]).await;
+    assert_eq!(re["status"], "failed", "{re}");
+    assert!(re["error"].as_str().unwrap().contains("привилегированная"), "{re}");
+    assert!(user("orlov").uac & 2 != 0 && user("orlov").dn().ends_with(&fired), "отключён и в архиве");
+    dir.set_user("orlov", |u| u.primary_group = 513);
+    dir.remove_group("Domain Admins");
     let (uri, b) = revert(&off, key());
     let (code, r) = eng1.post(&uri, b).await;
     assert_eq!(code, StatusCode::OK, "после сбоя — ещё раз: {r}");

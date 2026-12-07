@@ -117,7 +117,7 @@ fn member_range(attr: &str) -> Option<Option<usize>> {
 }
 
 /// Двоичный `objectSid` записи.
-fn entry_sid(e: &SearchEntry) -> Option<Vec<u8>> {
+pub(crate) fn entry_sid(e: &SearchEntry) -> Option<Vec<u8>> {
     e.bin_attrs
         .get("objectSid")
         .and_then(|v| v.first().cloned())

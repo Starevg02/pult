@@ -627,7 +627,10 @@ async fn groups_acceptance() {
         .unwrap();
     for owner in [boss_dn.clone(), nested_admins.clone()] {
         let (code, e) = eng2
-            .post("/api/directory/groups", create(json!({"ou": group_ou, "name": "Владелец", "managed_by": owner}), key()))
+            .post(
+                "/api/directory/groups",
+                create(json!({"ou": group_ou, "name": "Владелец", "managed_by": owner}), key()),
+            )
             .await;
         assert_eq!((code, e["error"].as_str()), (StatusCode::BAD_REQUEST, Some("privileged_owner")), "{owner}: {e}");
         let (code, e) =
@@ -849,7 +852,10 @@ async fn groups_acceptance() {
         .await
         .unwrap();
     let (code, op6) = eng2
-        .post("/api/directory/groups", create(json!({"ou": group_ou, "name": "Петрова", "managed_by": petrov_dn}), key()))
+        .post(
+            "/api/directory/groups",
+            create(json!({"ou": group_ou, "name": "Петрова", "managed_by": petrov_dn}), key()),
+        )
         .await;
     assert_eq!((code, op6["status"].as_str()), (StatusCode::ACCEPTED, Some("approval")), "{op6}");
     let (code, _) =

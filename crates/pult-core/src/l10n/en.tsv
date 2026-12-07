@@ -987,6 +987,7 @@ OU {} нет в AD.	OU {} does not exist in AD.
 Согласован логин {a}, но он оказался занят — создана с логином {login}.	The login {a} was approved but turned out to be taken — the account was created as {login}.
 Создание учётки с такими ФИО в этой OU уже запрошено и не завершено.	Creation of an account with this full name in this OU has already been requested and is not finished.
 Создание учётки — только по LDAPS: без него не задать пароль. Включите LDAPS в настройках подключения к AD.	Account creation requires LDAPS: without it the password cannot be set. Turn on LDAPS in the AD connection settings.
+Не прочитана основная группа учётки (primaryGroupID) — Pult не сбрасывает ей пароль и не включает её. Проверьте права учётки записи на чтение.	The account's primary group (primaryGroupID) could not be read — Pult does not reset its password or enable it. Check the read permissions of the write account.
 У группы не прочитан objectSid — Pult не добавляет в неё учётки. Проверьте права учётки записи на чтение.	The group's objectSid could not be read — Pult does not add accounts to it. Check the read permissions of the write account.
 Учётка {login} есть в AD, но Pult её не доводит: {e}	The account {login} exists in AD, but Pult does not finish it: {e}
 Учётка {} не создана: свободные имена заняты другими операциями создания. Повторите операцию.	The account {} was not created: free names are taken by other creation operations. Retry the operation.

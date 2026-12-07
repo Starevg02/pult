@@ -7,7 +7,8 @@
 //! `userAccountControl`, `unicodePwd`, `pwdLastSet`, `accountExpires`, атрибуты карточки; создание учётки (add) в
 //! существующей OU с проверкой DN и `sAMAccountName`; группы: создание (add), описание и владелец (modify), удаление
 //! (delete). У групп есть `objectGUID`, `objectSid`, `groupType` (и `adminCount` у привилегированных),
-//! группы можно вкладывать друг в друга (поиск `member:1.2.840.113556.1.4.1941:=` — только прямое членство).
+//! у учёток — `objectSid` и `primaryGroupID`; группы можно вкладывать друг в друга (поиск
+//! `member:1.2.840.113556.1.4.1941:=` — только прямое членство).
 //! Служебная учётка чтения писать не может — как с делегированием в настоящем AD. Каталог можно менять во время
 //! теста (отключить учётку, отказать в установке пароля и т. п.).
 //!
@@ -169,6 +170,7 @@ impl FakeUser {
             ("lockoutTime".into(), s(&self.lockout.to_string())),
             ("pwdLastSet".into(), s(&self.pwd_last_set.to_string())),
             ("accountExpires".into(), s(&self.account_expires.to_string())),
+            ("objectSid".into(), vec![sid(false, 5000 + u32::from(self.guid_seed))]),
             ("primaryGroupID".into(), s(&self.primary_group.to_string())),
         ];
         if self.last_logon != 0 {
@@ -321,6 +323,25 @@ fn sid(builtin: bool, rid: u32) -> Vec<u8> {
         b.extend_from_slice(&x.to_le_bytes());
     }
     b
+}
+
+/// `objectSid` строкой (`S-1-5-21-…`).
+fn sid_text(b: &[u8]) -> String {
+    b[8..]
+        .chunks_exact(4)
+        .fold("S-1-5".to_string(), |s, x| format!("{s}-{}", u32::from_le_bytes([x[0], x[1], x[2], x[3]])))
+}
+
+/// Domain Users — основная группа учёток. Видна только по SID: в поисках групп её нет, чтобы не мешать тестам.
+fn domain_users() -> Entry {
+    (
+        format!("CN=Domain Users,CN=Users,{BASE_DN}"),
+        vec![
+            ("objectClass".into(), vec![b"top".to_vec(), b"group".to_vec()]),
+            ("objectSid".into(), vec![sid(false, 513)]),
+            ("sAMAccountName".into(), vec![b"Domain Users".to_vec()]),
+        ],
+    )
 }
 
 /// Родитель DN: всё после первой неэкранированной запятой.
@@ -1097,7 +1118,12 @@ async fn serve(tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, st: 
                 );
                 // `<GUID=…>` — поиск объекта по objectGUID, как в AD.
                 let by_guid = s.base.strip_prefix("<GUID=").and_then(|g| g.strip_suffix('>')).map(str::to_lowercase);
+                // `<SID=…>` — то же по objectSid (так ищется основная группа учётки).
+                let by_sid = s.base.strip_prefix("<SID=").and_then(|g| g.strip_suffix('>'));
                 let found = match by_guid {
+                    _ if by_sid.is_some() => dir.group_entries().into_iter().chain([domain_users()]).find(|(_, a)| {
+                        a.iter().any(|(k, v)| k == "objectSid" && v.first().map(|b| sid_text(b)).as_deref() == by_sid)
+                    }),
                     Some(g) => users.iter().map(|u| dir.user_entry(u)).chain(dir.group_entries()).find(|(_, a)| {
                         a.iter().any(|(k, v)| k == "objectGUID" && v.first().is_some_and(|b| guid_text(b) == g))
                     }),

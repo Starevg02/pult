@@ -693,6 +693,60 @@ async fn stage4_acceptance() {
     assert_eq!(dc.stats.modifies.load(Ordering::Relaxed), writes, "AD не меняли");
     Browser::login(&app, "domadm").await;
 
+    // --- Администратор домена, которому AD ещё не поставил adminCount: ни пароля, ни включения ---
+    dir.add_privileged_group("Domain Admins", 512);
+    dir.add_group("Филиал", &[]);
+    dir.nest_group("Domain Admins", "Филиал");
+    let branch = dir.group("Филиал").unwrap().rid;
+    let boss_dn = dir.user_dn("boss").unwrap();
+    for (n, primary, member, why) in [
+        ("member", 513, true, "привилегированная"),
+        // Основной группы учётки нет ни в `member`, ни в `memberOf`.
+        ("primary", 512, false, "привилегированная"),
+        ("nested", branch, false, "привилегированная"),
+        ("missing", 9999, false, "основная группа"),
+    ] {
+        dir.set_user("boss", |u| u.primary_group = primary);
+        dir.set_group(&Directory::group_dn("Domain Admins"), |g| {
+            g.members.retain(|m| *m != boss_dn);
+            g.members.extend(member.then(|| boss_dn.clone()));
+        });
+        for kind in ["user.reset_password", "user.enable"] {
+            let (code, op) = eng2
+                .post(
+                    "/api/directory/operations",
+                    json!({"kind": kind, "person_id": boss_person, "basis": "Забыл пароль", "ticket_number": n0,
+                           "idempotency_key": format!("admin-{n}-{kind}"), "confirm": true}),
+                )
+                .await;
+            assert_eq!(code, StatusCode::ACCEPTED, "{op}");
+            let done = run(&op).await;
+            assert_eq!(done["status"], "failed", "{n}: {done}");
+            assert!(done["error"].as_str().unwrap_or_default().contains(why), "{n}: {done}");
+        }
+    }
+    assert_eq!(dc.stats.modifies.load(Ordering::Relaxed), writes, "AD не меняли");
+    // Обычный сотрудник (основная группа — Domain Users) проходит; проверка стоит трёх запросов к AD.
+    dir.set_user("boss", |u| u.primary_group = 513);
+    let mut requests = Vec::new();
+    for kind in ["user.unlock", "user.enable"] {
+        let (code, op) = eng2
+            .post(
+                "/api/directory/operations",
+                json!({"kind": kind, "person_id": boss_person, "basis": "Проверка", "ticket_number": n0,
+                       "idempotency_key": format!("usual-{kind}"), "confirm": true}),
+            )
+            .await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{op}");
+        let before = dc.stats.requests.load(Ordering::Relaxed);
+        let done = run(&op).await;
+        assert_eq!((done["status"].as_str(), done["changed"].as_bool()), (Some("done"), Some(false)), "{done}");
+        requests.push(dc.stats.requests.load(Ordering::Relaxed) - before);
+    }
+    assert_eq!(requests[1], requests[0] + 3, "учётка, её основная группа, вложенность");
+    dir.remove_group("Филиал");
+    dir.remove_group("Domain Admins");
+
     // --- Заявка отменена: ожидающий запрос не согласовать и не виден владельцу ---
     let (_, req2) = emp2.get(&format!("/api/helpdesk/tickets/{n2}/access")).await;
     let req2 = id(&req2);

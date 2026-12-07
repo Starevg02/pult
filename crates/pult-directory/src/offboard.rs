@@ -679,12 +679,12 @@ async fn perform_move(core: &Core, op: Uuid, c: &mut Claim) -> Result<Done, Perf
     let moved: Moved = match pool.move_account(&m.guid, &m.to_ou, &service).await {
         Ok(v) => v,
         Err(e) => {
-            let e = ad_failed(e);
-            // AD отказал: переноса не было — если потом учётку перенесут вручную, повтор не припишет его себе.
-            if matches!(e, Perform::Failed(_)) {
+            // AD отказал: переноса не было — если потом учётку перенесут вручную, повтор не припишет его себе, а
+            // «Вернуть» не предложат. Код 0 — обрыв связи: перенос мог состояться.
+            if !matches!(e, AdError::Unavailable(_) | AdError::Ldap { rc: 0, .. }) {
                 save_move(&core.db, op, c, "").await?;
             }
-            return Err(e);
+            return Err(ad_failed(e));
         }
     };
     let after = read(&pool, &moved.after).await?;
@@ -970,6 +970,11 @@ async fn reinstate_steps(
     }
     let start = read(&pool, &dn).await?;
     if start.protected {
+        return Err(failed(PROTECTED));
+    }
+    // Остался в привилегированной группе (увольнение её не трогает) — включить его значит вернуть администратора
+    // домена. Отказ сразу: иначе возврат остановился бы на последнем шаге.
+    if r.enable && pool.is_privileged_account(&dn).await.map_err(ad_failed)? {
         return Err(failed(PROTECTED));
     }
     let before = json!({"dn": start.dn, "enabled": start.is_enabled(), "description": start.attr("description"),

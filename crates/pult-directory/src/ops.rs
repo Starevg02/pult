@@ -521,7 +521,8 @@ macro_rules! revertible_sql {
             crate::ops::steps_done_sql!(),
             "
                   WHEN o.status = 'done' THEN o.changed IS DISTINCT FROM false
-                  ELSE o.after IS NOT NULL OR o.kind = 'user.move' END
+                  ELSE o.after IS NOT NULL
+                       OR (o.kind = 'user.move' AND coalesce(o.params #>> '{move_to,started_from}', '') <> '') END
          AND NOT EXISTS (SELECT 1 FROM directory_operations r WHERE r.reverts = o.id AND r.status <> 'failed'))"
         )
     };
