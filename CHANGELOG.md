@@ -10,9 +10,11 @@ automatically.
 格式：[Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号：[SemVer](https://semver.org/lang/zh-CN/)。
 1.0 版本之前，设置和 API 可能出现不兼容的变更；数据库迁移始终自动执行。
 
-## Не выпущено · Unreleased · 未发布
+## 0.4.0 — 2026-12-07
 
 ### Русский
+
+При включении учётки AD и сбросе пароля Пульт проверяет вложенные и основные группы. Если основную группу определить не удалось, операция отклоняется. Обновлены зависимости serde_json и pin-project-lite.
 
 **Источник кадровых событий** (ADR-0008, этап Р5)
 
@@ -265,6 +267,8 @@ automatically.
 - Миграция `20261211000000_directory_revert`.
 
 ### English
+
+Account enablement and password resets now check nested and primary AD groups. The operation is refused if the primary group cannot be verified. Updated serde_json and pin-project-lite.
 
 **HR event source** (ADR-0008, stage R5)
 
@@ -525,6 +529,8 @@ automatically.
 - Migration `20261211000000_directory_revert`.
 
 ### 中文
+
+启用 AD 帐户或重置密码时，会检查嵌套组和主要组。如果无法确认主要组，操作会被拒绝。已更新 serde_json 和 pin-project-lite。
 
 **人事事件来源**（ADR-0008，R5 阶段）
 
