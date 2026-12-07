@@ -15,7 +15,7 @@
     "gen:api": "openapi-typescript ../target/openapi.json -o src/api/schema.ts"
   },
   "dependencies": {
-    "@tanstack/react-query": "5.104.5",
+    "@tanstack/react-query": "5.108.4",
     "@tanstack/react-router": "1.170.45",
     "i18next": "27.2.9",
     "openapi-fetch": "0.17.0",
